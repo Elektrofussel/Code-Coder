@@ -57,7 +57,7 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     (project_root / '.coder' / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
 
 
-def init_project(project_file: str, no_agents: bool = False) -> None:
+def init_project(project_file: str, no_agents: bool = False, name: str | None = None) -> None:
     cfg = load_cfg()
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
@@ -69,7 +69,7 @@ def init_project(project_file: str, no_agents: bool = False) -> None:
     roles = cfg['roles']
     requirements = src.read_text(encoding='utf-8', errors='ignore')
 
-    tree = create_project_tree(Path('/root'), src)
+    tree = create_project_tree(Path('/root'), src, project_name_override=name)
     project_root = tree['projectRoot']
 
     boss = agent_from_cfg(cfg, 'boss')
@@ -193,6 +193,7 @@ def main() -> None:
     s_init = sub.add_parser('init')
     s_init.add_argument('project_file')
     s_init.add_argument('--no-agents', action='store_true')
+    s_init.add_argument('--name', default=None)
 
     s_run = sub.add_parser('run')
     s_run.add_argument('--project', default='Projekt.md')
@@ -208,7 +209,7 @@ def main() -> None:
         from .wizard import run_wizard
         run_wizard(); return
     if a.cmd == 'init':
-        init_project(a.project_file, a.no_agents); return
+        init_project(a.project_file, a.no_agents, a.name); return
     if a.cmd == 'run':
         run(a.project, a.max_loops, a.no_agents); return
     if a.cmd == 'status':

@@ -10,8 +10,8 @@ def slugify(name: str) -> str:
     return s or 'projekt'
 
 
-def create_project_tree(base_root: Path, project_file: Path) -> dict:
-    project_name = slugify(project_file.name)
+def create_project_tree(base_root: Path, project_file: Path, project_name_override: str | None = None) -> dict:
+    project_name = slugify(project_name_override) if project_name_override else slugify(project_file.name)
     root = base_root / project_name
     coder_dir = root / 'Coder'
     verifier_dir = root / 'Verifier'
