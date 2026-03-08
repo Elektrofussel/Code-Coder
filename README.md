@@ -210,3 +210,12 @@ coder doctor --repair --dry-run
 
 
 `--dry-run` zeigt die vorgeschlagenen Reparaturkommandos nur an (ohne Ausführung).
+
+
+## Setup Wizard (voll)
+Der Wizard kann:
+- Basis-Tools prüfen/installieren (`git`, `curl`, `node`, `npm`)
+- Agent-CLIs prüfen/installieren (Claude/Codex/MiniMax)
+- **separate OAuth/Device-Login-Flows pro Agent** starten (kein API-Key-Zwang)
+- Rollen + YOLO-Flags speichern
+- Boss-Rollenbrief erzeugen: `<workspace>/.coder/BOSS_ROLE.md`
