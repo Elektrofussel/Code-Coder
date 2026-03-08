@@ -6,6 +6,7 @@ import select
 import termios
 import tty
 import subprocess
+import time
 from pathlib import Path
 from datetime import datetime
 
@@ -27,13 +28,20 @@ UI_CFG = Path.home() / '.coder' / 'ui.json'
 
 def _load_ui_cfg() -> dict:
     try:
-        return json.loads(UI_CFG.read_text(encoding='utf-8'))
+        d = json.loads(UI_CFG.read_text(encoding='utf-8'))
+        d.setdefault('tail', 20)
+        d.setdefault('refresh', 1.0)
+        d.setdefault('focus', 0)
+        d.setdefault('theme', 'dark')
+        d.setdefault('history', [])
+        return d
     except Exception:
-        return {"tail": 20, "refresh": 1.0, "focus": 0}
+        return {"tail": 20, "refresh": 1.0, "focus": 0, "theme": "dark", "history": []}
 
 
 def _save_ui_cfg(cfg: dict) -> None:
     UI_CFG.parent.mkdir(parents=True, exist_ok=True)
+    cfg['history'] = cfg.get('history', [])[-20:]
     UI_CFG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
@@ -109,26 +117,39 @@ def _help_panel() -> Panel:
     txt.append('q quit  r refresh  h help\n')
     txt.append('1 coder 2 verifier 3 protocol 0 all\n')
     txt.append('a attach  b boss  x stop boss\n')
-    txt.append('d doctor  s status\n')
-    txt.append(': command palette (doctor/status/attach/boss/stop/focus ...)\n', style='dim')
+    txt.append('d doctor  s status  t toggle theme\n')
+    txt.append(': command palette\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
 
 
-def _footer(status_msg: str) -> Panel:
+def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[1]coder [2]verifier [3]protocol [0]all', style='bold')
     line.append('   [a]attach [b]boss [x]stop ', style='dim')
-    line.append(' [d]doctor [s]status ', style='dim')
+    line.append(' [d]doctor [s]status [t]theme ', style='dim')
     line.append(' [h]help [:]palette [r]refresh [q]quit', style='bold')
-    msg = Text(f"\n{status_msg}", style='dim')
+    msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
 
+def _toast(msg: str, created: float, ttl: float = 2.5) -> str:
+    if not msg:
+        return ''
+    return msg if (time.time() - created) <= ttl else ''
+
+
+def _theme_styles(theme: str) -> dict:
+    if theme == 'light':
+        return {'top':'blue','left':'green','bottom':'grey62'}
+    return {'top':'cyan','left':'green','bottom':'bright_black'}
+
+
 def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show_help: bool = False,
-                 last_action: str = '', last_rc: int | None = None):
+                 last_action: str = '', last_rc: int | None = None, toast_msg: str = '', theme: str = 'dark'):
     cfg = load_cfg()
     st = get_state()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    sty = _theme_styles(theme)
 
     layout = Layout()
     layout.split_column(
@@ -138,7 +159,7 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
     )
     layout['middle'].split_row(Layout(name='left', size=52), Layout(name='right'))
 
-    header = Text(' CODER TERMINAL UI ', style='bold black on cyan')
+    header = Text(' CODER TERMINAL UI ', style='bold black on cyan' if theme == 'dark' else 'bold black on bright_white')
     meta = Table(box=box.MINIMAL)
     meta.add_column('Key', style='bold')
     meta.add_column('Value')
@@ -147,12 +168,14 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
     meta.add_row('Roles', str(st.get('roles', cfg.get('roles', {}))))
 
     top_group = Group(header, _health_line(cfg, last_action, last_rc), meta)
-    layout['top'].update(Panel(top_group, border_style='cyan', box=box.ROUNDED))
+    if toast_msg:
+        top_group = Group(header, Text(f'🔔 {toast_msg}', style='bold yellow'), _health_line(cfg, last_action, last_rc), meta)
+    layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
     left_group = Group(_boss_box(pr), _agent_table(cfg))
     if show_help:
         left_group = Group(_boss_box(pr), _help_panel(), _agent_table(cfg))
-    layout['left'].update(Panel(left_group, title='Control Plane', border_style='green', box=box.ROUNDED))
+    layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
     coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
     verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
@@ -172,7 +195,7 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
         )
     layout['right'].update(right)
 
-    layout['bottom'].update(_footer(status_msg))
+    layout['bottom'].update(_footer(status_msg, theme))
     return layout
 
 
@@ -186,41 +209,45 @@ def _palette_readline(prompt: str = ':') -> str:
         tty.setcbreak(fd)
 
 
-def _exec_palette(cmd: str, project_root: Path) -> tuple[str, int | None, int | None]:
+def _exec_palette(cmd: str, project_root: Path) -> tuple[str, int | None, dict]:
     c = cmd.strip().lower()
     if not c:
-        return ('palette cancelled', None, None)
+        return ('palette cancelled', None, {})
     if c in ('help', '?'):
-        return ('commands: doctor, status, attach, boss, stop, focus coder|verifier|protocol|all, tail <n>, refresh <sec>', None, None)
+        return ('commands: doctor,status,attach,boss,stop,focus...,tail N,refresh S,theme dark|light', None, {})
     if c.startswith('tail '):
         try:
-            return (f'tail:{int(c.split()[1])}', None, None)
+            return (f'tail set', None, {'tail': max(5, int(c.split()[1]))})
         except Exception:
-            return ('invalid tail value', 1, None)
+            return ('invalid tail value', 1, {})
     if c.startswith('refresh '):
         try:
-            return (f'refresh:{float(c.split()[1])}', None, None)
+            return (f'refresh set', None, {'refresh': max(0.2, float(c.split()[1]))})
         except Exception:
-            return ('invalid refresh value', 1, None)
+            return ('invalid refresh value', 1, {})
+    if c.startswith('theme '):
+        t = c.split()[1]
+        if t in ('dark', 'light'):
+            return (f'theme {t}', 0, {'theme': t})
+        return ('invalid theme', 1, {})
     if c == 'doctor':
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
-        return (m, rc, None)
+        return (m, rc, {})
     if c == 'status':
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
-        return (m, rc, None)
+        return (m, rc, {})
     if c == 'attach':
         m, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
-        return (m, rc, None)
+        return (m, rc, {})
     if c == 'boss':
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
-        return (m, rc, None)
+        return (m, rc, {})
     if c == 'stop':
         rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
-        return (f'boss stop rc={rc}', rc, None)
+        return (f'boss stop rc={rc}', rc, {})
     if c.startswith('focus '):
-        m = c.split(' ', 1)[1].strip()
-        return (f'focus:{m}', None, None)
-    return (f'unknown command: {c}', 1, None)
+        return (f'focus:{c.split(" ",1)[1].strip()}', None, {})
+    return (f'unknown command: {c}', 1, {})
 
 
 def run_tui(tail: int = 20, refresh: float = 1.0):
@@ -228,6 +255,8 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     tail = int(ui_cfg.get('tail', tail))
     refresh = float(ui_cfg.get('refresh', refresh))
     focus = int(ui_cfg.get('focus', 0))
+    theme = ui_cfg.get('theme', 'dark')
+    history = ui_cfg.get('history', [])
 
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
@@ -237,14 +266,16 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     show_help = False
     last_action = ''
     last_rc: int | None = None
+    toast_msg = ''
+    toast_ts = 0.0
 
     cfg = load_cfg()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
     try:
-        with Live(build_layout(tail, focus, status_msg, show_help, last_action, last_rc), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
+        with Live(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
             while True:
-                live.update(build_layout(tail, focus, status_msg, show_help, last_action, last_rc))
+                live.update(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, _toast(toast_msg, toast_ts), theme))
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
                 if not r:
                     continue
@@ -265,6 +296,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     show_help = not show_help
                     status_msg = 'help ' + ('shown' if show_help else 'hidden')
                     last_action='toggle help'; last_rc=0
+                elif ch == 't':
+                    theme = 'light' if theme == 'dark' else 'dark'
+                    status_msg = f'theme {theme}'; last_action='toggle theme'; last_rc=0
+                    toast_msg = f'Theme switched to {theme}'; toast_ts = time.time()
                 elif ch == 'a':
                     status_msg, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
                     last_action='attach'; last_rc=0 if rc is None else rc
@@ -272,18 +307,22 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss']
                     status_msg, rc = _run_bg(boss_cmd, cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
                     last_action='boss'; last_rc=0 if rc is None else rc
+                    toast_msg = 'Boss launch requested'; toast_ts = time.time()
                 elif ch == 'x':
                     rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
                     status_msg = f'boss stop rc={rc}'; last_action='stop boss'; last_rc=rc
                 elif ch == 'd':
                     status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
                     last_action='doctor'; last_rc=0 if rc is None else rc
+                    toast_msg = 'Doctor command triggered'; toast_ts = time.time()
                 elif ch == 's':
                     status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
                     last_action='status'; last_rc=0 if rc is None else rc
                 elif ch == ':':
                     cmd = _palette_readline(':')
-                    out, rc, _ = _exec_palette(cmd, pr)
+                    if cmd:
+                        history.append(cmd)
+                    out, rc, updates = _exec_palette(cmd, pr)
                     if out.startswith('focus:'):
                         m = out.split(':', 1)[1].strip()
                         if m == 'coder': focus = 1
@@ -291,13 +330,15 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         elif m == 'protocol': focus = 3
                         elif m == 'all': focus = 0
                         status_msg = f'focus {m}'; last_action=f'focus {m}'; last_rc=0
-                    elif out.startswith('tail:'):
-                        tail = max(5, int(out.split(':',1)[1])); status_msg=f'tail set {tail}'; last_action='set tail'; last_rc=0
-                    elif out.startswith('refresh:'):
-                        refresh = max(0.2, float(out.split(':',1)[1])); status_msg=f'refresh set {refresh}s'; last_action='set refresh'; last_rc=0
                     else:
                         status_msg = out; last_action=f'palette: {cmd}'; last_rc=0 if rc is None else rc
+                    if 'tail' in updates: tail = updates['tail']
+                    if 'refresh' in updates: refresh = updates['refresh']
+                    if 'theme' in updates:
+                        theme = updates['theme']
+                        toast_msg = f'Theme switched to {theme}'
+                        toast_ts = time.time()
 
-        _save_ui_cfg({'tail': tail, 'refresh': refresh, 'focus': focus})
+        _save_ui_cfg({'tail': tail, 'refresh': refresh, 'focus': focus, 'theme': theme, 'history': history})
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)

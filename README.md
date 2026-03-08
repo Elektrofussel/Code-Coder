@@ -295,3 +295,11 @@ Die TUI speichert letzte Werte in `~/.coder/ui.json`:
 In der Command Palette (`:`) zusätzlich:
 - `tail 80`
 - `refresh 0.5`
+
+
+Palette extras:
+- `theme dark|light`
+- `tail <n>`
+- `refresh <seconds>`
+
+Direkte Taste: `t` toggelt Theme.
