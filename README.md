@@ -1,54 +1,192 @@
 # Code-Coder
 
-Vibe-Coding Orchestrator mit Rollen:
-- Boss / Planner
-- Coder
-- Verifier
+**Code-Coder** ist ein rollenbasierter Vibe-Coding-Orchestrator für lokale Agent-CLIs (Boss/Coder/Verifier), mit Live-Session, append-only Projektprotokoll und wiederaufnehmbaren Workflows.
 
-## Setup
-```bash
-./coder.sh setup --wizard
-```
+---
 
-## JSON-Mode (deterministischer)
-Boss/Coder/Verifier werden auf JSON-Antworten gepromptet.
-Gespeicherte Artefakte:
-- `.coder/boss_init.json`
-- `.coder/coder_loop_<n>.json`
-- `.coder/verifier_loop_<n>.json`
+## Features
 
-## Live Boss + Session
-```bash
-./coder.sh init Projekt.md
-./coder.sh code
-./coder.sh attach
-./coder.sh stop
-```
+- Rollenmodell: **Boss / Coder / Verifier**
+- `coder init <datei.md>`: Boss-getriebene Initialisierung
+- `coder code` / `coder run`: Iterative Coding-Loops
+- Persistente Live-Boss-Session via tmux (`boss`, `attach`, `stop`)
+- JSON-orientierte Agent-Ausgaben (deterministischer)
+- Append-only Journal: `Projekt-Plan.md`
+- Installer mit Upgrade-Funktion (erneuter Run = Update)
+- `coder doctor` für System-/Setup-Checks
 
-## Append-only Protokoll
-`Projekt-Plan.md` wird nur erweitert (Zeitstempel + Agent + Aktion).
+---
 
+## Installation
 
-## Installer (Install + Update)
+### One-liner (Install + Update)
 
-Einzeiler:
 ```bash
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
 ```
 
-Oder manuell:
+Was passiert:
+- clone/update nach `/opt/code-coder`
+- symlink `/usr/local/bin/coder`
+
+Danach:
 ```bash
-git clone https://git.ezzmor.cloud/ezzmor/Code-Coder.git
-cd Code-Coder
-./install-coder.sh
+coder --help
 ```
 
-- installiert nach `/opt/code-coder`
-- verlinkt `coder` nach `/usr/local/bin/coder`
-- erneuter Run = Update auf neueste `main`
+---
 
-## Agent Live Status
+## Quickstart
+
 ```bash
+coder setup --wizard
+coder init Projekt.md
+coder code
+```
+
+Optional ohne Live-Einstieg:
+```bash
+coder init Projekt.md --no-live
+coder code --no-live
+```
+
+---
+
+## CLI Commands
+
+### Setup
+```bash
+coder setup --wizard
+```
+Konfiguriert:
+- Workspace
+- Agent-Kommandos (Claude/Codex/MiniMax)
+- YOLO-Flags je Agent
+- Rollenverteilung (boss/coder/verifier)
+
+### Init
+```bash
+coder init <anforderung.md> [--name projekt-name] [--no-agents] [--no-live]
+```
+- liest Anforderungen
+- erstellt Projekt unter `/root/<slug|name>`
+- erzeugt Steuerstruktur:
+  - `Coder/AGENTS.md`
+  - `Coder/BOSS_ASSIGNMENT.md`
+  - `Coder/BOSS_PLAN.md`
+  - `Coder/BOSS_RAW_OUTPUT.md`
+  - `Verifier/MiniMax.md`
+  - `.coder/*`
+
+### Code / Run
+```bash
+coder code [--max-loops 3] [--no-agents] [--no-live]
+coder run  [--max-loops 3] [--no-agents] [--no-live]
+```
+- führt Loops Coder→Verifier aus
+- schreibt Outputs nach `.coder/`
+- protokolliert append-only in `Projekt-Plan.md`
+
+### Boss Session
+```bash
+coder boss
+coder attach
+coder stop
+```
+- `boss`: startet/öffnet Session
+- `attach`: reconnect
+- `stop`: beendet Session
+
+### Status
+```bash
+coder status
+coder logs -n 120
 coder agent-status coder --tail 200
 coder agent-status verifier --tail 200
+coder doctor
 ```
+
+`coder doctor` prüft u.a.:
+- Config vorhanden
+- Agent-Commands verfügbar
+- Rollen gültig
+- lastProjectRoot vorhanden
+- Protokoll/Logs vorhanden
+- Boss-tmux-Session Status
+
+---
+
+## Protokollierung (append-only)
+
+Jedes Projekt führt:
+- `Projekt-Plan.md`
+
+Format:
+- Zeitstempel
+- Agent (`system|boss|coder|verifier`)
+- Aktion
+- Details
+
+Designziel: **nur anhängen**, nie ändern/löschen.
+
+---
+
+## JSON-Output Modus
+
+Agenten werden auf strukturierte JSON-Antworten gepromptet.
+Falls parsebar, werden JSON-Dateien abgelegt:
+- `.coder/boss_init.json`
+- `.coder/coder_loop_<n>.json`
+- `.coder/verifier_loop_<n>.json`
+
+Bei nicht-parsebaren Antworten greift Fallback auf Textartefakte.
+
+---
+
+## Produktionshinweise
+
+1. Agent-CLIs vorher authentifizieren (`coder setup --wizard` zeigt Login-Hints).
+2. Für Live-Betrieb tmux installiert halten.
+3. Rollen bewusst setzen:
+   - Boss: Planung/Steuerung
+   - Coder: Umsetzung
+   - Verifier: Qualitätssicherung
+4. Für reproduzierbare Läufe `Projekt-Plan.md` im Projekt behalten.
+5. Nach Updates immer `coder doctor` laufen lassen.
+
+---
+
+## Update
+
+Einfach denselben Installer erneut ausführen:
+
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
+```
+
+Das zieht `main` neu und aktualisiert den `coder`-Befehl.
+
+---
+
+## Troubleshooting
+
+- **`coder: command not found`**
+  - prüfen: `/usr/local/bin/coder` vorhanden?
+  - Installer erneut ausführen.
+
+- **Boss Session nicht erreichbar**
+  - `coder attach`
+  - ggf. `coder stop` und `coder boss`.
+
+- **Keine Agent-Antworten**
+  - `coder doctor`
+  - CLI-Login/Token prüfen.
+
+- **Nur Dry/Fallback testen**
+  - `--no-agents` verwenden.
+
+---
+
+## Lizenz / Nutzung
+
+Interner Use-Case: orchestration-first workflow für lokale Agent-CLIs.

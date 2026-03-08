@@ -363,6 +363,52 @@ def agent_status(which: str, tail: int = 120) -> None:
     for l in lines[-tail:]:
         print(l)
 
+
+
+def doctor() -> None:
+    cfg = load_cfg()
+    print('# coder doctor')
+    if not cfg:
+        print('FAIL: config missing (~/.coder/config.json). Run: coder setup --wizard')
+        return
+
+    ok = True
+    workspace = Path(cfg.get('workspace','')).expanduser()
+    print(f"workspace: {workspace} | {'OK' if workspace.exists() else 'MISSING'}")
+    if not workspace.exists(): ok = False
+
+    roles = cfg.get('roles', {})
+    for rk in ['boss','coder','verifier']:
+        rv = roles.get(rk)
+        print(f'role.{rk}: {rv}')
+        if rv not in ('claude','codex','minimax'): ok = False
+
+    agents = cfg.get('agents', {})
+    for name in ['claude','codex','minimax']:
+        a = agents.get(name, {})
+        cmd = a.get('cmd')
+        yf = a.get('yoloFlags','')
+        avail = subprocess.call(['bash','-lc', f'command -v {cmd} >/dev/null 2>&1']) == 0 if cmd else False
+        print(f'agent.{name}: cmd={cmd} | available={avail} | yoloFlags={yf!r}')
+        if not cmd or not avail:
+            ok = False
+
+    pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser()
+    print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
+    if pr.exists():
+        proto = pr / 'Projekt-Plan.md'
+        c_log = pr / '.coder' / 'coder_live.log'
+        v_log = pr / '.coder' / 'verifier_live.log'
+        print(f"protocol: {proto} | {'OK' if proto.exists() else 'MISSING'}")
+        print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
+        print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
+
+    tmux_alive = subprocess.call(['tmux','has-session','-t', BOSS_SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    print(f"boss_session({BOSS_SESSION}): {'RUNNING' if tmux_alive else 'STOPPED'}")
+
+    print('RESULT:', 'OK' if ok else 'WARN/FAIL')
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog='coder')
     sub = p.add_subparsers(dest='cmd')
@@ -393,6 +439,7 @@ def main() -> None:
     sub.add_parser('stop')
 
     sub.add_parser('status')
+    sub.add_parser('doctor')
     s_ast = sub.add_parser('agent-status')
     s_ast.add_argument('agent', choices=['coder','verifier'])
     s_ast.add_argument('--tail', type=int, default=120)
@@ -418,6 +465,8 @@ def main() -> None:
         boss_stop(); return
     if a.cmd == 'status':
         status(); return
+    if a.cmd == 'doctor':
+        doctor(); return
     if a.cmd == 'agent-status':
         agent_status(a.agent, a.tail); return
     if a.cmd == 'logs':
