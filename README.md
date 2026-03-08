@@ -1,38 +1,29 @@
 # Code-Coder
 
-Vibe-Coding Orchestrator mit 3 Rollen:
+Vibe-Coding Orchestrator mit Rollen:
 - Boss / Planner
 - Coder
 - Verifier
 
-## Quickstart
+## Setup
 ```bash
 ./coder.sh setup --wizard
-./coder.sh run --project Projekt.md
-./coder.sh status
-./coder.sh logs -n 120
 ```
 
-## Setup Wizard
-`coder setup --wizard` speichert:
-- Workspace
-- CLI-Kommandos für Claude/Codex/MiniMax
-- Rollenzuordnung Boss/Coder/Verifier
+## Init (neu)
+```bash
+./coder.sh init Projekt.md
+```
 
-Konfig-Datei: `~/.coder/config.json`
+Das erstellt z. B. bei `hello.md`:
+- `/root/hello/` (Projekt-Root)
+- `/root/hello/Coder/AGENTS.md` (+ Plan-Dateien)
+- `/root/hello/Verifier/MiniMax.md`
+
+Der Coder arbeitet im Projekt-Root (`/root/<slug>/`).
 
 ## Run
-- Liest `Projekt.md`
-- Erstellt Plan (`.coder/PLAN.md`)
-- Fährt Loops Boss→Coder→Verifier
-- Speichert Etappen in `.coder/`
-
-### Optionen
 ```bash
-./coder.sh run --project Projekt.md --max-loops 4
-./coder.sh run --project Projekt.md --no-agents   # Fallback ohne echte KI-CLIs
+./coder.sh run --max-loops 4
+./coder.sh run --no-agents
 ```
-
-## Hinweise
-- Agent-CLI-Aufrufe sind als Adapter gekapselt (`coder/adapters.py`).
-- Damit kannst du je Provider später feinere Befehle/Flags ergänzen.

@@ -2,8 +2,9 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 from pathlib import Path
-from .config import load_cfg, append_log, set_state, get_state
+from .config import load_cfg, save_cfg, append_log, set_state, get_state
 from .adapters import AgentSpec, run_agent
+from .scaffold import create_project_tree
 
 
 def ts() -> str:
@@ -14,20 +15,14 @@ def log(msg: str) -> None:
     append_log(f"[{ts()}] {msg}")
 
 
-def write_role_files(ws: Path, roles: dict, plan: str) -> None:
-    (ws / 'CLAUDE.md').write_text(f"# Boss: {roles['boss']}\n\n{plan}\n", encoding='utf-8')
-    (ws / 'AGENT.md').write_text(f"# Coder: {roles['coder']}\n\nArbeite in kleinen Schritten, liefere Diffs + kurze Changelogs.\n", encoding='utf-8')
-    (ws / 'CLAUDE_VERIFIER.md').write_text(f"# Verifier: {roles['verifier']}\n\nFinde Bugs, Risiken, fehlende Tests; gib konkrete Fix-Vorschläge.\n", encoding='utf-8')
-
-
 def fallback_plan(requirements: str) -> str:
     return (
         '## PLAN\n'
         '1. Anforderungen extrahieren und strukturieren\n'
-        '2. Repo-Struktur + Baseline-Dateien anlegen\n'
-        '3. Iterativ implementieren (Task-Pakete)\n'
-        '4. Jede Etappe verifizieren und nachbessern\n'
-        '5. Abschluss mit Test- und Verify-Report\n\n'
+        '2. Projekt-Workspace anlegen\n'
+        '3. Iterativ implementieren\n'
+        '4. Verifizieren und nachbessern\n'
+        '5. Abschlussbericht\n\n'
         '## Anforderungen\n' + requirements
     )
 
@@ -38,79 +33,141 @@ def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
     return AgentSpec(name=role_name, cmd=cmd)
 
 
+def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str) -> None:
+    coder_dir = project_root / 'Coder'
+    verifier_dir = project_root / 'Verifier'
+
+    (coder_dir / 'AGENTS.md').write_text(
+        f"# AGENTS (Coder)\n\n"
+        f"Boss: {roles['boss']}\n"
+        f"Coder: {roles['coder']}\n"
+        f"Verifier: {roles['verifier']}\n\n"
+        f"Arbeitsverzeichnis für Coder: {project_root}\n"
+        f"In diesem Ordner nur Steuerung/Anweisungen.\n",
+        encoding='utf-8'
+    )
+    (coder_dir / 'BOSS_PLAN.md').write_text(plan, encoding='utf-8')
+    (verifier_dir / 'MiniMax.md').write_text(
+        "# Verifier Kontext\n\n"
+        "Prüfe Qualität, Fehler, Risiken, Testabdeckung und gib konkrete Fixaufträge.\n",
+        encoding='utf-8'
+    )
+    (project_root / '.coder').mkdir(exist_ok=True)
+    (project_root / '.coder' / 'PLAN.md').write_text(plan, encoding='utf-8')
+    (project_root / '.coder' / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
+
+
+def init_project(project_file: str, no_agents: bool = False) -> None:
+    cfg = load_cfg()
+    if not cfg:
+        raise SystemExit('Bitte zuerst: coder setup --wizard')
+
+    src = Path(project_file).expanduser().resolve()
+    if not src.exists():
+        raise SystemExit(f'Projektdatei nicht gefunden: {src}')
+
+    roles = cfg['roles']
+    requirements = src.read_text(encoding='utf-8', errors='ignore')
+
+    tree = create_project_tree(Path('/root'), src)
+    project_root = tree['projectRoot']
+
+    boss = agent_from_cfg(cfg, 'boss')
+    plan = fallback_plan(requirements)
+    if not no_agents:
+        try:
+            plan_prompt = (
+                "Du bist der Boss-Planer. Lies die Anforderungen und erstelle einen präzisen Plan, "
+                "inkl. Ordnerstruktur und Etappen für Coder+Verifier.\n\n" + requirements
+            )
+            plan = run_agent(boss, plan_prompt, project_root, timeout=900)
+        except Exception as e:
+            log(f'init: fallback plan (reason: {e})')
+
+    write_control_files(project_root, roles, plan, requirements)
+
+    # persist last initialized project
+    cfg['lastProjectRoot'] = str(project_root)
+    cfg['lastProjectFile'] = str(src)
+    save_cfg(cfg)
+
+    set_state({'status': 'idle', 'lastInit': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    log(f'init finished | project={project_root}')
+    print(f"Init abgeschlossen: {project_root}")
+
+
 def run(project_file: str, max_loops: int = 3, no_agents: bool = False) -> None:
     cfg = load_cfg()
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
 
-    ws = Path(cfg['workspace']).expanduser().resolve()
-    pf = (ws / project_file).resolve() if not Path(project_file).is_absolute() else Path(project_file)
-    if not pf.exists():
-        raise SystemExit(f'Projektdatei nicht gefunden: {pf}')
+    # run happens in last initialized project, or workspace fallback
+    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    if not project_root.exists():
+        raise SystemExit(f'Projekt-Root nicht gefunden: {project_root}')
 
-    requirements = pf.read_text(encoding='utf-8', errors='ignore')
+    # if explicit project_file exists absolute, use as requirements context
+    req_path = Path(project_file)
+    if not req_path.is_absolute():
+        req_path = Path(cfg.get('lastProjectFile', project_file))
+    req_path = req_path.expanduser()
+
     roles = cfg['roles']
-
-    set_state({'status': 'running', 'started': ts(), 'project': str(pf), 'roles': roles})
-    log(f"run started | project={pf}")
+    set_state({'status': 'running', 'started': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    log(f"run started | root={project_root}")
 
     boss = agent_from_cfg(cfg, 'boss')
     coder = agent_from_cfg(cfg, 'coder')
     verifier = agent_from_cfg(cfg, 'verifier')
 
-    plan = fallback_plan(requirements)
-    if not no_agents:
-        try:
-            prompt = f"Du bist der Boss-Planer. Analysiere diese Anforderungen und gib einen präzisen Implementierungsplan:\n\n{requirements}"
-            plan = run_agent(boss, prompt, ws, timeout=900)
-            log('boss: plan created by agent')
-        except Exception as e:
-            log(f'boss fallback plan (reason: {e})')
+    plan_path = project_root / '.coder' / 'PLAN.md'
+    if not plan_path.exists():
+        if req_path.exists():
+            plan = fallback_plan(req_path.read_text(encoding='utf-8', errors='ignore'))
+            plan_path.parent.mkdir(parents=True, exist_ok=True)
+            plan_path.write_text(plan, encoding='utf-8')
+        else:
+            raise SystemExit('Kein Plan gefunden. Bitte zuerst: coder init <datei>')
 
-    (ws / '.coder').mkdir(exist_ok=True)
-    (ws / '.coder/PLAN.md').write_text(plan, encoding='utf-8')
-    write_role_files(ws, roles, plan)
+    plan = plan_path.read_text(encoding='utf-8', errors='ignore')
 
     for i in range(1, max_loops + 1):
         log(f'loop {i}: coding start')
         coding_prompt = (
-            f"Arbeite Schritt {i} des Plans ab."
-            f"\nPlan:\n{plan}\n"
-            f"\nDatei mit Anforderungen: {pf.name}\n"
-            "Erzeuge/ändere Code im Workspace. Gib am Ende eine kurze Änderungszusammenfassung."
+            f"Arbeite Schritt {i} des Plans ab.\nPlan:\n{plan}\n"
+            "Arbeitsverzeichnis ist das Projekt-Root. Liefere am Ende Zusammenfassung."
         )
 
         coder_out = '[SKIPPED: no-agents mode]'
         if not no_agents:
             try:
-                coder_out = run_agent(coder, coding_prompt, ws, timeout=1800)
+                coder_out = run_agent(coder, coding_prompt, project_root, timeout=1800)
             except Exception as e:
                 coder_out = f'[coder failed] {e}'
-        (ws / '.coder' / f'coder_loop_{i}.md').write_text(coder_out, encoding='utf-8')
+        (project_root / '.coder' / f'coder_loop_{i}.md').write_text(coder_out, encoding='utf-8')
 
         verify_prompt = (
-            f"Prüfe die Ergebnisse von Loop {i}."
-            f"\nPlan:\n{plan}\n"
+            f"Prüfe die Ergebnisse von Loop {i}.\nPlan:\n{plan}\n"
             f"\nCoder-Output:\n{coder_out[:5000]}\n"
-            "Gib: (1) Findings, (2) must-fix, (3) done/not done."
+            "Gib Findings, must-fix, done/not done."
         )
 
         verify_out = '[SKIPPED: no-agents mode]'
         if not no_agents:
             try:
-                verify_out = run_agent(verifier, verify_prompt, ws, timeout=1200)
+                verify_out = run_agent(verifier, verify_prompt, project_root, timeout=1200)
             except Exception as e:
                 verify_out = f'[verifier failed] {e}'
-        (ws / '.coder' / f'verifier_loop_{i}.md').write_text(verify_out, encoding='utf-8')
+        (project_root / '.coder' / f'verifier_loop_{i}.md').write_text(verify_out, encoding='utf-8')
 
         log(f'loop {i}: verify complete')
         if 'not done' not in verify_out.lower() and 'must-fix' not in verify_out.lower():
             log(f'loop {i}: accepted')
             break
 
-    set_state({'status': 'idle', 'finished': ts(), 'last_project': str(pf), 'roles': roles})
+    set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
     log('run finished')
-    print('Run abgeschlossen. Siehe .coder/ und ~/.coder/runs.log')
+    print(f'Run abgeschlossen in: {project_root}')
 
 
 def status() -> None:
@@ -133,6 +190,10 @@ def main() -> None:
     s_setup = sub.add_parser('setup')
     s_setup.add_argument('--wizard', action='store_true')
 
+    s_init = sub.add_parser('init')
+    s_init.add_argument('project_file')
+    s_init.add_argument('--no-agents', action='store_true')
+
     s_run = sub.add_parser('run')
     s_run.add_argument('--project', default='Projekt.md')
     s_run.add_argument('--max-loops', type=int, default=3)
@@ -145,17 +206,15 @@ def main() -> None:
     a = p.parse_args()
     if a.cmd == 'setup' and a.wizard:
         from .wizard import run_wizard
-        run_wizard()
-        return
+        run_wizard(); return
+    if a.cmd == 'init':
+        init_project(a.project_file, a.no_agents); return
     if a.cmd == 'run':
-        run(a.project, a.max_loops, a.no_agents)
-        return
+        run(a.project, a.max_loops, a.no_agents); return
     if a.cmd == 'status':
-        status()
-        return
+        status(); return
     if a.cmd == 'logs':
-        logs(a.n)
-        return
+        logs(a.n); return
     p.print_help()
 
 
