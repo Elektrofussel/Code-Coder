@@ -484,6 +484,7 @@ def main() -> None:
 
     s_setup = sub.add_parser('setup')
     s_setup.add_argument('--wizard', action='store_true')
+    s_setup.add_argument('--no-strict', action='store_true')
 
     s_init = sub.add_parser('init')
     s_init.add_argument('project_file')
@@ -523,7 +524,7 @@ def main() -> None:
     a = p.parse_args()
     if a.cmd == 'setup' and a.wizard:
         from .wizard import run_wizard
-        run_wizard(); return
+        run_wizard(strict=not a.no_strict); return
     if a.cmd == 'init':
         init_project(a.project_file, a.no_agents, a.name, live=not a.no_live); return
     if a.cmd == 'run':

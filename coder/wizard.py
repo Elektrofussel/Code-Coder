@@ -145,7 +145,7 @@ def write_boss_role_brief(workspace: Path, boss_agent: str, coder_agent: str, ve
     return p
 
 
-def run_wizard() -> None:
+def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
     print('\n=== coder setup --wizard ===')
     print('Mode: OpenClaw-like per-agent setup (deps -> cli -> oauth/device login -> probe).')
@@ -244,9 +244,12 @@ def run_wizard() -> None:
     for k, v in agents.items():
         print(f"- {k}: available={v['available']} oauthReady={v['oauthReady']} yolo='{v['yoloFlags']}'")
 
-    if all(v.get('oauthReady') for v in agents.values()):
+    all_ready = all(v.get('oauthReady') for v in agents.values())
+    if all_ready:
         print('\n✅ Setup vollständig: alle 3 Agenten separat eingerichtet (OAuth/Device + Probe OK).')
     else:
         print('\n⚠️ Setup teilweise: mindestens ein Agent nicht OAuth-fertig (oder Probe fehlgeschlagen).')
+        if strict:
+            raise SystemExit('STRICT MODE: setup failed because not all agents are oauthReady. Use --no-strict to allow partial setup.')
 
     print('\nWeiter mit: coder init Projekt.md')

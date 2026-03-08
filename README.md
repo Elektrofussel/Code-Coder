@@ -40,6 +40,8 @@ coder --help
 
 ```bash
 coder setup --wizard
+# optional: partial setup erlauben
+coder setup --wizard --no-strict
 coder init Projekt.md
 coder code
 ```
@@ -57,6 +59,8 @@ coder code --no-live
 ### Setup
 ```bash
 coder setup --wizard
+# optional: partial setup erlauben
+coder setup --wizard --no-strict
 ```
 Konfiguriert:
 - Workspace
@@ -145,7 +149,9 @@ Bei nicht-parsebaren Antworten greift Fallback auf Textartefakte.
 
 ## Produktionshinweise
 
-1. Agent-CLIs vorher authentifizieren (`coder setup --wizard` zeigt Login-Hints).
+1. Agent-CLIs vorher authentifizieren (`coder setup --wizard
+# optional: partial setup erlauben
+coder setup --wizard --no-strict` zeigt Login-Hints).
 2. Für Live-Betrieb tmux installiert halten.
 3. Rollen bewusst setzen:
    - Boss: Planung/Steuerung
@@ -227,3 +233,6 @@ Der Wizard folgt jetzt einem OpenClaw-ähnlichen Ablauf pro Agent:
 2) Auth-Flow (OAuth/Device)
 3) Post-Login-Probe (hard verification)
 4) Persistierter Status (`oauthReady`)
+
+
+Hinweis: Setup läuft standardmäßig im **strict mode**. Wenn nicht alle Agenten oauthReady sind, bricht der Wizard ab. Mit `--no-strict` ist partielles Setup erlaubt.
