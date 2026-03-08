@@ -270,4 +270,7 @@ coder tui --tail 50 --refresh 0.5
 Shortcuts in TUI:
 - `q` = quit
 - `r` = refresh
-- `1/2` = reserved for log focus
+- `1` = Coder log focus
+- `2` = Verifier log focus
+- `3` = Protokoll focus
+- `0` = alle Panels
