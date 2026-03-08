@@ -5,7 +5,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
-from .adapters import AgentSpec, run_agent
+from .adapters import AgentSpec, run_agent, open_live_cli
 from .scaffold import create_project_tree
 
 
@@ -31,8 +31,8 @@ def fallback_plan(requirements: str) -> str:
 
 def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
     role_name = cfg['roles'][role_key]
-    cmd = cfg['agents'][role_name]['cmd']
-    return AgentSpec(name=role_name, cmd=cmd)
+    a = cfg['agents'][role_name]
+    return AgentSpec(name=role_name, cmd=a['cmd'], yolo_flags=a.get('yoloFlags', ''))
 
 
 def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path) -> str:
@@ -56,9 +56,7 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
 
 def extract_first_bash_block(text: str) -> str | None:
     m = re.search(r"```bash\n(.*?)```", text, flags=re.S | re.I)
-    if not m:
-        return None
-    return m.group(1).strip()
+    return m.group(1).strip() if m else None
 
 
 def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str, assignment: str, boss_raw: str) -> None:
@@ -89,7 +87,30 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     (project_root / '.coder' / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
 
 
-def init_project(project_file: str, no_agents: bool = False, name: str | None = None) -> None:
+def open_boss_live(cfg: dict, project_root: Path, mode: str) -> None:
+    boss = agent_from_cfg(cfg, 'boss')
+    brief = project_root / 'Coder' / ('LIVE_INIT_INSTRUCTION.md' if mode == 'init' else 'LIVE_CODE_INSTRUCTION.md')
+    if mode == 'init':
+        txt = (
+            "# Live Boss Init\n\n"
+            "Du bist Boss. Lies Coder/BOSS_ASSIGNMENT.md und führe den Init-Prozess live.\n"
+            "Erstelle/aktualisiere Plan und Initialstruktur im Projekt-Root.\n"
+        )
+    else:
+        txt = (
+            "# Live Boss Code\n\n"
+            "Du bist Boss. Nutze .coder/PLAN.md und steuere Coder+Verifier iterativ bis done.\n"
+        )
+    brief.write_text(txt, encoding='utf-8')
+    print(f"\n[Live Boss CLI] mode={mode}")
+    print(f"Projekt: {project_root}")
+    print(f"Lies zuerst: {brief}")
+    print("Du bist jetzt direkt im Boss-CLI und kannst live chatten.\n")
+    rc = open_live_cli(boss, project_root)
+    print(f"Boss CLI beendet (rc={rc})")
+
+
+def init_project(project_file: str, no_agents: bool = False, name: str | None = None, live: bool = True) -> None:
     cfg = load_cfg()
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
@@ -114,7 +135,6 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
             boss_raw = run_agent(boss, assignment, project_root, timeout=1200)
             plan = boss_raw
             log('init: boss assignment processed by agent')
-
             bash_block = extract_first_bash_block(boss_raw)
             if bash_block:
                 (project_root / '.coder').mkdir(exist_ok=True)
@@ -134,8 +154,11 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
     log(f'init finished | project={project_root}')
     print(f"Init abgeschlossen: {project_root}")
 
+    if live:
+        open_boss_live(cfg, project_root, mode='init')
 
-def run(project_file: str, max_loops: int = 3, no_agents: bool = False) -> None:
+
+def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bool = True) -> None:
     cfg = load_cfg()
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
@@ -166,6 +189,9 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False) -> None:
             raise SystemExit('Kein Plan gefunden. Bitte zuerst: coder init <datei>')
 
     plan = plan_path.read_text(encoding='utf-8', errors='ignore')
+
+    if live:
+        open_boss_live(cfg, project_root, mode='code')
 
     for i in range(1, max_loops + 1):
         log(f'loop {i}: coding start')
@@ -230,11 +256,19 @@ def main() -> None:
     s_init.add_argument('project_file')
     s_init.add_argument('--no-agents', action='store_true')
     s_init.add_argument('--name', default=None)
+    s_init.add_argument('--no-live', action='store_true')
 
     s_run = sub.add_parser('run')
     s_run.add_argument('--project', default='Projekt.md')
     s_run.add_argument('--max-loops', type=int, default=3)
     s_run.add_argument('--no-agents', action='store_true')
+    s_run.add_argument('--no-live', action='store_true')
+
+    s_code = sub.add_parser('code')
+    s_code.add_argument('--project', default='Projekt.md')
+    s_code.add_argument('--max-loops', type=int, default=3)
+    s_code.add_argument('--no-agents', action='store_true')
+    s_code.add_argument('--no-live', action='store_true')
 
     sub.add_parser('status')
     s_logs = sub.add_parser('logs')
@@ -245,9 +279,11 @@ def main() -> None:
         from .wizard import run_wizard
         run_wizard(); return
     if a.cmd == 'init':
-        init_project(a.project_file, a.no_agents, a.name); return
+        init_project(a.project_file, a.no_agents, a.name, live=not a.no_live); return
     if a.cmd == 'run':
-        run(a.project, a.max_loops, a.no_agents); return
+        run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'code':
+        run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'status':
         status(); return
     if a.cmd == 'logs':

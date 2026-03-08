@@ -10,28 +10,27 @@ Vibe-Coding Orchestrator mit Rollen:
 ./coder.sh setup --wizard
 ```
 
-## Init (Boss-getrieben)
+Setze dort auch **YOLO flags** je Agent (z. B. Codex `--yolo`).
+
+## Init (default: Live Boss CLI)
 ```bash
 ./coder.sh init Projekt.md
 ./coder.sh init hello.md --name hello-world
 ```
 
-`coder init` gibt dem Boss explizit einen Arbeitsauftrag (Assignment), inkl.:
-- welche Datei die Anforderungen enthält
-- dass Coder im Projekt-Root arbeitet
-- dass `/Coder` nur Steuerdateien enthält
-- dass `/Verifier` Verifier-Kontext enthält
+`init` gibt dem Boss einen klaren Assignment-Text und öffnet danach standardmäßig die Boss-CLI live.
 
-Artefakte:
-- `Coder/BOSS_ASSIGNMENT.md`
-- `Coder/BOSS_PLAN.md`
-- `Coder/BOSS_RAW_OUTPUT.md`
-- `.coder/PLAN.md`
-
-Wenn der Boss einen `bash`-Codeblock liefert, kann der Init-Prozess diesen zur Initialstruktur ausführen.
-
-## Run
+## Code / Run (default: Live Boss CLI)
 ```bash
-./coder.sh run --max-loops 4
-./coder.sh run --no-agents
+./coder.sh code
+# oder
+./coder.sh run
+```
+
+Beide Befehle führen dich standardmäßig in die Boss-CLI, damit du live beobachten und chatten kannst.
+
+## Ohne Live-Modus
+```bash
+./coder.sh init Projekt.md --no-live
+./coder.sh code --no-live
 ```
