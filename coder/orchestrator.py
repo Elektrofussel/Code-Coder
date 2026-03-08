@@ -5,8 +5,10 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
-from .adapters import AgentSpec, run_agent, open_live_cli
+from .adapters import AgentSpec, run_agent, build_cmd
 from .scaffold import create_project_tree
+
+BOSS_SESSION = 'coder-boss'
 
 
 def ts() -> str:
@@ -35,7 +37,28 @@ def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
     return AgentSpec(name=role_name, cmd=a['cmd'], yolo_flags=a.get('yoloFlags', ''))
 
 
-def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path) -> str:
+def protocol_path(project_root: Path) -> Path:
+    return project_root / 'Projekt-Plan.md'
+
+
+def append_protocol(project_root: Path, agent: str, action: str, details: str) -> None:
+    p = protocol_path(project_root)
+    line = (
+        f"\n## [{ts()}] {agent} | {action}\n"
+        f"{details.strip()}\n"
+    )
+    with p.open('a', encoding='utf-8') as f:
+        f.write(line)
+
+
+def read_protocol(project_root: Path) -> str:
+    p = protocol_path(project_root)
+    if not p.exists():
+        return ''
+    return p.read_text(encoding='utf-8', errors='ignore')
+
+
+def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path, protocol_existing: str) -> str:
     return (
         f"Du bist der Boss/Projekt-Manager ({roles['boss']}).\n"
         f"Kernaufgabe: Initialisiere das Projekt auf Basis der Anforderungen aus: {req_file}\n\n"
@@ -43,14 +66,16 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         f"- Arbeitsverzeichnis: {project_root}\n"
         "- Coder arbeitet im Projekt-Root\n"
         "- /Coder enthält NUR Steuerung/Anweisungen\n"
-        "- /Verifier enthält NUR Verifier-Kontext\n\n"
+        "- /Verifier enthält NUR Verifier-Kontext\n"
+        "- Protokoll ist Projekt-Plan.md (APPEND-ONLY: nichts ändern, nichts löschen)\n"
+        "- Bei vorhandenem Protokoll: analysieren und fortsetzen\n"
+        "- Halte jede Analyse/Task mit Zeitstempel im Protokoll fest\n\n"
         "Erwartetes Ergebnis:\n"
         "1) Präziser Implementierungsplan\n"
         "2) Konkrete Ordner-/Dateistruktur\n"
-        "3) Optional: ein BASH-Codeblock, der Initialstruktur anlegt\n\n"
-        "Falls du einen Bash-Block lieferst, nutze nur sichere, relative Kommandos im aktuellen Workspace.\n\n"
-        "ANFORDERUNGEN:\n"
-        + requirements
+        "3) Optional: ein BASH-Codeblock für Initialstruktur\n\n"
+        "ANFORDERUNGEN:\n" + requirements + "\n\n"
+        "BESTEHENDES PROTOKOLL:\n" + (protocol_existing or '(leer)')
     )
 
 
@@ -85,29 +110,45 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     (project_root / '.coder').mkdir(exist_ok=True)
     (project_root / '.coder' / 'PLAN.md').write_text(plan, encoding='utf-8')
     (project_root / '.coder' / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
+    for f in ['coder_live.log', 'verifier_live.log', 'boss_live.log']:
+        (project_root / '.coder' / f).touch(exist_ok=True)
 
 
-def open_boss_live(cfg: dict, project_root: Path, mode: str) -> None:
+def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True) -> None:
     boss = agent_from_cfg(cfg, 'boss')
     brief = project_root / 'Coder' / ('LIVE_INIT_INSTRUCTION.md' if mode == 'init' else 'LIVE_CODE_INSTRUCTION.md')
-    if mode == 'init':
-        txt = (
-            "# Live Boss Init\n\n"
-            "Du bist Boss. Lies Coder/BOSS_ASSIGNMENT.md und führe den Init-Prozess live.\n"
-            "Erstelle/aktualisiere Plan und Initialstruktur im Projekt-Root.\n"
-        )
-    else:
-        txt = (
-            "# Live Boss Code\n\n"
-            "Du bist Boss. Nutze .coder/PLAN.md und steuere Coder+Verifier iterativ bis done.\n"
-        )
+    txt = (
+        "# Live Boss Session\n\n"
+        "Lies zuerst:\n"
+        "- Coder/BOSS_ASSIGNMENT.md\n"
+        "- Coder/BOSS_PLAN.md\n"
+        "- .coder/coder_live.log\n"
+        "- .coder/verifier_live.log\n"
+        "- Projekt-Plan.md (append-only)\n\n"
+        "Wenn User nach Status fragt, nutze coder_live.log/verifier_live.log für Kontextantworten.\n"
+        "Jede wichtige Aktivität als neuen Eintrag in Projekt-Plan.md ergänzen.\n"
+    )
     brief.write_text(txt, encoding='utf-8')
-    print(f"\n[Live Boss CLI] mode={mode}")
-    print(f"Projekt: {project_root}")
-    print(f"Lies zuerst: {brief}")
-    print("Du bist jetzt direkt im Boss-CLI und kannst live chatten.\n")
-    rc = open_live_cli(boss, project_root)
-    print(f"Boss CLI beendet (rc={rc})")
+
+    cmd = build_cmd(boss)
+    tmux_cmd = ' '.join([subprocess.list2cmdline([c]) if ' ' in c else c for c in cmd])
+
+    subprocess.run([
+        'tmux', 'new-session', '-d', '-A', '-s', BOSS_SESSION,
+        '-c', str(project_root), tmux_cmd
+    ], check=False)
+
+    if attach:
+        print(f"\n[Live Boss CLI] Session={BOSS_SESSION} | Projekt={project_root}\n")
+        subprocess.call(['tmux', 'attach', '-t', BOSS_SESSION])
+
+
+def boss_attach() -> None:
+    subprocess.call(['tmux', 'attach', '-t', BOSS_SESSION])
+
+
+def boss_stop() -> None:
+    subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
 
 
 def init_project(project_file: str, no_agents: bool = False, name: str | None = None, live: bool = True) -> None:
@@ -126,25 +167,32 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
     project_root = tree['projectRoot']
 
     boss = agent_from_cfg(cfg, 'boss')
-    assignment = build_boss_init_assignment(requirements, project_root, roles, src)
+    existing_proto = read_protocol(project_root)
+    assignment = build_boss_init_assignment(requirements, project_root, roles, src, existing_proto)
     plan = fallback_plan(requirements)
     boss_raw = ''
+
+    append_protocol(project_root, 'system', 'init-start', f"Quelle={src}\nRollen={roles}")
 
     if not no_agents:
         try:
             boss_raw = run_agent(boss, assignment, project_root, timeout=1200)
             plan = boss_raw
+            append_protocol(project_root, 'boss', 'init-analysis', boss_raw[:4000])
             log('init: boss assignment processed by agent')
             bash_block = extract_first_bash_block(boss_raw)
             if bash_block:
                 (project_root / '.coder').mkdir(exist_ok=True)
                 (project_root / '.coder' / 'boss_init.sh').write_text(bash_block + '\n', encoding='utf-8')
                 subprocess.run(['bash', str(project_root / '.coder' / 'boss_init.sh')], cwd=str(project_root), check=False)
+                append_protocol(project_root, 'boss', 'init-scaffold-script', bash_block)
                 log('init: executed boss-provided bash scaffold')
         except Exception as e:
+            append_protocol(project_root, 'system', 'init-fallback', str(e))
             log(f'init: fallback plan (reason: {e})')
 
     write_control_files(project_root, roles, plan, requirements, assignment, boss_raw)
+    append_protocol(project_root, 'system', 'init-finished', f"project_root={project_root}")
 
     cfg['lastProjectRoot'] = str(project_root)
     cfg['lastProjectFile'] = str(src)
@@ -155,7 +203,7 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
     print(f"Init abgeschlossen: {project_root}")
 
     if live:
-        open_boss_live(cfg, project_root, mode='init')
+        open_boss_live(cfg, project_root, mode='init', attach=True)
 
 
 def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bool = True) -> None:
@@ -175,6 +223,7 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
     roles = cfg['roles']
     set_state({'status': 'running', 'started': ts(), 'projectRoot': str(project_root), 'roles': roles})
     log(f"run started | root={project_root}")
+    append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
 
     coder = agent_from_cfg(cfg, 'coder')
     verifier = agent_from_cfg(cfg, 'verifier')
@@ -191,10 +240,10 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
     plan = plan_path.read_text(encoding='utf-8', errors='ignore')
 
     if live:
-        open_boss_live(cfg, project_root, mode='code')
+        open_boss_live(cfg, project_root, mode='code', attach=True)
 
     for i in range(1, max_loops + 1):
-        log(f'loop {i}: coding start')
+        append_protocol(project_root, 'boss', f'loop-{i}-dispatch', 'Taskpaket an Coder gesendet')
         coding_prompt = (
             f"Arbeite Schritt {i} des Plans ab.\nPlan:\n{plan}\n"
             "Arbeitsverzeichnis ist das Projekt-Root. Liefere am Ende Zusammenfassung."
@@ -207,6 +256,9 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
             except Exception as e:
                 coder_out = f'[coder failed] {e}'
         (project_root / '.coder' / f'coder_loop_{i}.md').write_text(coder_out, encoding='utf-8')
+        with (project_root / '.coder' / 'coder_live.log').open('a', encoding='utf-8') as f:
+            f.write(f"\n[{ts()}] LOOP {i}\n{coder_out}\n")
+        append_protocol(project_root, 'coder', f'loop-{i}-result', coder_out[:2500])
 
         verify_prompt = (
             f"Prüfe die Ergebnisse von Loop {i}.\nPlan:\n{plan}\n"
@@ -221,13 +273,16 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
             except Exception as e:
                 verify_out = f'[verifier failed] {e}'
         (project_root / '.coder' / f'verifier_loop_{i}.md').write_text(verify_out, encoding='utf-8')
+        with (project_root / '.coder' / 'verifier_live.log').open('a', encoding='utf-8') as f:
+            f.write(f"\n[{ts()}] LOOP {i}\n{verify_out}\n")
+        append_protocol(project_root, 'verifier', f'loop-{i}-review', verify_out[:2500])
 
-        log(f'loop {i}: verify complete')
         if 'not done' not in verify_out.lower() and 'must-fix' not in verify_out.lower():
-            log(f'loop {i}: accepted')
+            append_protocol(project_root, 'boss', f'loop-{i}-accepted', 'Verifier ohne must-fix')
             break
 
     set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    append_protocol(project_root, 'system', 'run-finished', 'Run abgeschlossen')
     log('run finished')
     print(f'Run abgeschlossen in: {project_root}')
 
@@ -270,6 +325,10 @@ def main() -> None:
     s_code.add_argument('--no-agents', action='store_true')
     s_code.add_argument('--no-live', action='store_true')
 
+    sub.add_parser('boss')
+    sub.add_parser('attach')
+    sub.add_parser('stop')
+
     sub.add_parser('status')
     s_logs = sub.add_parser('logs')
     s_logs.add_argument('-n', type=int, default=80)
@@ -284,6 +343,12 @@ def main() -> None:
         run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'code':
         run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'boss':
+        cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=True); return
+    if a.cmd == 'attach':
+        boss_attach(); return
+    if a.cmd == 'stop':
+        boss_stop(); return
     if a.cmd == 'status':
         status(); return
     if a.cmd == 'logs':

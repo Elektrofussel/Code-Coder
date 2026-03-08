@@ -10,27 +10,28 @@ Vibe-Coding Orchestrator mit Rollen:
 ./coder.sh setup --wizard
 ```
 
-Setze dort auch **YOLO flags** je Agent (z. B. Codex `--yolo`).
+Wizard enthält YOLO-Flags je Agent (Boss kann mit z. B. `--yolo` laufen).
 
-## Init (default: Live Boss CLI)
+## Init / Code (default: Live Boss CLI)
 ```bash
 ./coder.sh init Projekt.md
-./coder.sh init hello.md --name hello-world
-```
-
-`init` gibt dem Boss einen klaren Assignment-Text und öffnet danach standardmäßig die Boss-CLI live.
-
-## Code / Run (default: Live Boss CLI)
-```bash
 ./coder.sh code
-# oder
-./coder.sh run
 ```
 
-Beide Befehle führen dich standardmäßig in die Boss-CLI, damit du live beobachten und chatten kannst.
-
-## Ohne Live-Modus
+## Persistente Boss-Session
 ```bash
-./coder.sh init Projekt.md --no-live
-./coder.sh code --no-live
+./coder.sh boss      # startet/öffnet Boss Session
+./coder.sh attach    # an laufende Boss Session anhängen
+./coder.sh stop      # Boss Session beenden
 ```
+
+## Protokoll (append-only)
+Jedes Projekt enthält `Projekt-Plan.md` als append-only Journal mit Zeitstempeln.
+Es werden keine Einträge geändert/gelöscht, nur ergänzt.
+
+## Live-Statusquellen für Boss
+- `.coder/coder_live.log`
+- `.coder/verifier_live.log`
+- `Projekt-Plan.md`
+
+Damit kann der Boss im CLI Statusfragen beantworten.

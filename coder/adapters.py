@@ -27,12 +27,16 @@ def login_hint(agent: str, cmd: str) -> str:
     return f"{cmd} --help"
 
 
-def _flag_list(flags: str) -> list[str]:
+def flag_list(flags: str) -> list[str]:
     return shlex.split(flags) if flags else []
 
 
+def build_cmd(agent: AgentSpec) -> list[str]:
+    return [agent.cmd] + flag_list(agent.yolo_flags)
+
+
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
-    prefix = [agent.cmd] + _flag_list(agent.yolo_flags)
+    prefix = build_cmd(agent)
     variants = [
         prefix + ['exec', prompt],
         prefix + ['run', prompt],
@@ -49,8 +53,3 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
         except Exception as e:
             last_err = str(e)
     raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
-
-
-def open_live_cli(agent: AgentSpec, workdir: Path) -> int:
-    cmd = [agent.cmd] + _flag_list(agent.yolo_flags)
-    return subprocess.call(cmd, cwd=str(workdir))
