@@ -4,7 +4,9 @@ import sys
 import select
 import termios
 import tty
+import subprocess
 from pathlib import Path
+from datetime import datetime
 
 from .config import load_cfg, get_state
 
@@ -26,17 +28,28 @@ def _tail(path: Path, n: int = 20) -> list[str]:
     return path.read_text(encoding='utf-8', errors='ignore').splitlines()[-n:]
 
 
+def _run_bg(cmd: list[str], cwd: Path | None = None) -> str:
+    try:
+        p = subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"started pid={p.pid}: {' '.join(cmd)}"
+    except Exception as e:
+        return f"failed: {e}"
+
+
 def _agent_table(cfg: dict) -> Table:
-    t = Table(box=box.SIMPLE_HEAVY)
+    t = Table(box=box.SIMPLE_HEAVY, expand=True)
     t.add_column("Agent", style="bold")
     t.add_column("Cmd")
     t.add_column("Avail")
     t.add_column("OAuth")
+    t.add_column("Role")
+    roles = cfg.get("roles", {})
+    role_map = {roles.get("boss"): "boss", roles.get("coder"): "coder", roles.get("verifier"): "verifier"}
     for n in ["claude", "codex", "minimax"]:
         a = cfg.get("agents", {}).get(n, {})
         avail = "✅" if a.get("available") else "❌"
         oauth = "✅" if a.get("oauthReady") else "⚠"
-        t.add_row(n, str(a.get("cmd", "")), avail, oauth)
+        t.add_row(n, str(a.get("cmd", "")), avail, oauth, role_map.get(n, "-"))
     return t
 
 
@@ -45,20 +58,24 @@ def _health_line(cfg: dict) -> Text:
     total = 3
     avail = sum(1 for n in ['claude', 'codex', 'minimax'] if agents.get(n, {}).get('available'))
     oauth = sum(1 for n in ['claude', 'codex', 'minimax'] if agents.get(n, {}).get('oauthReady'))
-    txt = Text('Health ', style='bold cyan')
-    txt.append(f'CLI {avail}/{total} ', style='green' if avail == total else 'yellow')
-    txt.append('| ', style='dim')
-    txt.append(f'OAuth {oauth}/{total}', style='green' if oauth == total else 'yellow')
+    txt = Text('● ', style='cyan')
+    txt.append('Code-Coder ', style='bold cyan')
+    txt.append('CLI ', style='dim')
+    txt.append(f'{avail}/{total}', style='green' if avail == total else 'yellow')
+    txt.append('  OAuth ', style='dim')
+    txt.append(f'{oauth}/{total}', style='green' if oauth == total else 'yellow')
+    txt.append('  ', style='dim')
+    txt.append(datetime.now().strftime('%H:%M:%S'), style='dim')
     return txt
 
 
 def _boss_box(project_root: Path) -> Panel:
     tmux_running = os.system('tmux has-session -t coder-boss >/dev/null 2>&1') == 0
     txt = Text()
-    txt.append('Boss Session: ', style='bold')
+    txt.append('Session: ', style='bold')
     txt.append('RUNNING\n' if tmux_running else 'STOPPED\n', style='green' if tmux_running else 'red')
-    txt.append('Reconnect: coder attach\n', style='dim')
-    txt.append(f'Project: {project_root}\n', style='dim')
+    txt.append('attach: [a]  start: [b]  stop: [x]\n', style='dim')
+    txt.append(f'project: {project_root}\n', style='dim')
     return Panel(txt, title='Boss', border_style='cyan')
 
 
@@ -66,21 +83,30 @@ def _log_panel(title: str, lines: list[str], color: str) -> Panel:
     return Panel('\n'.join(lines) if lines else '(empty)', title=title, border_style=color)
 
 
-def build_layout(tail: int = 20, focus: int = 0):
+def _footer(status_msg: str) -> Panel:
+    line = Text()
+    line.append('[1]coder [2]verifier [3]protocol [0]all', style='bold')
+    line.append('   [a]attach [b]boss [x]stop ', style='dim')
+    line.append(' [d]doctor [i]init [c]code [s]setup ', style='dim')
+    line.append(' [r]refresh [q]quit', style='bold')
+    msg = Text(f"\n{status_msg}", style='dim')
+    return Panel(Group(line, msg), border_style='bright_black')
+
+
+def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready"):
     cfg = load_cfg()
     st = get_state()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
     layout = Layout()
     layout.split_column(
-        Layout(name='top', size=7),
+        Layout(name='top', size=8),
         Layout(name='middle', ratio=2),
         Layout(name='bottom', size=4),
     )
-    layout['middle'].split_row(Layout(name='left', size=48), Layout(name='right'))
+    layout['middle'].split_row(Layout(name='left', size=52), Layout(name='right'))
 
-    header = Text('Code-Coder TUI', style='bold cyan')
-    header.append('  (q quit, r refresh, 1 coder, 2 verifier, 3 protocol, 0 all)', style='dim')
+    header = Text(' CODER TERMINAL UI ', style='bold black on cyan')
     meta = Table(box=box.MINIMAL)
     meta.add_column('Key', style='bold')
     meta.add_column('Value')
@@ -89,10 +115,10 @@ def build_layout(tail: int = 20, focus: int = 0):
     meta.add_row('Roles', str(st.get('roles', cfg.get('roles', {}))))
 
     top_group = Group(header, _health_line(cfg), meta)
-    layout['top'].update(Panel(top_group, border_style='cyan'))
+    layout['top'].update(Panel(top_group, border_style='cyan', box=box.ROUNDED))
 
     left_group = Group(_boss_box(pr), _agent_table(cfg))
-    layout['left'].update(Panel(left_group, title='Control', border_style='green'))
+    layout['left'].update(Panel(left_group, title='Control Plane', border_style='green', box=box.ROUNDED))
 
     coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
     verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
@@ -112,7 +138,7 @@ def build_layout(tail: int = 20, focus: int = 0):
         )
     layout['right'].update(right)
 
-    layout['bottom'].update(_log_panel('Projekt-Plan.md (tail)', proto_lines, 'blue'))
+    layout['bottom'].update(_footer(status_msg))
     return layout
 
 
@@ -121,24 +147,46 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
     focus = 0
+    status_msg = 'ready'
+
+    cfg = load_cfg()
+    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+
     try:
-        with Live(build_layout(tail, focus), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
+        with Live(build_layout(tail, focus, status_msg), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
             while True:
-                live.update(build_layout(tail, focus))
+                live.update(build_layout(tail, focus, status_msg))
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
-                if r:
-                    ch = os.read(fd, 1).decode(errors='ignore')
-                    if ch == 'q':
-                        break
-                    if ch == '1':
-                        focus = 1
-                    elif ch == '2':
-                        focus = 2
-                    elif ch == '3':
-                        focus = 3
-                    elif ch == '0':
-                        focus = 0
-                    elif ch == 'r':
-                        pass
+                if not r:
+                    continue
+                ch = os.read(fd, 1).decode(errors='ignore')
+                if ch == 'q':
+                    break
+                elif ch == '1':
+                    focus = 1; status_msg = 'focus coder'
+                elif ch == '2':
+                    focus = 2; status_msg = 'focus verifier'
+                elif ch == '3':
+                    focus = 3; status_msg = 'focus protocol'
+                elif ch == '0':
+                    focus = 0; status_msg = 'focus all'
+                elif ch == 'r':
+                    status_msg = 'refreshed'
+                elif ch == 'a':
+                    status_msg = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
+                elif ch == 'b':
+                    boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss']
+                    status_msg = _run_bg(boss_cmd, cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
+                elif ch == 'x':
+                    rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
+                    status_msg = f'boss stop rc={rc}'
+                elif ch == 'd':
+                    status_msg = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
+                elif ch == 'i':
+                    status_msg = 'init is interactive; run in separate shell: coder init <file>'
+                elif ch == 'c':
+                    status_msg = 'code is interactive; run in separate shell: coder code'
+                elif ch == 's':
+                    status_msg = 'setup wizard is interactive; run: coder setup --wizard'
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
