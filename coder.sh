@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-python3 -m coder.orchestrator "$@"
+DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$DIR"
+exec python3 -m coder.orchestrator "$@"
