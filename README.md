@@ -236,3 +236,13 @@ Der Wizard folgt jetzt einem OpenClaw-ähnlichen Ablauf pro Agent:
 
 
 Hinweis: Setup läuft standardmäßig im **strict mode**. Wenn nicht alle Agenten oauthReady sind, bricht der Wizard ab. Mit `--no-strict` ist partielles Setup erlaubt.
+
+
+## Recovery bei Setup-Fehlern
+Wenn ein Agent im Wizard fehlschlägt, wird nicht sofort hart abgebrochen.
+Du kannst pro Agent:
+- direkt erneut versuchen
+- `coder doctor --fix` ausführen
+- Hilfe durch einen bereits funktionierenden Agent anfordern (Handover mit Kontext + Terminal-Output)
+
+Im strict mode muss am Ende trotzdem `oauthReady=true` für alle 3 Agenten erreicht sein.
