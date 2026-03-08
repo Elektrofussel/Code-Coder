@@ -1,5 +1,7 @@
 from __future__ import annotations
 import argparse
+import re
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
@@ -33,7 +35,33 @@ def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
     return AgentSpec(name=role_name, cmd=cmd)
 
 
-def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str) -> None:
+def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path) -> str:
+    return (
+        f"Du bist der Boss/Projekt-Manager ({roles['boss']}).\n"
+        f"Kernaufgabe: Initialisiere das Projekt auf Basis der Anforderungen aus: {req_file}\n\n"
+        "WICHTIG:\n"
+        f"- Arbeitsverzeichnis: {project_root}\n"
+        "- Coder arbeitet im Projekt-Root\n"
+        "- /Coder enthält NUR Steuerung/Anweisungen\n"
+        "- /Verifier enthält NUR Verifier-Kontext\n\n"
+        "Erwartetes Ergebnis:\n"
+        "1) Präziser Implementierungsplan\n"
+        "2) Konkrete Ordner-/Dateistruktur\n"
+        "3) Optional: ein BASH-Codeblock, der Initialstruktur anlegt\n\n"
+        "Falls du einen Bash-Block lieferst, nutze nur sichere, relative Kommandos im aktuellen Workspace.\n\n"
+        "ANFORDERUNGEN:\n"
+        + requirements
+    )
+
+
+def extract_first_bash_block(text: str) -> str | None:
+    m = re.search(r"```bash\n(.*?)```", text, flags=re.S | re.I)
+    if not m:
+        return None
+    return m.group(1).strip()
+
+
+def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str, assignment: str, boss_raw: str) -> None:
     coder_dir = project_root / 'Coder'
     verifier_dir = project_root / 'Verifier'
 
@@ -46,12 +74,16 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
         f"In diesem Ordner nur Steuerung/Anweisungen.\n",
         encoding='utf-8'
     )
+    (coder_dir / 'BOSS_ASSIGNMENT.md').write_text(assignment, encoding='utf-8')
     (coder_dir / 'BOSS_PLAN.md').write_text(plan, encoding='utf-8')
+    (coder_dir / 'BOSS_RAW_OUTPUT.md').write_text(boss_raw or '', encoding='utf-8')
+
     (verifier_dir / 'MiniMax.md').write_text(
         "# Verifier Kontext\n\n"
         "Prüfe Qualität, Fehler, Risiken, Testabdeckung und gib konkrete Fixaufträge.\n",
         encoding='utf-8'
     )
+
     (project_root / '.coder').mkdir(exist_ok=True)
     (project_root / '.coder' / 'PLAN.md').write_text(plan, encoding='utf-8')
     (project_root / '.coder' / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
@@ -73,20 +105,27 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
     project_root = tree['projectRoot']
 
     boss = agent_from_cfg(cfg, 'boss')
+    assignment = build_boss_init_assignment(requirements, project_root, roles, src)
     plan = fallback_plan(requirements)
+    boss_raw = ''
+
     if not no_agents:
         try:
-            plan_prompt = (
-                "Du bist der Boss-Planer. Lies die Anforderungen und erstelle einen präzisen Plan, "
-                "inkl. Ordnerstruktur und Etappen für Coder+Verifier.\n\n" + requirements
-            )
-            plan = run_agent(boss, plan_prompt, project_root, timeout=900)
+            boss_raw = run_agent(boss, assignment, project_root, timeout=1200)
+            plan = boss_raw
+            log('init: boss assignment processed by agent')
+
+            bash_block = extract_first_bash_block(boss_raw)
+            if bash_block:
+                (project_root / '.coder').mkdir(exist_ok=True)
+                (project_root / '.coder' / 'boss_init.sh').write_text(bash_block + '\n', encoding='utf-8')
+                subprocess.run(['bash', str(project_root / '.coder' / 'boss_init.sh')], cwd=str(project_root), check=False)
+                log('init: executed boss-provided bash scaffold')
         except Exception as e:
             log(f'init: fallback plan (reason: {e})')
 
-    write_control_files(project_root, roles, plan, requirements)
+    write_control_files(project_root, roles, plan, requirements, assignment, boss_raw)
 
-    # persist last initialized project
     cfg['lastProjectRoot'] = str(project_root)
     cfg['lastProjectFile'] = str(src)
     save_cfg(cfg)
@@ -101,12 +140,10 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False) -> None:
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
 
-    # run happens in last initialized project, or workspace fallback
     project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     if not project_root.exists():
         raise SystemExit(f'Projekt-Root nicht gefunden: {project_root}')
 
-    # if explicit project_file exists absolute, use as requirements context
     req_path = Path(project_file)
     if not req_path.is_absolute():
         req_path = Path(cfg.get('lastProjectFile', project_file))
@@ -116,7 +153,6 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False) -> None:
     set_state({'status': 'running', 'started': ts(), 'projectRoot': str(project_root), 'roles': roles})
     log(f"run started | root={project_root}")
 
-    boss = agent_from_cfg(cfg, 'boss')
     coder = agent_from_cfg(cfg, 'coder')
     verifier = agent_from_cfg(cfg, 'verifier')
 
