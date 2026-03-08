@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from .config import load_cfg, save_cfg
 from .adapters import is_available, login_hint, AgentSpec, run_agent
+from .ui import print_header, print_agent_table, print_kv
 
 
 def ask(prompt: str, default: str = '') -> str:
@@ -231,7 +232,7 @@ Crash Point: OAuth/Probe
 
 def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
-    print('\n=== coder setup --wizard ===')
+    print_header('coder setup --wizard', 'OpenClaw-style agent onboarding with recovery')
     print('Mode: OpenClaw-like per-agent setup (deps -> cli -> oauth/device login -> probe).')
 
     auto_install = ask_yes_no('Fehlende Basis-Tools automatisch installieren (git/curl/node/npm)?', True)
@@ -297,9 +298,16 @@ def run_wizard(strict: bool = True) -> None:
 
     print('\nGespeichert: ~/.coder/config.json')
     print('Boss-Rollenbrief:', brief)
-    print('Agent-Status:')
-    for k, v in agents_state.items():
-        print(f"- {k}: available={v['available']} oauthReady={v['oauthReady']} yolo='{v.get('yoloFlags','')}'")
+    print_agent_table(agents_state)
+
+
+    print_kv('Setup Summary', [
+        ('Workspace', str(workspace)),
+        ('Strict Mode', str(strict)),
+        ('Boss', boss),
+        ('Coder', coder),
+        ('Verifier', verifier),
+    ])
 
     all_ready = all(v.get('oauthReady') for v in agents_state.values())
     if all_ready:

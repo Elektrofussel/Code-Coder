@@ -9,6 +9,7 @@ from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
 from .adapters import AgentSpec, run_agent, build_cmd
 from .scaffold import create_project_tree
+from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
 
 BOSS_SESSION = 'coder-boss'
 
@@ -338,7 +339,10 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
 
 
 def status() -> None:
-    print(get_state())
+    st = get_state()
+    print_header('coder status')
+    items=[(k, str(v)) for k,v in st.items()]
+    print_kv('Session State', items if items else [('state','empty')])
 
 
 def logs(lines: int = 80) -> None:
@@ -356,12 +360,9 @@ def agent_status(which: str, tail: int = 120) -> None:
     cfg = load_cfg()
     project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     log_file = project_root / '.coder' / (f"{which}_live.log")
-    if not log_file.exists():
-        print(f"Kein Log gefunden: {log_file}")
-        return
-    lines = log_file.read_text(encoding='utf-8', errors='ignore').splitlines()
-    print(f"# Status {which} | file={log_file}")
-    for l in lines[-tail:]:
+    print_header(f'agent-status: {which}', str(log_file))
+    lines = tail_lines(log_file, tail)
+    for l in lines:
         print(l)
 
 
@@ -478,6 +479,26 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
     print('RESULT:', 'OK' if not issues else 'WARN/FAIL')
 
 
+
+
+def dashboard(tail: int = 40) -> None:
+    cfg = load_cfg()
+    print_header('coder dashboard', 'Live-ish project overview')
+    if not cfg:
+        print('No config. Run: coder setup --wizard')
+        return
+    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    agents = cfg.get('agents', {})
+    print_agent_table(agents)
+    print_kv('Project', [('Root', str(pr)), ('Protocol', str(pr/'Projekt-Plan.md'))])
+    print('\n--- coder log ---')
+    for l in tail_lines(pr/'.coder'/'coder_live.log', tail):
+        print(l)
+    print('\n--- verifier log ---')
+    for l in tail_lines(pr/'.coder'/'verifier_live.log', tail):
+        print(l)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog='coder')
     sub = p.add_subparsers(dest='cmd')
@@ -514,6 +535,10 @@ def main() -> None:
     s_doc.add_argument('--fix', action='store_true')
     s_doc.add_argument('--repair', action='store_true')
     s_doc.add_argument('--dry-run', action='store_true')
+
+    s_dash = sub.add_parser('dashboard')
+    s_dash.add_argument('--tail', type=int, default=40)
+
     s_ast = sub.add_parser('agent-status')
     s_ast.add_argument('agent', choices=['coder','verifier'])
     s_ast.add_argument('--tail', type=int, default=120)
@@ -549,6 +574,8 @@ def main() -> None:
         return
     if a.cmd == 'doctor':
         doctor(a.fix, a.repair, a.dry_run); return
+    if a.cmd == 'dashboard':
+        dashboard(a.tail); return
     if a.cmd == 'agent-status':
         agent_status(a.agent, a.tail); return
     if a.cmd == 'logs':

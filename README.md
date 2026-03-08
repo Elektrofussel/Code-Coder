@@ -246,3 +246,15 @@ Du kannst pro Agent:
 - Hilfe durch einen bereits funktionierenden Agent anfordern (Handover mit Kontext + Terminal-Output)
 
 Im strict mode muss am Ende trotzdem `oauthReady=true` für alle 3 Agenten erreicht sein.
+
+
+## Terminal UI
+Code-Coder nutzt eine Rich-basierte Terminal-UI für Wizard/Status/Dashboard.
+
+```bash
+coder status
+coder dashboard --tail 80
+coder doctor
+```
+
+Dashboard zeigt Agent-Health + Coder/Verifier Live-Logs in einer CLI-Ansicht.
