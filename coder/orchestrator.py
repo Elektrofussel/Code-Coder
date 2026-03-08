@@ -543,6 +543,10 @@ def main() -> None:
     s_ast.add_argument('agent', choices=['coder','verifier'])
     s_ast.add_argument('--tail', type=int, default=120)
 
+    s_tui = sub.add_parser('tui')
+    s_tui.add_argument('--tail', type=int, default=20)
+    s_tui.add_argument('--refresh', type=float, default=1.0)
+
     s_logs = sub.add_parser('logs')
     s_logs.add_argument('-n', type=int, default=80)
 
@@ -578,6 +582,9 @@ def main() -> None:
         dashboard(a.tail); return
     if a.cmd == 'agent-status':
         agent_status(a.agent, a.tail); return
+    if a.cmd == 'tui':
+        from .tui import run_tui
+        run_tui(a.tail, a.refresh); return
     if a.cmd == 'logs':
         logs(a.n); return
     p.print_help()

@@ -258,3 +258,16 @@ coder doctor
 ```
 
 Dashboard zeigt Agent-Health + Coder/Verifier Live-Logs in einer CLI-Ansicht.
+
+
+## Interaktive TUI
+```bash
+coder tui
+# Optionen
+coder tui --tail 50 --refresh 0.5
+```
+
+Shortcuts in TUI:
+- `q` = quit
+- `r` = refresh
+- `1/2` = reserved for log focus
