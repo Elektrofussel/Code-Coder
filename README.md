@@ -274,3 +274,13 @@ Shortcuts in TUI:
 - `2` = Verifier log focus
 - `3` = Protokoll focus
 - `0` = alle Panels
+
+
+### Command Palette
+In der TUI mit `:` öffnen. Beispiele:
+- `doctor`
+- `status`
+- `attach`
+- `boss`
+- `stop`
+- `focus coder|verifier|protocol|all`

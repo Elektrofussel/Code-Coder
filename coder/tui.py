@@ -83,17 +83,27 @@ def _log_panel(title: str, lines: list[str], color: str) -> Panel:
     return Panel('\n'.join(lines) if lines else '(empty)', title=title, border_style=color)
 
 
+def _help_panel() -> Panel:
+    txt = Text()
+    txt.append('Quick Keys\n', style='bold cyan')
+    txt.append('q quit  r refresh  h help\n')
+    txt.append('1 coder 2 verifier 3 protocol 0 all\n')
+    txt.append('a attach  b boss  x stop boss\n')
+    txt.append(': command palette (e.g. doctor, status, attach, boss, stop, focus coder)\n', style='dim')
+    return Panel(txt, title='Help', border_style='bright_blue')
+
+
 def _footer(status_msg: str) -> Panel:
     line = Text()
     line.append('[1]coder [2]verifier [3]protocol [0]all', style='bold')
     line.append('   [a]attach [b]boss [x]stop ', style='dim')
-    line.append(' [d]doctor [i]init [c]code [s]setup ', style='dim')
-    line.append(' [r]refresh [q]quit', style='bold')
+    line.append(' [d]doctor [s]status ', style='dim')
+    line.append(' [h]help [:]palette [r]refresh [q]quit', style='bold')
     msg = Text(f"\n{status_msg}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
 
-def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready"):
+def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show_help: bool = False):
     cfg = load_cfg()
     st = get_state()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
@@ -118,6 +128,8 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready"):
     layout['top'].update(Panel(top_group, border_style='cyan', box=box.ROUNDED))
 
     left_group = Group(_boss_box(pr), _agent_table(cfg))
+    if show_help:
+        left_group = Group(_boss_box(pr), _help_panel(), _agent_table(cfg))
     layout['left'].update(Panel(left_group, title='Control Plane', border_style='green', box=box.ROUNDED))
 
     coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
@@ -142,20 +154,54 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready"):
     return layout
 
 
+def _palette_readline(prompt: str = ':') -> str:
+    # temporary restore cooked mode for proper input()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    try:
+        return input(prompt).strip()
+    finally:
+        tty.setcbreak(fd)
+
+
+def _exec_palette(cmd: str, project_root: Path) -> str:
+    c = cmd.strip().lower()
+    if not c:
+        return 'palette cancelled'
+    if c in ('help', '?'):
+        return 'commands: doctor, status, attach, boss, stop, focus coder|verifier|protocol|all'
+    if c == 'doctor':
+        return _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
+    if c == 'status':
+        return _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
+    if c == 'attach':
+        return _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
+    if c == 'boss':
+        return _run_bg(['python3', '-m', 'coder.orchestrator', 'boss'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
+    if c == 'stop':
+        rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
+        return f'boss stop rc={rc}'
+    if c.startswith('focus '):
+        return f'focus:{c.split(" ",1)[1]}'
+    return f'unknown command: {c}'
+
+
 def run_tui(tail: int = 20, refresh: float = 1.0):
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     tty.setcbreak(fd)
     focus = 0
     status_msg = 'ready'
+    show_help = False
 
     cfg = load_cfg()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
     try:
-        with Live(build_layout(tail, focus, status_msg), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
+        with Live(build_layout(tail, focus, status_msg, show_help), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
             while True:
-                live.update(build_layout(tail, focus, status_msg))
+                live.update(build_layout(tail, focus, status_msg, show_help))
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
                 if not r:
                     continue
@@ -172,6 +218,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     focus = 0; status_msg = 'focus all'
                 elif ch == 'r':
                     status_msg = 'refreshed'
+                elif ch == 'h':
+                    show_help = not show_help
+                    status_msg = 'help ' + ('shown' if show_help else 'hidden')
                 elif ch == 'a':
                     status_msg = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
                 elif ch == 'b':
@@ -182,11 +231,19 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg = f'boss stop rc={rc}'
                 elif ch == 'd':
                     status_msg = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
-                elif ch == 'i':
-                    status_msg = 'init is interactive; run in separate shell: coder init <file>'
-                elif ch == 'c':
-                    status_msg = 'code is interactive; run in separate shell: coder code'
                 elif ch == 's':
-                    status_msg = 'setup wizard is interactive; run: coder setup --wizard'
+                    status_msg = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
+                elif ch == ':':
+                    cmd = _palette_readline(':')
+                    out = _exec_palette(cmd, pr)
+                    if out.startswith('focus:'):
+                        m = out.split(':', 1)[1].strip()
+                        if m == 'coder': focus = 1
+                        elif m == 'verifier': focus = 2
+                        elif m == 'protocol': focus = 3
+                        elif m == 'all': focus = 0
+                        status_msg = f'focus {m}'
+                    else:
+                        status_msg = out
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
