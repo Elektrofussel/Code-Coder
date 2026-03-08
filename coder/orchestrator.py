@@ -366,7 +366,7 @@ def agent_status(which: str, tail: int = 120) -> None:
 
 
 
-def doctor(fix: bool = False, repair: bool = False) -> None:
+def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> None:
     cfg = load_cfg()
     print('# coder doctor')
     issues: list[str] = []
@@ -451,6 +451,7 @@ def doctor(fix: bool = False, repair: bool = False) -> None:
             if parsed and isinstance(parsed.get('repairs'), list):
                 (pr / '.coder').mkdir(exist_ok=True)
                 (pr / '.coder' / 'doctor_repair.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
+                planned = []
                 for cmd in parsed['repairs']:
                     if not isinstance(cmd, str) or not cmd.strip():
                         continue
@@ -459,8 +460,16 @@ def doctor(fix: bool = False, repair: bool = False) -> None:
                     if any(b in f' {cmd} ' for b in banned):
                         print(f'SKIP unsafe repair cmd: {cmd}')
                         continue
-                    subprocess.run(['bash', '-lc', cmd], cwd=str(pr if pr.exists() else Path('/root')), check=False)
-                print('REPAIR executed suggested commands (where safe).')
+                    planned.append(cmd)
+
+                if dry_run:
+                    print('REPAIR dry-run commands:')
+                    for c in planned:
+                        print('-', c)
+                else:
+                    for c in planned:
+                        subprocess.run(['bash', '-lc', c], cwd=str(pr if pr.exists() else Path('/root')), check=False)
+                    print('REPAIR executed suggested commands (where safe).')
         except Exception as e:
             print(f'REPAIR failed: {e}')
 
@@ -501,6 +510,7 @@ def main() -> None:
     s_doc = sub.add_parser('doctor')
     s_doc.add_argument('--fix', action='store_true')
     s_doc.add_argument('--repair', action='store_true')
+    s_doc.add_argument('--dry-run', action='store_true')
     s_ast = sub.add_parser('agent-status')
     s_ast.add_argument('agent', choices=['coder','verifier'])
     s_ast.add_argument('--tail', type=int, default=120)
@@ -535,7 +545,7 @@ def main() -> None:
         print(f'coder version: {v}')
         return
     if a.cmd == 'doctor':
-        doctor(a.fix, a.repair); return
+        doctor(a.fix, a.repair, a.dry_run); return
     if a.cmd == 'agent-status':
         agent_status(a.agent, a.tail); return
     if a.cmd == 'logs':

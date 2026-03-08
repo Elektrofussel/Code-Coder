@@ -202,7 +202,11 @@ coder version
 coder doctor
 coder doctor --fix
 coder doctor --repair
+coder doctor --repair --dry-run
 ```
 
 - `--fix`: lokale Standard-Reparaturen (fehlende Dateien/Ordner)
 - `--repair`: lässt den Boss eine Reparaturanalyse erzeugen und sichere Kommandos ausführen
+
+
+`--dry-run` zeigt die vorgeschlagenen Reparaturkommandos nur an (ohne Ausführung).
