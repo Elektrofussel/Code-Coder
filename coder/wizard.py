@@ -29,6 +29,11 @@ def run(cmd: list[str], check: bool = False) -> int:
         return 1
 
 
+def run_shell(cmd: str, cwd: str | None = None) -> tuple[int, str]:
+    p = subprocess.run(['bash', '-lc', cmd], cwd=cwd, capture_output=True, text=True)
+    return p.returncode, (p.stdout + '\n' + p.stderr).strip()
+
+
 def ensure_system_basics(auto_install: bool = True) -> dict:
     needed = ['git', 'curl', 'node', 'npm']
     missing = [b for b in needed if shutil.which(b) is None]
@@ -54,7 +59,6 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
     pkgs = []
     for m in missing:
         pkgs.extend(pkg_map.get(m, [m]))
-    # dedupe keep order
     seen = set(); ordered=[]
     for p in pkgs:
         if p not in seen:
@@ -68,11 +72,9 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
 def ensure_agent_cli(agent: str, cmd: str, auto_install: bool = True) -> tuple[bool, str]:
     if shutil.which(cmd):
         return True, 'already-installed'
-
     if not auto_install:
         return False, 'missing'
 
-    # best-effort installer commands; can be adjusted by user
     installers = {
         'claude': ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
         'codex': ['npm', 'install', '-g', '@openai/codex'],
@@ -104,6 +106,24 @@ def interactive_login(agent: str, cmd: str, custom_login_cmd: str = '') -> bool:
     return ok
 
 
+def default_probe_cmd(agent: str, cmd: str) -> str:
+    if agent == 'codex':
+        return f"tmp=$(mktemp -d); cd $tmp; git init -q; {cmd} exec 'Reply exactly: OK'"
+    if agent == 'claude':
+        return f"{cmd} -p 'Reply exactly: OK'"
+    if agent == 'minimax':
+        return f"{cmd} -p 'Reply exactly: OK'"
+    return f"{cmd} --help"
+
+
+def auth_probe(agent: str, probe_cmd: str) -> tuple[bool, str]:
+    rc, out = run_shell(probe_cmd)
+    low = out.lower()
+    if rc == 0 and ('ok' in low or len(out.strip()) > 0) and 'not logged' not in low and 'unauthorized' not in low and 'login' not in low:
+        return True, out[:500]
+    return False, out[-500:]
+
+
 def write_boss_role_brief(workspace: Path, boss_agent: str, coder_agent: str, verifier_agent: str) -> Path:
     p = workspace / '.coder' / 'BOSS_ROLE.md'
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -128,6 +148,7 @@ def write_boss_role_brief(workspace: Path, boss_agent: str, coder_agent: str, ve
 def run_wizard() -> None:
     cfg = load_cfg()
     print('\n=== coder setup --wizard ===')
+    print('Mode: OpenClaw-like per-agent setup (deps -> cli -> oauth/device login -> probe).')
 
     auto_install = ask_yes_no('Fehlende Basis-Tools automatisch installieren (git/curl/node/npm)?', True)
     dep = ensure_system_basics(auto_install=auto_install)
@@ -167,21 +188,44 @@ def run_wizard() -> None:
     codex_auth = interactive_login('codex', codex_cmd, codex_login_cmd) if is_available(codex_cmd) else False
     minimax_auth = interactive_login('minimax', minimax_cmd, minimax_login_cmd) if is_available(minimax_cmd) else False
 
+    # hard verification probes (OpenClaw-like post-auth validation)
+    print('\nPost-login Auth Probes:')
+    claude_probe_cmd = ask('Claude auth probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe_cmd('claude', claude_cmd)))
+    codex_probe_cmd = ask('Codex auth probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe_cmd('codex', codex_cmd)))
+    minimax_probe_cmd = ask('MiniMax auth probe command', cfg.get('agents', {}).get('minimax', {}).get('authProbeCmd', default_probe_cmd('minimax', minimax_cmd)))
+
+    claude_probe_ok, claude_probe_out = auth_probe('claude', claude_probe_cmd) if is_available(claude_cmd) else (False, 'cmd missing')
+    codex_probe_ok, codex_probe_out = auth_probe('codex', codex_probe_cmd) if is_available(codex_cmd) else (False, 'cmd missing')
+    minimax_probe_ok, minimax_probe_out = auth_probe('minimax', minimax_probe_cmd) if is_available(minimax_cmd) else (False, 'cmd missing')
+
+    print(f"probe claude: {claude_probe_ok}")
+    print(f"probe codex : {codex_probe_ok}")
+    print(f"probe minimax: {minimax_probe_ok}")
+
     agents = {
         'claude': {
             'cmd': claude_cmd, 'yoloFlags': claude_yolo,
             'available': is_available(claude_cmd), 'loginHint': login_hint('claude', claude_cmd),
-            'loginCmd': claude_login_cmd, 'oauthReady': bool(claude_auth),
+            'loginCmd': claude_login_cmd, 'authMethod': {'kind': 'oauth_or_device_code'},
+            'oauthReady': bool(claude_auth and claude_probe_ok),
+            'authProbeCmd': claude_probe_cmd,
+            'authProbeLast': claude_probe_out,
         },
         'codex': {
             'cmd': codex_cmd, 'yoloFlags': codex_yolo,
             'available': is_available(codex_cmd), 'loginHint': login_hint('codex', codex_cmd),
-            'loginCmd': codex_login_cmd, 'oauthReady': bool(codex_auth),
+            'loginCmd': codex_login_cmd, 'authMethod': {'kind': 'oauth_or_device_code'},
+            'oauthReady': bool(codex_auth and codex_probe_ok),
+            'authProbeCmd': codex_probe_cmd,
+            'authProbeLast': codex_probe_out,
         },
         'minimax': {
             'cmd': minimax_cmd, 'yoloFlags': minimax_yolo,
             'available': is_available(minimax_cmd), 'loginHint': login_hint('minimax', minimax_cmd),
-            'loginCmd': minimax_login_cmd, 'oauthReady': bool(minimax_auth),
+            'loginCmd': minimax_login_cmd, 'authMethod': {'kind': 'oauth_or_device_code'},
+            'oauthReady': bool(minimax_auth and minimax_probe_ok),
+            'authProbeCmd': minimax_probe_cmd,
+            'authProbeLast': minimax_probe_out,
         },
     }
 
@@ -201,8 +245,8 @@ def run_wizard() -> None:
         print(f"- {k}: available={v['available']} oauthReady={v['oauthReady']} yolo='{v['yoloFlags']}'")
 
     if all(v.get('oauthReady') for v in agents.values()):
-        print('\n✅ Setup vollständig: alle 3 Agenten separat eingerichtet (OAuth/Device).')
+        print('\n✅ Setup vollständig: alle 3 Agenten separat eingerichtet (OAuth/Device + Probe OK).')
     else:
-        print('\n⚠️ Setup teilweise: mindestens ein Agent nicht OAuth-fertig.')
+        print('\n⚠️ Setup teilweise: mindestens ein Agent nicht OAuth-fertig (oder Probe fehlgeschlagen).')
 
     print('\nWeiter mit: coder init Projekt.md')

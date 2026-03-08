@@ -219,3 +219,11 @@ Der Wizard kann:
 - **separate OAuth/Device-Login-Flows pro Agent** starten (kein API-Key-Zwang)
 - Rollen + YOLO-Flags speichern
 - Boss-Rollenbrief erzeugen: `<workspace>/.coder/BOSS_ROLE.md`
+
+
+## OpenClaw-ähnliches Setup-Modell
+Der Wizard folgt jetzt einem OpenClaw-ähnlichen Ablauf pro Agent:
+1) Runtime/CLI-Prüfung
+2) Auth-Flow (OAuth/Device)
+3) Post-Login-Probe (hard verification)
+4) Persistierter Status (`oauthReady`)

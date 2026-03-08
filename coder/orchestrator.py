@@ -398,9 +398,11 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         cmd = a.get('cmd')
         yf = a.get('yoloFlags','')
         avail = subprocess.call(['bash','-lc', f'command -v {cmd} >/dev/null 2>&1']) == 0 if cmd else False
-        print(f"agent.{name}: cmd={cmd} | available={avail} | yoloFlags={yf!r}")
+        print(f"agent.{name}: cmd={cmd} | available={avail} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}")
         if not cmd:
             issues.append(f'agent.{name}.cmd missing')
+        if not a.get('oauthReady', False):
+            issues.append(f'agent.{name}.oauthReady false')
 
     pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
