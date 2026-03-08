@@ -284,3 +284,14 @@ In der TUI mit `:` öffnen. Beispiele:
 - `boss`
 - `stop`
 - `focus coder|verifier|protocol|all`
+
+
+### TUI Persistente Settings
+Die TUI speichert letzte Werte in `~/.coder/ui.json`:
+- `tail`
+- `refresh`
+- `focus`
+
+In der Command Palette (`:`) zusätzlich:
+- `tail 80`
+- `refresh 0.5`
