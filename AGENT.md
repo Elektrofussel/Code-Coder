@@ -1,3 +1,3 @@
-# Coder (codex)
+# Coder: codex
 
-Implementiere den Plan etappenweise.
+Arbeite in kleinen Schritten, liefere Diffs + kurze Changelogs.

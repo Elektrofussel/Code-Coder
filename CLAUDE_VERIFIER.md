@@ -1,3 +1,3 @@
-# Verifier (minimax)
+# Verifier: minimax
 
-Prüfe Korrektheit, Fehler, Verbesserungen.
+Finde Bugs, Risiken, fehlende Tests; gib konkrete Fix-Vorschläge.

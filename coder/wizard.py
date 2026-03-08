@@ -1,33 +1,42 @@
 from __future__ import annotations
-import os, shutil
+import os
+from pathlib import Path
 from .config import load_cfg, save_cfg
+from .adapters import is_available, login_hint
 
-def ask(prompt: str, default: str=''):
+
+def ask(prompt: str, default: str = '') -> str:
     p = f"{prompt}" + (f" [{default}]" if default else '') + ': '
     v = input(p).strip()
     return v or default
 
-def run_wizard():
+
+def run_wizard() -> None:
     cfg = load_cfg()
     print('\n=== coder setup --wizard ===')
     workspace = ask('Workspace path', cfg.get('workspace', os.getcwd()))
-    print('\nAuth setup (optional now, can do later):')
-    claude_cmd = ask('Claude command', cfg.get('agents',{}).get('claude',{}).get('cmd','claude'))
-    codex_cmd = ask('Codex command', cfg.get('agents',{}).get('codex',{}).get('cmd','codex'))
-    minimax_cmd = ask('MiniMax command', cfg.get('agents',{}).get('minimax',{}).get('cmd','minimax'))
+
+    print('\nCommands:')
+    claude_cmd = ask('Claude command', cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude'))
+    codex_cmd = ask('Codex command', cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex'))
+    minimax_cmd = ask('MiniMax command', cfg.get('agents', {}).get('minimax', {}).get('cmd', 'minimax'))
+
     print('\nRoles:')
-    boss = ask('Boss/Planner agent (claude|codex|minimax)', cfg.get('roles',{}).get('boss','claude'))
-    coder = ask('Coder agent (claude|codex|minimax)', cfg.get('roles',{}).get('coder','codex'))
-    verifier = ask('Verifier agent (claude|codex|minimax)', cfg.get('roles',{}).get('verifier','minimax'))
-    cfg.update({
-        'workspace': workspace,
-        'agents': {
-            'claude': {'cmd': claude_cmd, 'available': bool(shutil.which(claude_cmd))},
-            'codex': {'cmd': codex_cmd, 'available': bool(shutil.which(codex_cmd))},
-            'minimax': {'cmd': minimax_cmd, 'available': bool(shutil.which(minimax_cmd))},
-        },
-        'roles': {'boss': boss, 'coder': coder, 'verifier': verifier},
-    })
+    boss = ask('Boss/Planner (claude|codex|minimax)', cfg.get('roles', {}).get('boss', 'claude'))
+    coder = ask('Coder (claude|codex|minimax)', cfg.get('roles', {}).get('coder', 'codex'))
+    verifier = ask('Verifier (claude|codex|minimax)', cfg.get('roles', {}).get('verifier', 'minimax'))
+
+    agents = {
+        'claude': {'cmd': claude_cmd, 'available': is_available(claude_cmd), 'loginHint': login_hint('claude', claude_cmd)},
+        'codex': {'cmd': codex_cmd, 'available': is_available(codex_cmd), 'loginHint': login_hint('codex', codex_cmd)},
+        'minimax': {'cmd': minimax_cmd, 'available': is_available(minimax_cmd), 'loginHint': login_hint('minimax', minimax_cmd)},
+    }
+
+    cfg.update({'workspace': str(Path(workspace).expanduser()), 'agents': agents, 'roles': {'boss': boss, 'coder': coder, 'verifier': verifier}})
     save_cfg(cfg)
-    print('\nSaved ~/.coder/config.json')
-    print('Tip: coder run --project Projekt.md')
+
+    print('\nGespeichert: ~/.coder/config.json')
+    print('Login-Hinweise:')
+    for k, v in agents.items():
+        print(f"- {k}: {'OK' if v['available'] else 'MISSING'} | {v['loginHint']}")
+    print('\nWeiter mit: coder run --project Projekt.md')
