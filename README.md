@@ -27,3 +27,28 @@ Gespeicherte Artefakte:
 
 ## Append-only Protokoll
 `Projekt-Plan.md` wird nur erweitert (Zeitstempel + Agent + Aktion).
+
+
+## Installer (Install + Update)
+
+Einzeiler:
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
+```
+
+Oder manuell:
+```bash
+git clone https://git.ezzmor.cloud/ezzmor/Code-Coder.git
+cd Code-Coder
+./install-coder.sh
+```
+
+- installiert nach `/opt/code-coder`
+- verlinkt `coder` nach `/usr/local/bin/coder`
+- erneuter Run = Update auf neueste `main`
+
+## Agent Live Status
+```bash
+coder agent-status coder --tail 200
+coder agent-status verifier --tail 200
+```

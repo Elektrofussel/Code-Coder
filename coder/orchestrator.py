@@ -163,7 +163,7 @@ def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True
     brief.write_text(
         "# Live Boss Session\n\n"
         "Lies zuerst: Coder/BOSS_ASSIGNMENT.md, Coder/BOSS_PLAN.md, .coder/coder_live.log, .coder/verifier_live.log, Projekt-Plan.md\n"
-        "Bei Statusfragen liefere Kontext aus Logs + Protokoll.\n"
+        "Bei Statusfragen liefere Kontext aus Logs + Protokoll. Nutze intern /status coder bzw. /status verifier Semantik.\n"
         "Jede Aktivität append-only nach Projekt-Plan.md.\n",
         encoding='utf-8'
     )
@@ -349,6 +349,20 @@ def logs(lines: int = 80) -> None:
         print(l)
 
 
+
+
+def agent_status(which: str, tail: int = 120) -> None:
+    cfg = load_cfg()
+    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    log_file = project_root / '.coder' / (f"{which}_live.log")
+    if not log_file.exists():
+        print(f"Kein Log gefunden: {log_file}")
+        return
+    lines = log_file.read_text(encoding='utf-8', errors='ignore').splitlines()
+    print(f"# Status {which} | file={log_file}")
+    for l in lines[-tail:]:
+        print(l)
+
 def main() -> None:
     p = argparse.ArgumentParser(prog='coder')
     sub = p.add_subparsers(dest='cmd')
@@ -379,6 +393,10 @@ def main() -> None:
     sub.add_parser('stop')
 
     sub.add_parser('status')
+    s_ast = sub.add_parser('agent-status')
+    s_ast.add_argument('agent', choices=['coder','verifier'])
+    s_ast.add_argument('--tail', type=int, default=120)
+
     s_logs = sub.add_parser('logs')
     s_logs.add_argument('-n', type=int, default=80)
 
@@ -400,6 +418,8 @@ def main() -> None:
         boss_stop(); return
     if a.cmd == 'status':
         status(); return
+    if a.cmd == 'agent-status':
+        agent_status(a.agent, a.tail); return
     if a.cmd == 'logs':
         logs(a.n); return
     p.print_help()

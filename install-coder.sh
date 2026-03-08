@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_URL="${CODER_REPO_URL:-https://git.ezzmor.cloud/ezzmor/Code-Coder.git}"
+INSTALL_DIR="${CODER_INSTALL_DIR:-/opt/code-coder}"
+BIN_LINK="${CODER_BIN_LINK:-/usr/local/bin/coder}"
+BRANCH="${CODER_BRANCH:-main}"
+
+if [ "${EUID}" -ne 0 ]; then
+  SUDO="sudo"
+else
+  SUDO=""
+fi
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || { echo "Missing command: $1"; exit 1; }
+}
+
+need_cmd git
+need_cmd python3
+
+$SUDO mkdir -p "$(dirname "$INSTALL_DIR")"
+
+if [ -d "$INSTALL_DIR/.git" ]; then
+  echo "[coder-installer] Updating existing install at $INSTALL_DIR"
+  $SUDO git -C "$INSTALL_DIR" fetch --all --prune
+  $SUDO git -C "$INSTALL_DIR" checkout "$BRANCH"
+  $SUDO git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH"
+else
+  echo "[coder-installer] Fresh install to $INSTALL_DIR"
+  $SUDO rm -rf "$INSTALL_DIR"
+  $SUDO git clone --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+fi
+
+$SUDO chmod +x "$INSTALL_DIR/coder.sh"
+$SUDO ln -sf "$INSTALL_DIR/coder.sh" "$BIN_LINK"
+
+# smoke check
+if ! "$BIN_LINK" --help >/dev/null 2>&1; then
+  echo "[coder-installer] ERROR: coder command not runnable"
+  exit 2
+fi
+
+echo "[coder-installer] Done."
+echo "- repo: $REPO_URL"
+echo "- dir : $INSTALL_DIR"
+echo "- bin : $BIN_LINK"
+echo "Try: coder setup --wizard"
