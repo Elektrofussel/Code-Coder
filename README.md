@@ -190,3 +190,19 @@ Das zieht `main` neu und aktualisiert den `coder`-Befehl.
 ## Lizenz / Nutzung
 
 Interner Use-Case: orchestration-first workflow für lokale Agent-CLIs.
+
+
+## Version
+```bash
+coder version
+```
+
+## Doctor Repair
+```bash
+coder doctor
+coder doctor --fix
+coder doctor --repair
+```
+
+- `--fix`: lokale Standard-Reparaturen (fehlende Dateien/Ordner)
+- `--repair`: lässt den Boss eine Reparaturanalyse erzeugen und sichere Kommandos ausführen

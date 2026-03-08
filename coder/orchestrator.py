@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+import shutil
 import json
 import re
 import subprocess
@@ -365,23 +366,31 @@ def agent_status(which: str, tail: int = 120) -> None:
 
 
 
-def doctor() -> None:
+def doctor(fix: bool = False, repair: bool = False) -> None:
     cfg = load_cfg()
     print('# coder doctor')
+    issues: list[str] = []
+    actions: list[str] = []
+
     if not cfg:
+        issues.append('config missing (~/.coder/config.json)')
         print('FAIL: config missing (~/.coder/config.json). Run: coder setup --wizard')
         return
 
-    ok = True
     workspace = Path(cfg.get('workspace','')).expanduser()
     print(f"workspace: {workspace} | {'OK' if workspace.exists() else 'MISSING'}")
-    if not workspace.exists(): ok = False
+    if not workspace.exists():
+        issues.append('workspace missing')
+        if fix:
+            workspace.mkdir(parents=True, exist_ok=True)
+            actions.append(f'created workspace {workspace}')
 
     roles = cfg.get('roles', {})
     for rk in ['boss','coder','verifier']:
         rv = roles.get(rk)
         print(f'role.{rk}: {rv}')
-        if rv not in ('claude','codex','minimax'): ok = False
+        if rv not in ('claude','codex','minimax'):
+            issues.append(f'invalid role.{rk}={rv}')
 
     agents = cfg.get('agents', {})
     for name in ['claude','codex','minimax']:
@@ -389,11 +398,11 @@ def doctor() -> None:
         cmd = a.get('cmd')
         yf = a.get('yoloFlags','')
         avail = subprocess.call(['bash','-lc', f'command -v {cmd} >/dev/null 2>&1']) == 0 if cmd else False
-        print(f'agent.{name}: cmd={cmd} | available={avail} | yoloFlags={yf!r}')
-        if not cmd or not avail:
-            ok = False
+        print(f"agent.{name}: cmd={cmd} | available={avail} | yoloFlags={yf!r}")
+        if not cmd:
+            issues.append(f'agent.{name}.cmd missing')
 
-    pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser()
+    pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
     if pr.exists():
         proto = pr / 'Projekt-Plan.md'
@@ -402,11 +411,60 @@ def doctor() -> None:
         print(f"protocol: {proto} | {'OK' if proto.exists() else 'MISSING'}")
         print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
         print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
+        if fix:
+            (pr / '.coder').mkdir(exist_ok=True)
+            if not proto.exists():
+                proto.write_text(f"\n## [{ts()}] system | doctor-fix\nCreated missing protocol file\n", encoding='utf-8')
+                actions.append(f'created {proto}')
+            if not c_log.exists():
+                c_log.touch(); actions.append(f'created {c_log}')
+            if not v_log.exists():
+                v_log.touch(); actions.append(f'created {v_log}')
 
     tmux_alive = subprocess.call(['tmux','has-session','-t', BOSS_SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
     print(f"boss_session({BOSS_SESSION}): {'RUNNING' if tmux_alive else 'STOPPED'}")
 
-    print('RESULT:', 'OK' if ok else 'WARN/FAIL')
+    if fix and actions:
+        print('FIX actions:')
+        for a in actions:
+            print('-', a)
+
+    # --repair: ask Boss agent for a repair plan based on diagnostics
+    if repair:
+        boss = agent_from_cfg(cfg, 'boss')
+        diag = {
+            'issues': issues,
+            'workspace': str(workspace),
+            'lastProjectRoot': str(pr),
+            'roles': roles,
+            'agents': agents,
+        }
+        prompt = (
+            'Du bist der Boss. Analysiere diese Diagnose und liefere NUR JSON mit Schema '            '{"summary":string,"repairs":["bash command"],"notes":string}. '            'Kommandos sollen lokal sicher sein (mkdir/touch/ln/sed/git etc). Keine destruktiven Kommandos.\n\n'
+            + json.dumps(diag, ensure_ascii=False, indent=2)
+        )
+        try:
+            out = run_agent(boss, prompt, pr if pr.exists() else Path('/root'), timeout=900)
+            parsed = extract_json(out)
+            print('REPAIR analysis:')
+            print(out[:1200])
+            if parsed and isinstance(parsed.get('repairs'), list):
+                (pr / '.coder').mkdir(exist_ok=True)
+                (pr / '.coder' / 'doctor_repair.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
+                for cmd in parsed['repairs']:
+                    if not isinstance(cmd, str) or not cmd.strip():
+                        continue
+                    # basic safety filter
+                    banned = [' rm -rf /', 'mkfs', 'dd if=', 'shutdown', 'reboot']
+                    if any(b in f' {cmd} ' for b in banned):
+                        print(f'SKIP unsafe repair cmd: {cmd}')
+                        continue
+                    subprocess.run(['bash', '-lc', cmd], cwd=str(pr if pr.exists() else Path('/root')), check=False)
+                print('REPAIR executed suggested commands (where safe).')
+        except Exception as e:
+            print(f'REPAIR failed: {e}')
+
+    print('RESULT:', 'OK' if not issues else 'WARN/FAIL')
 
 
 def main() -> None:
@@ -439,7 +497,10 @@ def main() -> None:
     sub.add_parser('stop')
 
     sub.add_parser('status')
-    sub.add_parser('doctor')
+    sub.add_parser('version')
+    s_doc = sub.add_parser('doctor')
+    s_doc.add_argument('--fix', action='store_true')
+    s_doc.add_argument('--repair', action='store_true')
     s_ast = sub.add_parser('agent-status')
     s_ast.add_argument('agent', choices=['coder','verifier'])
     s_ast.add_argument('--tail', type=int, default=120)
@@ -465,8 +526,16 @@ def main() -> None:
         boss_stop(); return
     if a.cmd == 'status':
         status(); return
+    if a.cmd == 'version':
+        try:
+            import subprocess as _sp
+            v = _sp.check_output(['git','rev-parse','--short','HEAD'], cwd=str(Path(__file__).resolve().parents[1]), text=True).strip()
+        except Exception:
+            v = 'unknown'
+        print(f'coder version: {v}')
+        return
     if a.cmd == 'doctor':
-        doctor(); return
+        doctor(a.fix, a.repair); return
     if a.cmd == 'agent-status':
         agent_status(a.agent, a.tail); return
     if a.cmd == 'logs':
