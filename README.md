@@ -10,28 +10,20 @@ Vibe-Coding Orchestrator mit Rollen:
 ./coder.sh setup --wizard
 ```
 
-Wizard enthält YOLO-Flags je Agent (Boss kann mit z. B. `--yolo` laufen).
+## JSON-Mode (deterministischer)
+Boss/Coder/Verifier werden auf JSON-Antworten gepromptet.
+Gespeicherte Artefakte:
+- `.coder/boss_init.json`
+- `.coder/coder_loop_<n>.json`
+- `.coder/verifier_loop_<n>.json`
 
-## Init / Code (default: Live Boss CLI)
+## Live Boss + Session
 ```bash
 ./coder.sh init Projekt.md
 ./coder.sh code
+./coder.sh attach
+./coder.sh stop
 ```
 
-## Persistente Boss-Session
-```bash
-./coder.sh boss      # startet/öffnet Boss Session
-./coder.sh attach    # an laufende Boss Session anhängen
-./coder.sh stop      # Boss Session beenden
-```
-
-## Protokoll (append-only)
-Jedes Projekt enthält `Projekt-Plan.md` als append-only Journal mit Zeitstempeln.
-Es werden keine Einträge geändert/gelöscht, nur ergänzt.
-
-## Live-Statusquellen für Boss
-- `.coder/coder_live.log`
-- `.coder/verifier_live.log`
-- `Projekt-Plan.md`
-
-Damit kann der Boss im CLI Statusfragen beantworten.
+## Append-only Protokoll
+`Projekt-Plan.md` wird nur erweitert (Zeitstempel + Agent + Aktion).

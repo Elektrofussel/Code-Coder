@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+import json
 import re
 import subprocess
 from datetime import datetime
@@ -43,22 +44,45 @@ def protocol_path(project_root: Path) -> Path:
 
 def append_protocol(project_root: Path, agent: str, action: str, details: str) -> None:
     p = protocol_path(project_root)
-    line = (
-        f"\n## [{ts()}] {agent} | {action}\n"
-        f"{details.strip()}\n"
-    )
     with p.open('a', encoding='utf-8') as f:
-        f.write(line)
+        f.write(f"\n## [{ts()}] {agent} | {action}\n{details.strip()}\n")
 
 
 def read_protocol(project_root: Path) -> str:
     p = protocol_path(project_root)
-    if not p.exists():
-        return ''
-    return p.read_text(encoding='utf-8', errors='ignore')
+    return p.read_text(encoding='utf-8', errors='ignore') if p.exists() else ''
+
+
+def extract_json(text: str) -> dict | None:
+    m = re.search(r"```json\n(.*?)```", text, flags=re.S | re.I)
+    candidate = m.group(1).strip() if m else text.strip()
+    if not candidate:
+        return None
+    # try direct
+    try:
+        return json.loads(candidate)
+    except Exception:
+        pass
+    # try first object region
+    m2 = re.search(r"\{.*\}", candidate, flags=re.S)
+    if m2:
+        try:
+            return json.loads(m2.group(0))
+        except Exception:
+            return None
+    return None
 
 
 def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path, protocol_existing: str) -> str:
+    schema = {
+        "summary": "string",
+        "project_name": "string",
+        "structure": ["relative/path"],
+        "plan_steps": [{"id": "S1", "title": "...", "goal": "..."}],
+        "coder_instructions": "string",
+        "verifier_instructions": "string",
+        "init_commands": ["mkdir -p src tests"],
+    }
     return (
         f"Du bist der Boss/Projekt-Manager ({roles['boss']}).\n"
         f"Kernaufgabe: Initialisiere das Projekt auf Basis der Anforderungen aus: {req_file}\n\n"
@@ -67,21 +91,44 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         "- Coder arbeitet im Projekt-Root\n"
         "- /Coder enthält NUR Steuerung/Anweisungen\n"
         "- /Verifier enthält NUR Verifier-Kontext\n"
-        "- Protokoll ist Projekt-Plan.md (APPEND-ONLY: nichts ändern, nichts löschen)\n"
-        "- Bei vorhandenem Protokoll: analysieren und fortsetzen\n"
-        "- Halte jede Analyse/Task mit Zeitstempel im Protokoll fest\n\n"
-        "Erwartetes Ergebnis:\n"
-        "1) Präziser Implementierungsplan\n"
-        "2) Konkrete Ordner-/Dateistruktur\n"
-        "3) Optional: ein BASH-Codeblock für Initialstruktur\n\n"
-        "ANFORDERUNGEN:\n" + requirements + "\n\n"
-        "BESTEHENDES PROTOKOLL:\n" + (protocol_existing or '(leer)')
+        "- Protokoll ist Projekt-Plan.md (APPEND-ONLY)\n"
+        "- Bei vorhandenem Protokoll: analysieren und fortsetzen\n\n"
+        "ANTWORTE NUR ALS JSON nach diesem Schema (ohne zusätzliche Erklärungen):\n"
+        + json.dumps(schema, ensure_ascii=False, indent=2)
+        + "\n\nANFORDERUNGEN:\n" + requirements
+        + "\n\nBESTEHENDES PROTOKOLL:\n" + (protocol_existing or '(leer)')
     )
 
 
-def extract_first_bash_block(text: str) -> str | None:
-    m = re.search(r"```bash\n(.*?)```", text, flags=re.S | re.I)
-    return m.group(1).strip() if m else None
+def build_coder_prompt(plan_text: str, step_index: int) -> str:
+    schema = {
+        "loop": step_index,
+        "status": "done|partial|blocked",
+        "changes": ["file: description"],
+        "tests": ["command + result"],
+        "notes": "string",
+    }
+    return (
+        f"Arbeite Loop {step_index} des Plans ab.\nPlan:\n{plan_text}\n\n"
+        "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
+        + json.dumps(schema, ensure_ascii=False, indent=2)
+    )
+
+
+def build_verifier_prompt(plan_text: str, loop: int, coder_raw: str) -> str:
+    schema = {
+        "loop": loop,
+        "status": "accepted|needs_fix|blocked",
+        "must_fix": ["..."] ,
+        "findings": ["..."],
+        "risk_level": "low|medium|high",
+        "summary": "string",
+    }
+    return (
+        f"Prüfe Loop {loop}.\nPlan:\n{plan_text}\n\nCoder-Output:\n{coder_raw[:7000]}\n\n"
+        "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
+        + json.dumps(schema, ensure_ascii=False, indent=2)
+    )
 
 
 def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str, assignment: str, boss_raw: str) -> None:
@@ -89,12 +136,8 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     verifier_dir = project_root / 'Verifier'
 
     (coder_dir / 'AGENTS.md').write_text(
-        f"# AGENTS (Coder)\n\n"
-        f"Boss: {roles['boss']}\n"
-        f"Coder: {roles['coder']}\n"
-        f"Verifier: {roles['verifier']}\n\n"
-        f"Arbeitsverzeichnis für Coder: {project_root}\n"
-        f"In diesem Ordner nur Steuerung/Anweisungen.\n",
+        f"# AGENTS (Coder)\n\nBoss: {roles['boss']}\nCoder: {roles['coder']}\nVerifier: {roles['verifier']}\n\n"
+        f"Arbeitsverzeichnis für Coder: {project_root}\nIn diesem Ordner nur Steuerung/Anweisungen.\n",
         encoding='utf-8'
     )
     (coder_dir / 'BOSS_ASSIGNMENT.md').write_text(assignment, encoding='utf-8')
@@ -102,41 +145,32 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     (coder_dir / 'BOSS_RAW_OUTPUT.md').write_text(boss_raw or '', encoding='utf-8')
 
     (verifier_dir / 'MiniMax.md').write_text(
-        "# Verifier Kontext\n\n"
-        "Prüfe Qualität, Fehler, Risiken, Testabdeckung und gib konkrete Fixaufträge.\n",
+        "# Verifier Kontext\n\nPrüfe Qualität, Fehler, Risiken, Testabdeckung und gib konkrete Fixaufträge.\n",
         encoding='utf-8'
     )
 
-    (project_root / '.coder').mkdir(exist_ok=True)
-    (project_root / '.coder' / 'PLAN.md').write_text(plan, encoding='utf-8')
-    (project_root / '.coder' / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
+    d = project_root / '.coder'
+    d.mkdir(exist_ok=True)
+    (d / 'PLAN.md').write_text(plan, encoding='utf-8')
+    (d / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
     for f in ['coder_live.log', 'verifier_live.log', 'boss_live.log']:
-        (project_root / '.coder' / f).touch(exist_ok=True)
+        (d / f).touch(exist_ok=True)
 
 
 def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True) -> None:
     boss = agent_from_cfg(cfg, 'boss')
     brief = project_root / 'Coder' / ('LIVE_INIT_INSTRUCTION.md' if mode == 'init' else 'LIVE_CODE_INSTRUCTION.md')
-    txt = (
+    brief.write_text(
         "# Live Boss Session\n\n"
-        "Lies zuerst:\n"
-        "- Coder/BOSS_ASSIGNMENT.md\n"
-        "- Coder/BOSS_PLAN.md\n"
-        "- .coder/coder_live.log\n"
-        "- .coder/verifier_live.log\n"
-        "- Projekt-Plan.md (append-only)\n\n"
-        "Wenn User nach Status fragt, nutze coder_live.log/verifier_live.log für Kontextantworten.\n"
-        "Jede wichtige Aktivität als neuen Eintrag in Projekt-Plan.md ergänzen.\n"
+        "Lies zuerst: Coder/BOSS_ASSIGNMENT.md, Coder/BOSS_PLAN.md, .coder/coder_live.log, .coder/verifier_live.log, Projekt-Plan.md\n"
+        "Bei Statusfragen liefere Kontext aus Logs + Protokoll.\n"
+        "Jede Aktivität append-only nach Projekt-Plan.md.\n",
+        encoding='utf-8'
     )
-    brief.write_text(txt, encoding='utf-8')
 
     cmd = build_cmd(boss)
     tmux_cmd = ' '.join([subprocess.list2cmdline([c]) if ' ' in c else c for c in cmd])
-
-    subprocess.run([
-        'tmux', 'new-session', '-d', '-A', '-s', BOSS_SESSION,
-        '-c', str(project_root), tmux_cmd
-    ], check=False)
+    subprocess.run(['tmux', 'new-session', '-d', '-A', '-s', BOSS_SESSION, '-c', str(project_root), tmux_cmd], check=False)
 
     if attach:
         print(f"\n[Live Boss CLI] Session={BOSS_SESSION} | Projekt={project_root}\n")
@@ -177,16 +211,24 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
     if not no_agents:
         try:
             boss_raw = run_agent(boss, assignment, project_root, timeout=1200)
-            plan = boss_raw
+            parsed = extract_json(boss_raw)
+            if parsed:
+                (project_root / '.coder').mkdir(exist_ok=True)
+                (project_root / '.coder' / 'boss_init.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
+                steps = parsed.get('plan_steps') or []
+                plan_lines = ["## PLAN (Boss JSON)"]
+                for i, st in enumerate(steps, start=1):
+                    title = st.get('title') if isinstance(st, dict) else str(st)
+                    plan_lines.append(f"{i}. {title}")
+                if len(plan_lines) == 1:
+                    plan_lines.append(parsed.get('summary') or 'Plan via Boss JSON')
+                plan = '\n'.join(plan_lines)
+                for c in parsed.get('init_commands', []) if isinstance(parsed, dict) else []:
+                    subprocess.run(['bash', '-lc', c], cwd=str(project_root), check=False)
+            else:
+                plan = boss_raw
             append_protocol(project_root, 'boss', 'init-analysis', boss_raw[:4000])
             log('init: boss assignment processed by agent')
-            bash_block = extract_first_bash_block(boss_raw)
-            if bash_block:
-                (project_root / '.coder').mkdir(exist_ok=True)
-                (project_root / '.coder' / 'boss_init.sh').write_text(bash_block + '\n', encoding='utf-8')
-                subprocess.run(['bash', str(project_root / '.coder' / 'boss_init.sh')], cwd=str(project_root), check=False)
-                append_protocol(project_root, 'boss', 'init-scaffold-script', bash_block)
-                log('init: executed boss-provided bash scaffold')
         except Exception as e:
             append_protocol(project_root, 'system', 'init-fallback', str(e))
             log(f'init: fallback plan (reason: {e})')
@@ -244,41 +286,48 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
 
     for i in range(1, max_loops + 1):
         append_protocol(project_root, 'boss', f'loop-{i}-dispatch', 'Taskpaket an Coder gesendet')
-        coding_prompt = (
-            f"Arbeite Schritt {i} des Plans ab.\nPlan:\n{plan}\n"
-            "Arbeitsverzeichnis ist das Projekt-Root. Liefere am Ende Zusammenfassung."
-        )
+        coding_prompt = build_coder_prompt(plan, i)
 
         coder_out = '[SKIPPED: no-agents mode]'
+        coder_json = None
         if not no_agents:
             try:
                 coder_out = run_agent(coder, coding_prompt, project_root, timeout=1800)
+                coder_json = extract_json(coder_out)
             except Exception as e:
                 coder_out = f'[coder failed] {e}'
         (project_root / '.coder' / f'coder_loop_{i}.md').write_text(coder_out, encoding='utf-8')
+        if coder_json:
+            (project_root / '.coder' / f'coder_loop_{i}.json').write_text(json.dumps(coder_json, ensure_ascii=False, indent=2), encoding='utf-8')
         with (project_root / '.coder' / 'coder_live.log').open('a', encoding='utf-8') as f:
             f.write(f"\n[{ts()}] LOOP {i}\n{coder_out}\n")
-        append_protocol(project_root, 'coder', f'loop-{i}-result', coder_out[:2500])
+        append_protocol(project_root, 'coder', f'loop-{i}-result', (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_out[:2500]))
 
-        verify_prompt = (
-            f"Prüfe die Ergebnisse von Loop {i}.\nPlan:\n{plan}\n"
-            f"\nCoder-Output:\n{coder_out[:5000]}\n"
-            "Gib Findings, must-fix, done/not done."
-        )
+        verify_prompt = build_verifier_prompt(plan, i, coder_out)
 
         verify_out = '[SKIPPED: no-agents mode]'
+        verify_json = None
         if not no_agents:
             try:
                 verify_out = run_agent(verifier, verify_prompt, project_root, timeout=1200)
+                verify_json = extract_json(verify_out)
             except Exception as e:
                 verify_out = f'[verifier failed] {e}'
         (project_root / '.coder' / f'verifier_loop_{i}.md').write_text(verify_out, encoding='utf-8')
+        if verify_json:
+            (project_root / '.coder' / f'verifier_loop_{i}.json').write_text(json.dumps(verify_json, ensure_ascii=False, indent=2), encoding='utf-8')
         with (project_root / '.coder' / 'verifier_live.log').open('a', encoding='utf-8') as f:
             f.write(f"\n[{ts()}] LOOP {i}\n{verify_out}\n")
-        append_protocol(project_root, 'verifier', f'loop-{i}-review', verify_out[:2500])
+        append_protocol(project_root, 'verifier', f'loop-{i}-review', (json.dumps(verify_json, ensure_ascii=False) if verify_json else verify_out[:2500]))
 
-        if 'not done' not in verify_out.lower() and 'must-fix' not in verify_out.lower():
-            append_protocol(project_root, 'boss', f'loop-{i}-accepted', 'Verifier ohne must-fix')
+        accepted = False
+        if verify_json:
+            accepted = str(verify_json.get('status', '')).lower() == 'accepted' and not verify_json.get('must_fix')
+        else:
+            accepted = 'not done' not in verify_out.lower() and 'must-fix' not in verify_out.lower()
+
+        if accepted:
+            append_protocol(project_root, 'boss', f'loop-{i}-accepted', 'Verifier accepted')
             break
 
     set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
