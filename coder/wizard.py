@@ -296,7 +296,8 @@ def run_wizard(strict: bool = True) -> None:
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
 
-    boss = choose('Boss/Planner', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
+    # Default to codex for boss/coder because Claude Code v2.1.71 -p flag is unreliable
+    boss = choose('Boss/Planner', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'codex'))
     coder = choose('Coder', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
     verifier = choose('Verifier', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
 
