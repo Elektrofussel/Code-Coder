@@ -126,8 +126,6 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         "project_name": "string",
         "structure": ["relative/path"],
         "plan_steps": [{"id": "S1", "title": "...", "goal": "..."}],
-        "coder_instructions": "string",
-        "verifier_instructions": "string",
         "init_commands": ["mkdir -p src tests"],
     }
     return (
@@ -148,6 +146,10 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         f"- Erstelle Ordner: Coder/ und Verifier/\n"
         f"- Formuliere konkrete Arbeitsaufträge für {roles['coder']} und Prüfschwerpunkte für {roles['verifier']}\n"
         f"- Dokumentiere ALLES in Projekt-Plan.md (APPEND-ONLY)\n\n"
+        "FORMATREGELN:\n"
+        "- Antworte mit einem einzelnen JSON-Objekt und sonst nichts.\n"
+        "- Keine Markdown-Codeblöcke, keine Backticks, keine Prosa vor oder nach dem JSON.\n"
+        "- Alle String-Felder nur als Klartext, ohne eingebettete Codeblöcke.\n\n"
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
         + "\n\nANFORDERUNGEN:\n" + requirements
@@ -184,6 +186,9 @@ def build_boss_dispatch_prompt(plan_text: str, step_index: int, roles: dict, pro
         "- Liefere ein EINZELNES fokussiertes Arbeitspaket pro Loop.\n"
         "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
         "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
+        "FORMATREGELN:\n"
+        "- Ein einzelnes JSON-Objekt, sonst nichts.\n"
+        "- Keine Markdown-Codeblöcke und keine Prosa außerhalb des JSON.\n\n"
         f"PLAN:\n{plan_text}\n\n"
         f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
@@ -214,6 +219,9 @@ def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project
         f"EXPLIZITER CODER-PROMPT:\n{dispatch.get('coder_prompt', '')}\n\n"
         f"AKZEPTANZKRITERIEN DIESES LOOPS:\n{json.dumps(done_when, ensure_ascii=False, indent=2)}\n\n"
         f"VERIFIER-FOKUS ZUR ORIENTIERUNG:\n{json.dumps(verifier_focus, ensure_ascii=False, indent=2)}\n\n"
+        "FORMATREGELN:\n"
+        "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
+        "- Beschreibe Änderungen als Klartext, nicht als eingebettete Quellcodeblöcke.\n\n"
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
@@ -239,6 +247,9 @@ def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: 
         f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
         f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
         f"CODER-OUTPUT:\n{coder_raw[:7000]}\n\n"
+        "FORMATREGELN:\n"
+        "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
+        "- Findings und must_fix nur als Klartextlisten.\n\n"
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
@@ -272,6 +283,9 @@ def build_boss_review_prompt(
         "Setze status=done nur wenn das Arbeitspaket und der relevante Plan-Teil vollständig erfüllt sind.\n"
         "Setze status=continue wenn weitere Arbeit nötig ist.\n"
         "Setze status=blocked wenn der Loop nicht sicher fortgesetzt werden kann.\n\n"
+        "FORMATREGELN:\n"
+        "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
+        "- Keine Prosa vor oder nach dem JSON.\n\n"
         f"PLAN:\n{plan_text}\n\n"
         f"BOSS-DISPATCH:\n{dispatch_raw[:6000]}\n\n"
         f"CODER-OUTPUT:\n{coder_raw[:6000]}\n\n"
