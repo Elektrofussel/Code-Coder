@@ -22,6 +22,10 @@ def log(msg: str) -> None:
     append_log(f"[{ts()}] {msg}")
 
 
+def has_tmux() -> bool:
+    return bool(shutil.which('tmux'))
+
+
 def boss_identity(role_name: str) -> str:
     if role_name == 'claude':
         return 'Claude Code (Opus 4.6)'
@@ -375,6 +379,10 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
 
 
 def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True) -> None:
+    if not has_tmux():
+        print('tmux nicht gefunden - Live-Boss-Session wird uebersprungen.')
+        return
+
     boss = agent_from_cfg(cfg, 'boss')
     brief = project_root / 'Coder' / ('LIVE_INIT_INSTRUCTION.md' if mode == 'init' else 'LIVE_CODE_INSTRUCTION.md')
     brief.write_text(
@@ -395,10 +403,16 @@ def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True
 
 
 def boss_attach() -> None:
+    if not has_tmux():
+        print('tmux nicht gefunden')
+        return
     subprocess.call(['tmux', 'attach', '-t', BOSS_SESSION])
 
 
 def boss_stop() -> None:
+    if not has_tmux():
+        print('tmux nicht gefunden')
+        return
     subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
 
 
@@ -680,7 +694,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
             if not v_log.exists():
                 v_log.touch(); actions.append(f'created {v_log}')
 
-    tmux_alive = subprocess.call(['tmux','has-session','-t', BOSS_SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    tmux_alive = has_tmux() and subprocess.call(['tmux','has-session','-t', BOSS_SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
     print(f"boss_session({BOSS_SESSION}): {'RUNNING' if tmux_alive else 'STOPPED'}")
 
     if fix and actions:
@@ -769,12 +783,14 @@ def main() -> None:
     s_init.add_argument('--no-live', action='store_true')
 
     s_run = sub.add_parser('run')
+    s_run.add_argument('project_file', nargs='?')
     s_run.add_argument('--project', default='Projekt.md')
     s_run.add_argument('--max-loops', type=int, default=3)
     s_run.add_argument('--no-agents', action='store_true')
     s_run.add_argument('--no-live', action='store_true')
 
     s_code = sub.add_parser('code')
+    s_code.add_argument('project_file', nargs='?')
     s_code.add_argument('--project', default='Projekt.md')
     s_code.add_argument('--max-loops', type=int, default=3)
     s_code.add_argument('--no-agents', action='store_true')
@@ -812,9 +828,9 @@ def main() -> None:
     if a.cmd == 'init':
         init_project(a.project_file, a.no_agents, live=not a.no_live); return
     if a.cmd == 'run':
-        run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
+        run(a.project_file or a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'code':
-        run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
+        run(a.project_file or a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'boss':
         cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=True); return
     if a.cmd == 'attach':

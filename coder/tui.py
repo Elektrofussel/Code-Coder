@@ -7,6 +7,7 @@ import termios
 import tty
 import subprocess
 import time
+import shutil
 from pathlib import Path
 from datetime import datetime
 
@@ -104,7 +105,7 @@ def _health_line(cfg: dict, last_action: str, last_rc: int | None) -> Text:
 
 
 def _boss_box(project_root: Path) -> Panel:
-    tmux_running = os.system('tmux has-session -t coder-boss >/dev/null 2>&1') == 0
+    tmux_running = shutil.which('tmux') is not None and os.system('tmux has-session -t coder-boss >/dev/null 2>&1') == 0
     txt = Text()
     txt.append('Session: ', style='bold')
     txt.append('RUNNING\n' if tmux_running else 'STOPPED\n', style='green' if tmux_running else 'red')
@@ -150,28 +151,53 @@ def _theme_styles(theme: str) -> dict:
     return {'top':'cyan','left':'green','bottom':'bright_black'}
 
 
+def _viewport() -> tuple[int, int]:
+    size = shutil.get_terminal_size((140, 40))
+    return size.columns, size.lines
+
+
+def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
+    roles = cfg.get('roles', {})
+    fallback = cfg.get('fallbacks', {}).get('coder', '-')
+    t = Table(box=box.MINIMAL, show_header=False, expand=True)
+    t.add_column('Key', style='bold', no_wrap=True, width=10)
+    t.add_column('Value', overflow='fold')
+    t.add_row('Project', str(project_root))
+    t.add_row('State', str(state.get('status', 'idle')))
+    t.add_row('Boss', str(roles.get('boss', '-')))
+    t.add_row('Coder', str(roles.get('coder', '-')))
+    t.add_row('Verifier', str(roles.get('verifier', '-')))
+    if fallback != '-':
+        t.add_row('Fallback', str(fallback))
+    return t
+
+
+def _tmux_missing() -> tuple[str, int]:
+    return ('tmux nicht gefunden', 1)
+
+
 def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show_help: bool = False,
                  last_action: str = '', last_rc: int | None = None, toast_msg: str = '', theme: str = 'dark'):
     cfg = load_cfg()
     st = get_state()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     sty = _theme_styles(theme)
+    width, height = _viewport()
+    compact = width < 140 or height < 34
 
     layout = Layout()
     layout.split_column(
-        Layout(name='top', size=8),
+        Layout(name='top', size=10 if compact else 8),
         Layout(name='middle', ratio=2),
-        Layout(name='bottom', size=4),
+        Layout(name='bottom', size=3),
     )
-    layout['middle'].split_row(Layout(name='left', size=52), Layout(name='right'))
+    if compact:
+        layout['middle'].split_column(Layout(name='left', size=15), Layout(name='right', ratio=2))
+    else:
+        layout['middle'].split_row(Layout(name='left', size=max(42, min(54, width // 3))), Layout(name='right'))
 
     header = Text(' CODER TERMINAL UI ', style='bold black on cyan' if theme == 'dark' else 'bold black on bright_white')
-    meta = Table(box=box.MINIMAL)
-    meta.add_column('Key', style='bold')
-    meta.add_column('Value')
-    meta.add_row('Project', str(pr))
-    meta.add_row('State', str(st.get('status', 'idle')))
-    meta.add_row('Roles', str(st.get('roles', cfg.get('roles', {}))))
+    meta = _meta_table(cfg, pr, st)
 
     top_group = Group(header, _health_line(cfg, last_action, last_rc), meta)
     if toast_msg:
@@ -193,11 +219,12 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
     elif focus == 2:
         right.split_column(Layout(_log_panel('Verifier log (focus)', verifier_lines, 'magenta')))
     elif focus == 3:
-        right.split_column(Layout(_log_panel('Projekt-Plan (focus)', proto_lines, 'blue')))
+        right.split_column(Layout(_log_panel('Protocol (focus)', proto_lines, 'blue')))
     else:
         right.split_column(
             Layout(_log_panel('Coder log', coder_lines, 'yellow'), ratio=1),
             Layout(_log_panel('Verifier log', verifier_lines, 'magenta'), ratio=1),
+            Layout(_log_panel('Protocol', proto_lines, 'blue'), ratio=1),
         )
     layout['right'].update(right)
 
@@ -243,12 +270,16 @@ def _exec_palette(cmd: str, project_root: Path) -> tuple[str, int | None, dict]:
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
         return (m, rc, {})
     if c == 'attach':
+        if shutil.which('tmux') is None:
+            return _tmux_missing()
         m, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
         return (m, rc, {})
     if c == 'boss':
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
         return (m, rc, {})
     if c == 'stop':
+        if shutil.which('tmux') is None:
+            return _tmux_missing()
         rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
         return (f'boss stop rc={rc}', rc, {})
     if c.startswith('focus '):
@@ -307,7 +338,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg = f'theme {theme}'; last_action='toggle theme'; last_rc=0
                     toast_msg = f'Theme switched to {theme}'; toast_ts = time.time()
                 elif ch == 'a':
-                    status_msg, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
+                    if shutil.which('tmux') is None:
+                        status_msg, rc = _tmux_missing()
+                    else:
+                        status_msg, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
                     last_action='attach'; last_rc=0 if rc is None else rc
                 elif ch == 'b':
                     boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss']
@@ -315,8 +349,12 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     last_action='boss'; last_rc=0 if rc is None else rc
                     toast_msg = 'Boss launch requested'; toast_ts = time.time()
                 elif ch == 'x':
-                    rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
-                    status_msg = f'boss stop rc={rc}'; last_action='stop boss'; last_rc=rc
+                    if shutil.which('tmux') is None:
+                        status_msg, rc = _tmux_missing()
+                    else:
+                        rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
+                        status_msg = f'boss stop rc={rc}'
+                    last_action='stop boss'; last_rc=rc
                 elif ch == 'd':
                     status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
                     last_action='doctor'; last_rc=0 if rc is None else rc
