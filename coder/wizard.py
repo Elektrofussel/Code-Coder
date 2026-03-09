@@ -296,11 +296,11 @@ def run_wizard(strict: bool = True) -> None:
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
 
-    # Default to codex for all roles because Claude Code v2.1.71 -p flag is unreliable
-    # and MiniMax has similar issues with certain keywords
-    boss = choose('Boss/Planner', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'codex'))
-    coder = choose('Coder', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
-    verifier = choose('Verifier', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'codex'))
+    # Claude as Boss (orchestrator), Codex as Coder, MiniMax as Verifier
+    # This is the correct 3-agent architecture
+    boss = choose('Boss/Planner (Orchestrator - Claude)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
+    coder = choose('Coder (Codex)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
+    verifier = choose('Verifier (MiniMax)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
 
     claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
     codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))

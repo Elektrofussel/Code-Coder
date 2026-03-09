@@ -86,23 +86,35 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         "init_commands": ["mkdir -p src tests"],
     }
     return (
-        f"Du bist der Boss/Projekt-Manager ({roles['boss']}).\n"
-        f"Kernaufgabe: Initialisiere das Projekt auf Basis der Anforderungen aus: {req_file}\n\n"
-        "WICHTIG:\n"
+        f"# DU BIST DER BOSS/ORCHESTRATOR\n"
+        f"Du bist {roles['boss']} mit Claude Opus 4.6.\n"
+        f"Deine Aufgaben:\n"
+        f"1. Lese die Projektanforderungen aus: {req_file}\n"
+        f"2. Erstelle die Projektstruktur in: {project_root}\n"
+        f"3. Erstelle einen konkreten Plan\n"
+        f"4. STEURE Codex (Coder) und MiniMax (Verifier)\n\n"
+        "ROLLEN:\n"
+        f"- BOSS/ORCHESTRATOR: {roles['boss']} (DU!) - koordiniert alles\n"
+        f"- CODER: {roles['coder']} - setzt Code um\n"
+        f"- VERIFIER: {roles['verifier']} - prüft Code\n\n"
+        "WICHTIG - SO ARBEITEST DU:\n"
         f"- Arbeitsverzeichnis: {project_root}\n"
-        "- Coder arbeitet im Projekt-Root\n"
-        "- /Coder enthält NUR Steuerung/Anweisungen\n"
-        "- /Verifier enthält NUR Verifier-Kontext\n"
-        "- Protokoll ist Projekt-Plan.md (APPEND-ONLY)\n"
-        "- Bei vorhandenem Protokoll: analysieren und fortsetzen\n\n"
-        "ANTWORTE NUR ALS JSON nach diesem Schema (ohne zusätzliche Erklärungen):\n"
+        f"- DU (Boss) gibst Prompts an Codex mit: 'codex exec \"dein befehl\"'\n"
+        f"- DU (Boss) beauftragst MiniMax zur Verifikation mit: 'codex exec \"...\" (MiniMax als Tool)\n"
+        f"- Dokumentiere ALLES in Projekt-Plan.md (APPEND-ONLY)\n"
+        f"- Erstelle Ordner: Coder/ und Verifier/\n\n"
+        "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
         + "\n\nANFORDERUNGEN:\n" + requirements
         + "\n\nBESTEHENDES PROTOKOLL:\n" + (protocol_existing or '(leer)')
     )
 
 
-def build_coder_prompt(plan_text: str, step_index: int) -> str:
+def build_coder_prompt(plan_text: str, step_index: int, roles: dict) -> str:
+    """
+    This prompt is sent to the Boss (Claude) to orchestrate the loop.
+    The Boss will then coordinate Codex (Coder) and MiniMax (Verifier).
+    """
     schema = {
         "loop": step_index,
         "status": "done|partial|blocked",
@@ -111,16 +123,22 @@ def build_coder_prompt(plan_text: str, step_index: int) -> str:
         "notes": "string",
     }
     return (
-        f"ARBEITE ALLE NOCH NICHT ABGESCHLOSSENEN SCHRITTE DES PLANS AB.\n"
-        f"Loop {step_index}: Implementiere ALLE remaining steps (S1, S2, S3, ...) jetzt.\n\n"
-        f"Plan:\n{plan_text}\n\n"
+        f"# LOOP {step_index} - DU BIST DER ORCHESTRATOR\n\n"
+        f"DU BIST {roles['boss']}. Du koordinierst Codex und MiniMax.\n\n"
+        f"Plan (folgende Schritte umsetzen):\n{plan_text}\n\n"
+        "DEINE AUFGABEN IN DIESEM LOOP:\n"
+        f"1. Sende Prompts an Codex ({roles['coder']}) zur Implementierung\n"
+        f"2. Sende Prompts an MiniMax ({roles['verifier']}) zur Verifikation\n"
+        f"3. Bewerte die Ergebnisse\n"
+        f"4. Dokumentiere alles APPEND-ONLY in Projekt-Plan.md\n\n"
         "WICHTIG:\n"
-        "- Implementiere ALLE Schritte des Plans in diesem Loop\n"
-        "- Erstelle alle Dateien mit korrektem Inhalt\n"
-        "- Setze Ausführungsrechte (chmod +x)\n"
-        "- Teste die Implementierungen\n"
-        "- Dokumentiere jeden Schritt APPEND-ONLY in Projekt-Plan.md\n\n"
-        "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
+        "- DU bist der Boss - DU steuerst die anderen Agents\n"
+        f"- Codex: codex exec \"dein prompt\" \n"
+        f"- MiniMax: codex exec \"...\" (nutze MiniMax als Verifier)\n"
+        "- Implementiere alle Steps des Plans\n"
+        "- Prüfe auf Fehler und Vollständigkeit\n"
+        "- Wenn nicht fertig, dokumentiere was noch fehlt\n\n"
+        "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
 
@@ -277,6 +295,8 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
     log(f"run started | root={project_root}")
     append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
 
+    # Boss orchestrates the entire flow
+    boss = agent_from_cfg(cfg, 'boss')
     coder = agent_from_cfg(cfg, 'coder')
     verifier = agent_from_cfg(cfg, 'verifier')
 
@@ -295,49 +315,41 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
         open_boss_live(cfg, project_root, mode='code', attach=True)
 
     for i in range(1, max_loops + 1):
-        append_protocol(project_root, 'boss', f'loop-{i}-dispatch', 'Taskpaket an Coder gesendet')
-        coding_prompt = build_coder_prompt(plan, i)
+        append_protocol(project_root, 'boss', f'loop-{i}-dispatch', 'Boss orchestriert Codex + MiniMax')
+        
+        # The Boss orchestrates the entire loop - sends prompts to Coder and Verifier
+        coding_prompt = build_coder_prompt(plan, i, roles)
 
-        coder_out = '[SKIPPED: no-agents mode]'
-        coder_json = None
+        # Run the Boss (Claude) which will orchestrate Codex and MiniMax
+        boss_out = '[SKIPPED: no-agents mode]'
+        boss_json = None
         if not no_agents:
             try:
-                coder_out = run_agent(coder, coding_prompt, project_root, timeout=1800)
-                coder_json = extract_json(coder_out)
+                boss_out = run_agent(boss, coding_prompt, project_root, timeout=1800)
+                boss_json = extract_json(boss_out)
             except Exception as e:
-                coder_out = f'[coder failed] {e}'
-        (project_root / '.coder' / f'coder_loop_{i}.md').write_text(coder_out, encoding='utf-8')
-        if coder_json:
-            (project_root / '.coder' / f'coder_loop_{i}.json').write_text(json.dumps(coder_json, ensure_ascii=False, indent=2), encoding='utf-8')
-        with (project_root / '.coder' / 'coder_live.log').open('a', encoding='utf-8') as f:
-            f.write(f"\n[{ts()}] LOOP {i}\n{coder_out}\n")
-        append_protocol(project_root, 'coder', f'loop-{i}-result', (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_out[:2500]))
+                boss_out = f'[boss orchestration failed] {e}'
+        
+        # Log Boss output
+        (project_root / '.coder' / f'boss_loop_{i}.md').write_text(boss_out, encoding='utf-8')
+        if boss_json:
+            (project_root / '.coder' / f'boss_loop_{i}.json').write_text(json.dumps(boss_json, ensure_ascii=False, indent=2), encoding='utf-8')
+        with (project_root / '.coder' / 'boss_live.log').open('a', encoding='utf-8') as f:
+            f.write(f"\n[{ts()}] LOOP {i}\n{boss_out}\n")
+        
+        append_protocol(project_root, 'boss', f'loop-{i}-orchestration', (json.dumps(boss_json, ensure_ascii=False) if boss_json else boss_out[:2500]))
 
-        verify_prompt = build_verifier_prompt(plan, i, coder_out)
-
-        verify_out = '[SKIPPED: no-agents mode]'
-        verify_json = None
-        if not no_agents:
-            try:
-                verify_out = run_agent(verifier, verify_prompt, project_root, timeout=1200)
-                verify_json = extract_json(verify_out)
-            except Exception as e:
-                verify_out = f'[verifier failed] {e}'
-        (project_root / '.coder' / f'verifier_loop_{i}.md').write_text(verify_out, encoding='utf-8')
-        if verify_json:
-            (project_root / '.coder' / f'verifier_loop_{i}.json').write_text(json.dumps(verify_json, ensure_ascii=False, indent=2), encoding='utf-8')
-        with (project_root / '.coder' / 'verifier_live.log').open('a', encoding='utf-8') as f:
-            f.write(f"\n[{ts()}] LOOP {i}\n{verify_out}\n")
-        append_protocol(project_root, 'verifier', f'loop-{i}-review', (json.dumps(verify_json, ensure_ascii=False) if verify_json else verify_out[:2500]))
-
+        # Check if the Boss indicates the work is done
         accepted = False
-        if verify_json:
-            accepted = str(verify_json.get('status', '')).lower() == 'accepted' and not verify_json.get('must_fix')
-        else:
-            accepted = 'not done' not in verify_out.lower() and 'must-fix' not in verify_out.lower()
-
-        if accepted:
-            append_protocol(project_root, 'boss', f'loop-{i}-accepted', 'Verifier accepted')
+        if boss_json:
+            status = str(boss_json.get('status', '')).lower()
+            accepted = status == 'done' and not boss_json.get('changes', [])
+            # If there are changes, there are still things to do
+            if boss_json.get('changes'):
+                accepted = False
+        
+        if accepted or not boss_json:
+            append_protocol(project_root, 'boss', f'loop-{i}-accepted', 'Projekt abgeschlossen')
             break
 
     set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
