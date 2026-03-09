@@ -303,3 +303,11 @@ Palette extras:
 - `refresh <seconds>`
 
 Direkte Taste: `t` toggelt Theme.
+
+
+## Setup Wizard Notes (latest)
+- Codex login default: `codex login --device-auth` (headless-safe)
+- MiniMax läuft im Wizard als **Claude-Provider-Modus** (kein eigener CLI-Login)
+- MiniMax Base URL Standard: `https://api.minimax.io/anthropic`
+- API-Key wird lokal in `~/.coder/secrets.env` gespeichert (chmod 600)
+- Wizard nutzt nach Möglichkeit `whiptail` (Pfeiltasten/Enter UI)

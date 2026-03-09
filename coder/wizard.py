@@ -3,18 +3,33 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+
 from .config import load_cfg, save_cfg
 from .adapters import is_available, login_hint, AgentSpec, run_agent
 from .ui import print_header, print_agent_table, print_kv
 
 
+def has_whiptail() -> bool:
+    return shutil.which('whiptail') is not None and os.environ.get('TERM') not in (None, '', 'dumb')
+
+
 def ask(prompt: str, default: str = '') -> str:
+    if has_whiptail():
+        cmd = ['whiptail', '--title', 'coder setup', '--inputbox', prompt, '10', '90', default, '--stdout']
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        v = (p.stdout or '').strip()
+        return v or default
     p = f"{prompt}" + (f" [{default}]" if default else '') + ': '
     v = input(p).strip()
     return v or default
 
 
 def ask_yes_no(prompt: str, default: bool = True) -> bool:
+    if has_whiptail():
+        args = ['whiptail', '--title', 'coder setup', '--yesno', prompt, '10', '90']
+        if default:
+            args.insert(1, '--defaultno')  # keep explicit choice
+        return subprocess.call(args) == 0
     d = 'Y/n' if default else 'y/N'
     v = input(f"{prompt} [{d}]: ").strip().lower()
     if not v:
@@ -22,10 +37,21 @@ def ask_yes_no(prompt: str, default: bool = True) -> bool:
     return v in ('y', 'yes', 'j', 'ja')
 
 
-def run(cmd: list[str], check: bool = False) -> int:
+def choose(prompt: str, options: list[str], default: str) -> str:
+    if has_whiptail():
+        items = []
+        for o in options:
+            items.extend([o, '' if o != default else '(default)'])
+        cmd = ['whiptail', '--title', 'coder setup', '--menu', prompt, '18', '90', '8', *items, '--stdout']
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        v = (p.stdout or '').strip()
+        return v if v in options else default
+    return ask(prompt, default)
+
+
+def run(cmd: list[str]) -> int:
     try:
-        p = subprocess.run(cmd, check=check)
-        return p.returncode
+        return subprocess.run(cmd).returncode
     except Exception:
         return 1
 
@@ -36,39 +62,42 @@ def run_shell(cmd: str, cwd: str | None = None) -> tuple[int, str]:
 
 
 def ensure_system_basics(auto_install: bool = True) -> dict:
-    needed = ['git', 'curl', 'node', 'npm']
+    needed = ['git', 'curl', 'node', 'npm', 'whiptail']
     missing = [b for b in needed if shutil.which(b) is None]
     result = {'missing': missing[:], 'installed': []}
-    if not missing:
-        return result
-    if not auto_install:
+    if not missing or not auto_install:
         return result
     if os.geteuid() != 0:
         print(f"WARN: Missing basics {missing}, aber kein root für Auto-Install.")
         return result
 
-    print(f"Installiere fehlende Basics: {', '.join(missing)}")
+    print("It starts with the basics, and then something beautiful emerges! ✨")
     subprocess.run(['apt-get', 'update', '-qq'], check=False)
     pkg_map = {
         'git': ['git'],
         'curl': ['curl', 'ca-certificates'],
         'node': ['nodejs', 'npm'],
         'npm': ['npm'],
+        'whiptail': ['whiptail'],
     }
     pkgs = []
     for m in missing:
         pkgs.extend(pkg_map.get(m, [m]))
+    # dedupe
     seen = set(); ordered = []
     for p in pkgs:
         if p not in seen:
             seen.add(p); ordered.append(p)
-    subprocess.run(['apt-get', 'install', '-y', '-qq'] + ordered, check=False)
+    subprocess.run(['apt-get', 'install', '-y'] + ordered, check=False)
+
     result['installed'] = [b for b in needed if shutil.which(b) is not None and b in missing]
     result['missing'] = [b for b in needed if shutil.which(b) is None]
     return result
 
 
 def ensure_agent_cli(agent: str, cmd: str, auto_install: bool = True) -> tuple[bool, str]:
+    if agent == 'minimax':
+        return True, 'provider-mode'
     if shutil.which(cmd):
         return True, 'already-installed'
     if not auto_install:
@@ -76,29 +105,22 @@ def ensure_agent_cli(agent: str, cmd: str, auto_install: bool = True) -> tuple[b
     installers = {
         'claude': ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
         'codex': ['npm', 'install', '-g', '@openai/codex'],
-        'minimax': ['npm', 'install', '-g', '@minimax-ai/cli'],
     }
     inst = installers.get(agent)
     if not inst:
         return False, 'no-installer'
-    print(f"Installiere {agent} CLI via: {' '.join(inst)}")
+    print(f"Installing {agent} CLI...")
     rc = run(inst)
-    if rc == 0 and shutil.which(cmd):
-        return True, 'installed'
-    return False, 'install-failed'
+    return (rc == 0 and shutil.which(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
 
 
-def interactive_login(agent: str, cmd: str, custom_login_cmd: str = '') -> tuple[bool, str]:
-    login_cmd = custom_login_cmd.strip() or login_hint(agent, cmd)
-    print(f"\n--- {agent} Login ---")
-    print(f"Starte Login flow: {login_cmd}")
-    print("Hinweis: OAuth/Device-Flow im Terminal/Browser abschließen (kein API-Key).")
+def interactive_login(agent: str, login_cmd: str) -> tuple[bool, str]:
+    print(f"\n--- {agent} login ---")
+    print(f"Command: {login_cmd}")
     if not ask_yes_no(f"{agent}: Login jetzt starten?", True):
         return False, 'user-skipped-login'
     rc = subprocess.call(['bash', '-lc', login_cmd])
-    if rc != 0:
-        print(f"WARN: {agent} login command returned rc={rc}")
-    ok = ask_yes_no(f"{agent}: OAuth/Device Anmeldung erfolgreich abgeschlossen?", False)
+    ok = ask_yes_no(f"{agent}: OAuth/Device Anmeldung erfolgreich abgeschlossen?", rc == 0)
     return ok, f'login-rc={rc}'
 
 
@@ -107,17 +129,14 @@ def default_probe_cmd(agent: str, cmd: str) -> str:
         return f"tmp=$(mktemp -d); cd $tmp; git init -q; {cmd} exec 'Reply exactly: OK'"
     if agent == 'claude':
         return f"{cmd} -p 'Reply exactly: OK'"
-    if agent == 'minimax':
-        return f"{cmd} -p 'Reply exactly: OK'"
-    return f"{cmd} --help"
+    return 'echo OK'
 
 
 def auth_probe(probe_cmd: str) -> tuple[bool, str]:
     rc, out = run_shell(probe_cmd)
     low = out.lower()
-    looks_auth_error = any(x in low for x in ['unauthorized', 'not logged', 'login', 'authentication', 'expired'])
-    ok = rc == 0 and not looks_auth_error and (len(out.strip()) > 0)
-    return ok, out[-2000:]
+    bad = any(x in low for x in ['unauthorized', 'not logged', 'authentication', 'expired'])
+    return (rc == 0 and not bad and len(out.strip()) > 0), out[-1800:]
 
 
 def write_boss_role_brief(workspace: Path, boss_agent: str, coder_agent: str, verifier_agent: str) -> Path:
@@ -125,196 +144,130 @@ def write_boss_role_brief(workspace: Path, boss_agent: str, coder_agent: str, ve
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
         f"# Boss Role Brief\n\n"
-        f"Du bist der Boss-Agent ({boss_agent}).\n\n"
-        f"Team:\n- Coder: {coder_agent}\n- Verifier: {verifier_agent}\n\n"
+        f"Boss: {boss_agent}\nCoder: {coder_agent}\nVerifier: {verifier_agent}\n\n"
         "Pflichten:\n"
-        "1) Anforderungen verstehen und in Plan übersetzen\n"
-        "2) Coder in Etappen steuern\n"
-        "3) Verifier-Feedback auswerten\n"
-        "4) Bei must-fix neue Aufgaben formulieren\n"
-        "5) Fortschritt append-only in Projekt-Plan.md dokumentieren\n"
-        "6) Bei User-Statusfragen den aktuellen Stand aus Logs erklären\n",
+        "- Projekt planen und steuern\n"
+        "- Coder/Verifier orchestrieren\n"
+        "- Projekt-Plan.md append-only führen\n"
+        "- Statusfragen aus Logs beantworten\n",
         encoding='utf-8'
     )
     return p
 
 
-def handover_to_helper(helper_name: str, helper_cmd: str, workspace: Path, failed_agent: str, context_md: str) -> None:
-    handover_file = workspace / '.coder' / f'SETUP_HANDOVER_{failed_agent}.md'
-    handover_file.parent.mkdir(parents=True, exist_ok=True)
-    handover_file.write_text(context_md, encoding='utf-8')
-    print(f"Handover-Datei geschrieben: {handover_file}")
-
-    spec = AgentSpec(name=helper_name, cmd=helper_cmd)
-    prompt = (
-        f"Du bist {helper_name} und sollst beim Setup von '{failed_agent}' helfen. "
-        f"Lies die Datei {handover_file} und gib dem User konkrete Schritt-für-Schritt Anweisungen, "
-        "um OAuth/Device Login erfolgreich abzuschließen."
-    )
-    try:
-        out = run_agent(spec, prompt, workspace, timeout=900)
-        print("\n--- Helper Agent Guidance ---\n")
-        print(out[:5000])
-        print("\n--- Ende Guidance ---\n")
-    except Exception as e:
-        print(f"Helper Agent konnte nicht ausgeführt werden: {e}")
-
-
-def configure_one_agent(
-    name: str,
-    cmd: str,
-    login_cmd: str,
-    probe_cmd: str,
-    auto_install_cli: bool,
-    workspace: Path,
-    agents_state: dict,
-) -> dict:
-    state = {
-        'cmd': cmd,
-        'loginCmd': login_cmd,
-        'authProbeCmd': probe_cmd,
-        'available': False,
-        'oauthReady': False,
-        'authProbeLast': '',
-    }
-
+def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: str, auto_install_cli: bool) -> dict:
+    st = {'cmd': cmd, 'loginCmd': login_cmd, 'authProbeCmd': probe_cmd, 'available': False, 'oauthReady': False, 'authProbeLast': ''}
     ok, status = ensure_agent_cli(name, cmd, auto_install=auto_install_cli)
-    state['available'] = ok
-    print(f"agent-install {name}: {status} | available={ok}")
+    st['available'] = ok
     if not ok:
-        state['authProbeLast'] = f'cli-install:{status}'
-        return state
+        st['authProbeLast'] = f'cli-install:{status}'
+        return st
 
     while True:
-        login_ok, login_meta = interactive_login(name, cmd, login_cmd)
+        login_ok, login_meta = interactive_login(name, login_cmd)
         probe_ok, probe_out = auth_probe(probe_cmd)
-        state['authProbeLast'] = f"{login_meta}\n\n{probe_out}"
-
+        st['authProbeLast'] = f"{login_meta}\n\n{probe_out}"
         if login_ok and probe_ok:
-            state['oauthReady'] = True
-            print(f"{name}: OAuth + Probe erfolgreich.")
-            return state
-
-        print(f"{name}: Setup fehlgeschlagen (login_ok={login_ok}, probe_ok={probe_ok}).")
-        if ask_yes_no(f"{name}: nochmal versuchen?", True):
+            st['oauthReady'] = True
+            return st
+        print(f"{name}: setup failed (login={login_ok}, probe={probe_ok})")
+        if ask_yes_no(f"{name}: erneut versuchen?", True):
             continue
-
-        if ask_yes_no(f"{name}: coder doctor --fix jetzt ausführen?", True):
+        if ask_yes_no("Soll doctor --fix ausgeführt werden?", True):
             subprocess.call(['python3', '-m', 'coder.orchestrator', 'doctor', '--fix'])
-            if ask_yes_no(f"{name}: nach doctor nochmal versuchen?", True):
-                continue
+            continue
+        break
+    return st
 
-        healthy = [k for k, v in agents_state.items() if v.get('available') and v.get('oauthReady')]
-        if healthy and ask_yes_no(f"{name}: Hilfe von bereits eingerichtetem Agent holen?", True):
-            helper = ask(f"Helper Agent wählen ({'/'.join(healthy)})", healthy[0])
-            helper_cmd = agents_state.get(helper, {}).get('cmd', '')
-            if helper_cmd:
-                context_md = f"""# Setup Handover
 
-Failed Agent: {name}
-Workspace: {workspace}
-Role: setup-wizard
-Project: coder
-Crash Point: OAuth/Probe
+def configure_minimax_provider(workspace: Path) -> dict:
+    base_url = ask('MiniMax base URL', 'https://api.minimax.io/anthropic')
+    api_key = ask('MiniMax API Key (wird lokal in ~/.coder/secrets.env gespeichert)', '')
+    secrets = Path.home() / '.coder' / 'secrets.env'
+    secrets.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    if secrets.exists():
+        lines = secrets.read_text(encoding='utf-8', errors='ignore').splitlines()
+    # remove old entries
+    lines = [l for l in lines if not l.startswith('MINIMAX_API_KEY=') and not l.startswith('MINIMAX_BASE_URL=')]
+    lines.append(f'MINIMAX_API_KEY={api_key}')
+    lines.append(f'MINIMAX_BASE_URL={base_url}')
+    secrets.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    os.chmod(secrets, 0o600)
 
-## Terminal Output
-
-```
-{state['authProbeLast']}
-```
-"""
-                handover_to_helper(helper, helper_cmd, workspace, name, context_md)
-                if ask_yes_no(f"{name}: nach Helper-Hilfe erneut versuchen?", True):
-                    continue
-
-        return state
+    provider_ok = bool(api_key.strip())
+    return {
+        'mode': 'claude_provider',
+        'cmd': 'claude',
+        'available': True,
+        'oauthReady': provider_ok,
+        'providerConfigured': provider_ok,
+        'providerBaseUrl': base_url,
+        'providerKeySource': str(secrets),
+        'authProbeLast': 'configured' if provider_ok else 'missing api key',
+    }
 
 
 def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
-    print_header('coder setup --wizard', 'OpenClaw-style agent onboarding with recovery')
-    print('Mode: OpenClaw-like per-agent setup (deps -> cli -> oauth/device login -> probe).')
+    print_header('coder setup --wizard', 'full onboarding with recovery + provider mode')
 
-    auto_install = ask_yes_no('Fehlende Basis-Tools automatisch installieren (git/curl/node/npm)?', True)
+    auto_install = ask_yes_no('Fehlende Basis-Tools automatisch installieren?', True)
     dep = ensure_system_basics(auto_install=auto_install)
-    if dep['missing']:
-        print(f"WARN: Fehlende Basics: {dep['missing']}")
-    else:
-        print('Basics OK')
+    print('Basics OK' if not dep['missing'] else f"WARN missing basics: {dep['missing']}")
 
     workspace = Path(ask('Workspace path', cfg.get('workspace', os.getcwd()))).expanduser()
 
-    print('\nCommands:')
     claude_cmd = ask('Claude command', cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude'))
     codex_cmd = ask('Codex command', cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex'))
-    minimax_cmd = ask('MiniMax command', cfg.get('agents', {}).get('minimax', {}).get('cmd', 'minimax'))
 
     auto_install_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
-    print('\nYOLO Flags (für Boss Live-CLI & noninteractive Aufrufe):')
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', ''))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
-    minimax_yolo = ask('MiniMax YOLO flags', cfg.get('agents', {}).get('minimax', {}).get('yoloFlags', ''))
 
-    print('\nRoles:')
-    boss = ask('Boss/Planner (claude|codex|minimax)', cfg.get('roles', {}).get('boss', 'claude'))
-    coder = ask('Coder (claude|codex|minimax)', cfg.get('roles', {}).get('coder', 'codex'))
-    verifier = ask('Verifier (claude|codex|minimax)', cfg.get('roles', {}).get('verifier', 'minimax'))
+    boss = choose('Boss/Planner', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
+    coder = choose('Coder', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
+    verifier = choose('Verifier', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
 
-    print('\nOAuth/Device Login (separat pro Agent, ohne API-Key):')
-    claude_login_cmd = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', login_hint('claude', claude_cmd)))
-    codex_login_cmd = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', login_hint('codex', codex_cmd)))
-    minimax_login_cmd = ask('MiniMax login command', cfg.get('agents', {}).get('minimax', {}).get('loginCmd', login_hint('minimax', minimax_cmd)))
+    claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude login'))
+    codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
 
-    print('\nPost-login Auth Probes:')
-    claude_probe_cmd = ask('Claude auth probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe_cmd('claude', claude_cmd)))
-    codex_probe_cmd = ask('Codex auth probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe_cmd('codex', codex_cmd)))
-    minimax_probe_cmd = ask('MiniMax auth probe command', cfg.get('agents', {}).get('minimax', {}).get('authProbeCmd', default_probe_cmd('minimax', minimax_cmd)))
+    claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe_cmd('claude', claude_cmd)))
+    codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe_cmd('codex', codex_cmd)))
 
-    agents_state = {
+    agents = {
         'claude': {'cmd': claude_cmd, 'yoloFlags': claude_yolo},
         'codex': {'cmd': codex_cmd, 'yoloFlags': codex_yolo},
-        'minimax': {'cmd': minimax_cmd, 'yoloFlags': minimax_yolo},
+        'minimax': {'yoloFlags': ''},
     }
 
-    # configure agents one by one, with recovery loops
-    agents_state['claude'].update(configure_one_agent('claude', claude_cmd, claude_login_cmd, claude_probe_cmd, auto_install_agents, workspace, agents_state))
-    agents_state['codex'].update(configure_one_agent('codex', codex_cmd, codex_login_cmd, codex_probe_cmd, auto_install_agents, workspace, agents_state))
-    agents_state['minimax'].update(configure_one_agent('minimax', minimax_cmd, minimax_login_cmd, minimax_probe_cmd, auto_install_agents, workspace, agents_state))
+    agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_install_agents))
+    agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_install_agents))
+    agents['minimax'].update(configure_minimax_provider(workspace))
 
-    # add metadata fields
-    for n in ['claude', 'codex', 'minimax']:
-        agents_state[n]['loginHint'] = login_hint(n, agents_state[n]['cmd'])
-        agents_state[n]['authMethod'] = {'kind': 'oauth_or_device_code'}
+    # metadata
+    agents['claude']['loginHint'] = login_hint('claude', claude_cmd)
+    agents['codex']['loginHint'] = login_hint('codex', codex_cmd)
+    agents['claude']['authMethod'] = {'kind': 'oauth_or_device_code'}
+    agents['codex']['authMethod'] = {'kind': 'oauth_or_device_code'}
+    agents['minimax']['authMethod'] = {'kind': 'claude_provider_baseurl'}
 
-    cfg.update({
-        'workspace': str(workspace),
-        'agents': agents_state,
-        'roles': {'boss': boss, 'coder': coder, 'verifier': verifier},
-    })
+    cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': {'boss': boss, 'coder': coder, 'verifier': verifier}})
     save_cfg(cfg)
 
     brief = write_boss_role_brief(workspace, boss, coder, verifier)
+    print('\nSaved: ~/.coder/config.json')
+    print('Boss brief:', brief)
+    print_agent_table(agents)
+    print_kv('Setup Summary', [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', boss), ('Coder', coder), ('Verifier', verifier)])
 
-    print('\nGespeichert: ~/.coder/config.json')
-    print('Boss-Rollenbrief:', brief)
-    print_agent_table(agents_state)
-
-
-    print_kv('Setup Summary', [
-        ('Workspace', str(workspace)),
-        ('Strict Mode', str(strict)),
-        ('Boss', boss),
-        ('Coder', coder),
-        ('Verifier', verifier),
-    ])
-
-    all_ready = all(v.get('oauthReady') for v in agents_state.values())
+    all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
     if all_ready:
-        print('\n✅ Setup vollständig: alle 3 Agenten separat eingerichtet (OAuth/Device + Probe OK).')
+        print('\n✅ Setup complete (Claude + Codex + MiniMax provider).')
     else:
-        print('\n⚠️ Setup teilweise: mindestens ein Agent nicht OAuth-fertig (oder Probe fehlgeschlagen).')
+        print('\n⚠️ Setup partial: at least one agent not ready.')
         if strict:
-            raise SystemExit('STRICT MODE: setup failed because not all agents are oauthReady. Use --no-strict to allow partial setup.')
+            raise SystemExit('STRICT MODE: setup failed. Re-run wizard or use --no-strict.')
 
-    print('\nWeiter mit: coder init Projekt.md')
+    print('\nNext: coder init Projekt.md')
