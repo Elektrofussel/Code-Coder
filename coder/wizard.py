@@ -2,8 +2,11 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
+import termios
+import tty
 from pathlib import Path
 
 from .config import load_cfg, save_cfg
@@ -24,11 +27,37 @@ def ask(prompt: str, default: str = '') -> str:
     return v or default
 
 
+
+
+def _masked_input(prompt: str) -> str:
+    print(f"{prompt}: ", end="", flush=True)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    chars: list[str] = []
+    try:
+        tty.setraw(fd)
+        while True:
+            ch = sys.stdin.read(1)
+            if ch in ('\n', '\r'):
+                print()
+                break
+            if ch == '\x03':
+                raise KeyboardInterrupt
+            if ch in ('\x08', '\x7f'):
+                if chars:
+                    chars.pop()
+                    print('\b \b', end='', flush=True)
+                continue
+            chars.append(ch)
+            print('*', end='', flush=True)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    return ''.join(chars).strip()
 def ask_secret(prompt: str) -> str:
     if has_whiptail():
         p = subprocess.run(['whiptail', '--title', 'coder setup', '--passwordbox', prompt, '10', '90', '--stdout'], capture_output=True, text=True)
         return (p.stdout or '').strip()
-    return input(f"{prompt}: ").strip()
+    return _masked_input(prompt)
 
 
 def ask_yes_no(prompt: str, default: bool = True) -> bool:
