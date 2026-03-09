@@ -44,20 +44,33 @@ def fallback_plan(requirements: str) -> str:
     )
 
 
-def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
-    role_name = cfg['roles'][role_key]
-    a = cfg['agents'][role_name]
+def configured_agents(cfg: dict) -> list[str]:
+    agents = list(cfg.get('agents', {}).keys())
+    ordered = [n for n in ['claude', 'codex', 'minimax', 'zai'] if n in agents]
+    extras = [n for n in agents if n not in ordered]
+    return ordered + extras
+
+
+def agent_from_name(cfg: dict, agent_name: str) -> AgentSpec:
+    a = cfg['agents'][agent_name]
     model = a.get('model', '')
-    if role_name == 'claude' and not model:
+    if agent_name == 'claude' and not model:
         model = DEFAULT_CLAUDE_MODEL
     return AgentSpec(
-        name=role_name,
+        name=agent_name,
         cmd=a['cmd'],
         yolo_flags=a.get('yoloFlags', ''),
         model=model,
+        profile=a.get('profile', ''),
         provider_base_url=a.get('providerBaseUrl', ''),
         provider_key_source=a.get('providerKeySource', ''),
+        provider_env_key=a.get('providerEnvKey', ''),
     )
+
+
+def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
+    role_name = cfg['roles'][role_key]
+    return agent_from_name(cfg, role_name)
 
 
 def protocol_path(project_root: Path) -> Path:
@@ -97,6 +110,15 @@ def write_loop_artifacts(project_root: Path, stem: str, loop: int, raw: str, par
         (coder_dir / f'{name}_{loop}.md').write_text(raw, encoding='utf-8')
         if parsed:
             (coder_dir / f'{name}_{loop}.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def coder_fallback_name(cfg: dict) -> str | None:
+    fallback = cfg.get('fallbacks', {}).get('coder')
+    if not fallback or fallback == cfg.get('roles', {}).get('coder'):
+        return None
+    if fallback not in cfg.get('agents', {}):
+        return None
+    return fallback
 
 
 def extract_json(text: str) -> dict | None:
@@ -296,6 +318,36 @@ def build_boss_review_prompt(
     )
 
 
+def run_coder_with_fallback(cfg: dict, project_root: Path, loop: int, prompt: str) -> tuple[str, dict | None, str]:
+    primary_name = cfg['roles']['coder']
+    fallback_name = coder_fallback_name(cfg)
+    attempts: list[tuple[str, AgentSpec, int]] = [(primary_name, agent_from_name(cfg, primary_name), 300 if fallback_name else 1800)]
+    if fallback_name:
+        attempts.append((fallback_name, agent_from_name(cfg, fallback_name), 1800))
+
+    last_raw = ''
+    last_json: dict | None = None
+    last_agent = primary_name
+    for idx, (name, agent, timeout) in enumerate(attempts):
+        try:
+            raw = run_agent(agent, prompt, project_root, timeout=timeout)
+            parsed = extract_json(raw)
+            status = str(parsed.get('status', '')).lower() if parsed else ''
+            if parsed and status != 'blocked':
+                return raw, parsed, name
+            last_raw, last_json, last_agent = raw, parsed, name
+            reason = 'kein parsebares JSON' if not parsed else f'status={status or "-"}'
+            append_protocol(project_root, 'system', f'coder-{name}-failed', reason)
+        except Exception as e:
+            last_raw, last_json, last_agent = f'[coder {name} failed] {e}', None, name
+            append_protocol(project_root, 'system', f'coder-{name}-failed', str(e))
+
+        if idx == 0 and fallback_name:
+            append_protocol(project_root, 'system', f'coder-fallback-{loop}', f'Wechsle von {primary_name} auf {fallback_name}')
+
+    return last_raw, last_json, last_agent
+
+
 def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str, assignment: str, boss_raw: str) -> None:
     coder_dir = project_root / 'Coder'
     verifier_dir = project_root / 'Verifier'
@@ -442,7 +494,6 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
 
     # Boss orchestrates the entire flow
     boss = agent_from_cfg(cfg, 'boss')
-    coder = agent_from_cfg(cfg, 'coder')
     verifier = agent_from_cfg(cfg, 'verifier')
 
     plan_path = project_root / '.coder' / 'PLAN.md'
@@ -486,14 +537,10 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 break
 
             coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json)
-            try:
-                coder_raw = run_agent(coder, coder_prompt, project_root, timeout=1800)
-            except Exception as e:
-                coder_raw = f'[coder execution failed] {e}'
-            coder_json = extract_json(coder_raw)
+            coder_raw, coder_json, coder_used = run_coder_with_fallback(cfg, project_root, i, coder_prompt)
             write_loop_artifacts(project_root, 'coder_loop', i, coder_raw, coder_json)
-            append_agent_log(project_root, 'coder_live.log', f'LOOP {i}', coder_raw)
-            append_protocol(project_root, 'coder', f'loop-{i}-result', json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500])
+            append_agent_log(project_root, 'coder_live.log', f'LOOP {i} [{coder_used}]', coder_raw)
+            append_protocol(project_root, 'coder', f'loop-{i}-result', f"agent={coder_used}\n" + (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500]))
 
             verifier_prompt = build_verifier_prompt(plan, i, roles, project_root, dispatch_json, coder_raw)
             try:
@@ -596,9 +643,13 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         print(f'role.{rk}: {rv}')
         if rv not in ('claude','codex','minimax'):
             issues.append(f'invalid role.{rk}={rv}')
+    fallback_coder = cfg.get('fallbacks', {}).get('coder')
+    print(f'fallback.coder: {fallback_coder or "-"}')
+    if fallback_coder and fallback_coder not in cfg.get('agents', {}):
+        issues.append(f'invalid fallback.coder={fallback_coder}')
 
     agents = cfg.get('agents', {})
-    for name in ['claude','codex','minimax']:
+    for name in configured_agents(cfg):
         a = agents.get(name, {})
         cmd = a.get('cmd')
         yf = a.get('yoloFlags','')

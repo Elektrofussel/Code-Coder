@@ -15,8 +15,10 @@ class AgentSpec:
     cmd: str
     yolo_flags: str = ''
     model: str = ''
+    profile: str = ''
     provider_base_url: str = ''
     provider_key_source: str = ''
+    provider_env_key: str = ''
 
 
 def is_available(cmd: str) -> bool:
@@ -41,7 +43,7 @@ def build_cmd(agent: AgentSpec) -> list[str]:
     flags = flag_list(agent.yolo_flags)
     model = agent.model or (DEFAULT_CLAUDE_MODEL if agent.name == 'claude' else '')
     # Legacy Codex flag: map the old shorthand to real non-interactive write-capable flags.
-    if agent.name == 'codex' and '--yolo' in flags:
+    if agent.name in ('codex', 'zai') and '--yolo' in flags:
         expanded: list[str] = []
         for flag in flags:
             if flag == '--yolo':
@@ -54,6 +56,8 @@ def build_cmd(agent: AgentSpec) -> list[str]:
         flags = [f for f in flags if f != '--dangerously-skip-permissions']
         print(f"[adapter] root detected: removed --dangerously-skip-permissions from {agent.name}")
     cmd = [agent.cmd]
+    if agent.profile:
+        cmd.extend(['--profile', agent.profile])
     if model:
         cmd.extend(['--model', model])
     return cmd + flags
@@ -77,23 +81,27 @@ def _load_env_file(path: str) -> dict[str, str]:
 
 def build_env(agent: AgentSpec) -> dict[str, str]:
     env = os.environ.copy()
-    if agent.name != 'minimax':
+    secrets = _load_env_file(agent.provider_key_source)
+    if agent.name == 'minimax':
+        base_url = agent.provider_base_url or secrets.get('MINIMAX_BASE_URL', '')
+        api_key = secrets.get('MINIMAX_API_KEY', '')
+        model = agent.model or 'MiniMax-M2.1'
+
+        if base_url:
+            env['ANTHROPIC_BASE_URL'] = base_url
+        if api_key:
+            env['ANTHROPIC_API_KEY'] = api_key
+        if model:
+            env['ANTHROPIC_MODEL'] = model
+            env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = model
+            env['ANTHROPIC_DEFAULT_SONNET_MODEL'] = model
+            env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] = model
         return env
 
-    secrets = _load_env_file(agent.provider_key_source)
-    base_url = agent.provider_base_url or secrets.get('MINIMAX_BASE_URL', '')
-    api_key = secrets.get('MINIMAX_API_KEY', '')
-    model = agent.model or 'MiniMax-M2.1'
-
-    if base_url:
-        env['ANTHROPIC_BASE_URL'] = base_url
-    if api_key:
-        env['ANTHROPIC_API_KEY'] = api_key
-    if model:
-        env['ANTHROPIC_MODEL'] = model
-        env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = model
-        env['ANTHROPIC_DEFAULT_SONNET_MODEL'] = model
-        env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] = model
+    if agent.provider_env_key:
+        api_key = secrets.get(agent.provider_env_key, '')
+        if api_key:
+            env[agent.provider_env_key] = api_key
     return env
 
 
@@ -106,10 +114,9 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
             prefix + ['--print', prompt],
             prefix + [prompt],
         ]
-    elif agent.name == 'codex':
+    elif agent.name in ('codex', 'zai'):
         variants = [
             prefix + ['exec', prompt],
-            prefix + ['-p', prompt],
             prefix + [prompt],
         ]
     else:

@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Wizard can now configure `z.ai` / `GLM-5` as an optional fallback coder via the Codex CLI
+- Codex provider profiles for fallback coders are written into `~/.codex/config.toml`
+- Orchestrator retries coder execution with configured fallback agent `zai` after primary coder failure
 - `coder init` uses the directory of `Projekt.md` as the workspace root instead of creating `/root/<slug>`
 - `coder run` now executes a real Boss Dispatch -> Coder -> Verifier -> Boss Review loop
 - Loop artifacts are persisted separately for boss dispatch/review, coder, and verifier

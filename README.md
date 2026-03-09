@@ -9,6 +9,7 @@
 - Rollenmodell: **Boss / Coder / Verifier**
 - `coder init <datei.md>`: Boss-getriebene Initialisierung im Verzeichnis der Projektdatei
 - `coder code` / `coder run`: Boss→Coder→Verifier→Boss-Loops
+- Optionaler Fallback-Coder via `z.ai` / `GLM-5` über die Codex-CLI
 - Persistente Live-Boss-Session via tmux (`boss`, `attach`, `stop`)
 - JSON-orientierte Agent-Ausgaben (deterministischer)
 - Append-only Journal: `Projekt-Plan.md`
@@ -68,11 +69,13 @@ Konfiguriert:
 - Claude-Modell (Standard: `claude-opus-4-6`)
 - YOLO-Flags je Agent
 - Rollenverteilung (boss/coder/verifier)
+- Optional: `z.ai`-Fallback-Coder über Codex-Profil + API-Key
 
 Empfohlene Rollen:
 - Boss: `claude` (Claude Code mit Modell `claude-opus-4-6`)
 - Coder: `codex`
 - Verifier: `minimax`
+- Fallback-Coder: `zai` (`glm-5`) wenn eingerichtet
 
 ### Init
 ```bash
@@ -94,6 +97,7 @@ coder code [--max-loops 3] [--no-agents] [--no-live]
 coder run  [--max-loops 3] [--no-agents] [--no-live]
 ```
 - führt pro Loop den Ablauf Boss Dispatch → Coder → Verifier → Boss Review aus
+- nutzt bei Coder-Fehlern optional den konfigurierten Fallback-Coder `zai`
 - schreibt alle Outputs nach `.coder/`
 - protokolliert append-only in `Projekt-Plan.md`
 
@@ -165,6 +169,7 @@ coder setup --wizard --no-strict` zeigt Login-Hints).
    - Boss: Planung/Steuerung, empfohlen `claude` mit `claude-opus-4-6`
    - Coder: Umsetzung
    - Verifier: Qualitätssicherung
+   - Optional: `z.ai` als Fallback-Coder für Codex-Ausfälle
 4. Für reproduzierbare Läufe `Projekt-Plan.md` im Projekt behalten.
 5. Nach Updates immer `coder doctor` laufen lassen.
 
@@ -231,6 +236,7 @@ Der Wizard kann:
 - Basis-Tools prüfen/installieren (`git`, `curl`, `node`, `npm`)
 - Agent-CLIs prüfen/installieren (Claude/Codex/MiniMax)
 - **separate OAuth/Device-Login-Flows pro Agent** starten (kein API-Key-Zwang)
+- optional `z.ai` / `GLM-5` als Codex-Provider-Fallback einrichten
 - Rollen + YOLO-Flags speichern
 - Boss-Rollenbrief erzeugen: `<workspace>/.coder/BOSS_ROLE.md`
 
@@ -239,6 +245,7 @@ Standard-Empfehlung im Wizard:
 - Claude model = `claude-opus-4-6`
 - Coder = `codex`
 - Verifier = `minimax`
+- Optional: Fallback-Coder = `zai` mit Modell `glm-5`
 
 
 ## OpenClaw-ähnliches Setup-Modell
@@ -323,5 +330,7 @@ Direkte Taste: `t` toggelt Theme.
 - Codex login default: `codex login --device-auth` (headless-safe)
 - MiniMax läuft im Wizard als **Claude-Provider-Modus** (kein eigener CLI-Login)
 - MiniMax Base URL Standard: `https://api.minimax.io/anthropic`
+- z.ai läuft im Wizard als **Codex-Provider-Profil** mit Modell `glm-5`
 - API-Key wird lokal in `~/.coder/secrets.env` gespeichert (chmod 600)
+- Das z.ai-Codex-Profil wird in `~/.codex/config.toml` als verwalteter Block hinterlegt
 - Wizard nutzt nach Möglichkeit `whiptail` (Pfeiltasten/Enter UI)

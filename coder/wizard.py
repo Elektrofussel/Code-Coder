@@ -1,5 +1,7 @@
 from __future__ import annotations
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,9 @@ from pathlib import Path
 from .config import load_cfg, save_cfg
 from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
 from .ui import print_header, print_agent_table, print_kv
+
+CODEX_CFG = Path.home() / '.codex' / 'config.toml'
+ZAI_PROFILE = 'zai'
 
 
 def has_whiptail() -> bool:
@@ -198,6 +203,39 @@ def auth_probe(cmd: str) -> tuple[bool, str]:
     return (rc == 0 and not bad and len(out.strip()) > 0), out[-1500:]
 
 
+def _upsert_managed_block(path: Path, block_name: str, content: str) -> None:
+    start = f"# >>> coder managed {block_name} >>>"
+    end = f"# <<< coder managed {block_name} <<<"
+    body = f"{start}\n{content.rstrip()}\n{end}\n"
+    existing = path.read_text(encoding='utf-8', errors='ignore') if path.exists() else ''
+    pattern = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", flags=re.S)
+    updated = pattern.sub('', existing).rstrip()
+    if updated:
+        updated += '\n\n'
+    updated += body
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(updated, encoding='utf-8')
+
+
+def _toml_str(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def ensure_codex_provider_profile(profile: str, provider: str, base_url: str, env_key: str, model: str) -> Path:
+    content = (
+        f"[model_providers.{provider}]\n"
+        f"name = {_toml_str('z.ai')}\n"
+        f"base_url = {_toml_str(base_url)}\n"
+        f"env_key = {_toml_str(env_key)}\n"
+        f"wire_api = {_toml_str('responses')}\n\n"
+        f"[profiles.{profile}]\n"
+        f"model_provider = {_toml_str(provider)}\n"
+        f"model = {_toml_str(model)}\n"
+    )
+    _upsert_managed_block(CODEX_CFG, f'codex-provider-{provider}', content)
+    return CODEX_CFG
+
+
 def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: str, auto_install_cli: bool) -> dict:
     st = {
         'cmd': cmd,
@@ -263,6 +301,60 @@ def configure_minimax_provider() -> dict:
     }
 
 
+def configure_zai_provider(codex_cmd: str, auto_install_cli: bool) -> dict:
+    ok, status = ensure_cli('codex', codex_cmd, auto_install_cli)
+    st = {
+        'mode': 'codex_provider',
+        'cmd': codex_cmd,
+        'yoloFlags': '-a never -s danger-full-access',
+        'profile': ZAI_PROFILE,
+        'model': 'glm-5',
+        'available': ok,
+        'oauthReady': False,
+        'providerConfigured': False,
+        'providerBaseUrl': '',
+        'providerKeySource': str(Path.home() / '.coder' / 'secrets.env'),
+        'providerEnvKey': 'ZAI_API_KEY',
+        'authProbeLast': '',
+    }
+    if not ok:
+        st['authProbeLast'] = f'cli:{status}'
+        return st
+
+    base = ask('z.ai base URL', 'https://api.z.ai/api/coding/paas/v4')
+    model = ask('z.ai model', 'glm-5')
+    key = ''
+    while not key.strip():
+        key = ask_secret('z.ai API Key')
+        if key.strip():
+            break
+        if not ask_yes_no('z.ai API Key ist leer. Erneut eingeben?', True):
+            break
+
+    secrets = Path.home() / '.coder' / 'secrets.env'
+    secrets.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    if secrets.exists():
+        lines = [
+            l for l in secrets.read_text(encoding='utf-8', errors='ignore').splitlines()
+            if l and not l.startswith('ZAI_')
+        ]
+    lines += [f'ZAI_API_KEY={key}']
+    secrets.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    os.chmod(secrets, 0o600)
+
+    cfg_path = ensure_codex_provider_profile(ZAI_PROFILE, 'zai', base, 'ZAI_API_KEY', model)
+    st.update({
+        'model': model,
+        'oauthReady': bool(key.strip()),
+        'providerConfigured': bool(key.strip()),
+        'providerBaseUrl': base,
+        'providerKeySource': str(secrets),
+        'authProbeLast': f'configured via {cfg_path}' if key.strip() else 'missing z.ai api key',
+    })
+    return st
+
+
 def write_boss_role_brief(workspace: Path, boss: str, coder: str, verifier: str) -> Path:
     p = workspace / '.coder' / 'BOSS_ROLE.md'
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -310,6 +402,7 @@ def run_wizard(strict: bool = True) -> None:
 
     claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
     codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
+    enable_zai = ask_yes_no('z.ai / GLM-5 als Fallback-Coder einrichten?', bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})))
 
     agents = {
         'claude': {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo},
@@ -320,22 +413,30 @@ def run_wizard(strict: bool = True) -> None:
     agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
     agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))
     agents['minimax'].update(configure_minimax_provider())
+    if enable_zai:
+        agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
 
     # strict recovery loop, especially for minimax key
-    all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
+    required_agents = ['claude', 'codex', 'minimax'] + (['zai'] if enable_zai else [])
+    all_ready = all(agents[n].get('oauthReady') for n in required_agents)
     while strict and not all_ready:
         print('\n⚠️ Setup partial:')
-        for n in ['claude', 'codex', 'minimax']:
+        for n in required_agents:
             if not agents[n].get('oauthReady'):
                 print(f" - {n}: {agents[n].get('authProbeLast', 'unknown')}")
         # In strict mode, MiniMax MUST be configured - force reconfigure if missing
         if not agents['minimax'].get('oauthReady'):
             print("\n→ MiniMax Key ist im Strict Mode Pflicht. Bitte eingeben:")
             agents['minimax'].update(configure_minimax_provider())
-            all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
+            all_ready = all(agents[n].get('oauthReady') for n in required_agents)
+            continue
+        if enable_zai and not agents['zai'].get('oauthReady'):
+            print("\n→ z.ai ist als Fallback aktiviert und im Strict Mode Pflicht. Bitte eingeben:")
+            agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+            all_ready = all(agents[n].get('oauthReady') for n in required_agents)
             continue
         if ask_yes_no('Erneut versuchen?', True):
-            all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
+            all_ready = all(agents[n].get('oauthReady') for n in required_agents)
             continue
         break
 
@@ -344,19 +445,22 @@ def run_wizard(strict: bool = True) -> None:
     agents['claude']['authMethod'] = {'kind': 'oauth_or_device_code'}
     agents['codex']['authMethod'] = {'kind': 'oauth_or_device_code'}
     agents['minimax']['authMethod'] = {'kind': 'claude_provider_baseurl'}
+    if enable_zai:
+        agents['zai']['authMethod'] = {'kind': 'codex_provider_profile'}
 
-    cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': {'boss': boss, 'coder': coder, 'verifier': verifier}})
+    fallbacks = {'coder': 'zai'} if enable_zai else {}
+    cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': {'boss': boss, 'coder': coder, 'verifier': verifier}, 'fallbacks': fallbacks})
     save_cfg(cfg)
 
     brief = write_boss_role_brief(workspace, boss, coder, verifier)
     print('\nSaved: ~/.coder/config.json')
     print('Boss brief:', brief)
     print_agent_table(agents)
-    print_kv('Setup Summary', [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', boss), ('Coder', coder), ('Verifier', verifier)])
+    print_kv('Setup Summary', [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', boss), ('Coder', coder), ('Verifier', verifier), ('Coder Fallback', fallbacks.get('coder', '-'))])
 
-    all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
+    all_ready = all(agents[n].get('oauthReady') for n in required_agents)
     if all_ready:
-        print('\n✅ Setup complete (Claude + Codex + MiniMax provider).')
+        print('\n✅ Setup complete.')
     else:
         print('\n⚠️ Setup partial: at least one agent not ready.')
         if strict:

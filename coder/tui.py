@@ -68,7 +68,12 @@ def _agent_table(cfg: dict) -> Table:
     t.add_column("Role")
     roles = cfg.get("roles", {})
     role_map = {roles.get("boss"): "boss", roles.get("coder"): "coder", roles.get("verifier"): "verifier"}
-    for n in ["claude", "codex", "minimax"]:
+    fallback = cfg.get("fallbacks", {}).get("coder")
+    if fallback:
+        role_map.setdefault(fallback, "coder-fallback")
+    names = [n for n in ["claude", "codex", "minimax", "zai"] if n in cfg.get("agents", {})]
+    names += [n for n in cfg.get("agents", {}) if n not in names]
+    for n in names:
         a = cfg.get("agents", {}).get(n, {})
         avail = "✅" if a.get("available") else "❌"
         oauth = "✅" if a.get("oauthReady") else "⚠"
@@ -78,9 +83,10 @@ def _agent_table(cfg: dict) -> Table:
 
 def _health_line(cfg: dict, last_action: str, last_rc: int | None) -> Text:
     agents = cfg.get('agents', {})
-    total = 3
-    avail = sum(1 for n in ['claude', 'codex', 'minimax'] if agents.get(n, {}).get('available'))
-    oauth = sum(1 for n in ['claude', 'codex', 'minimax'] if agents.get(n, {}).get('oauthReady'))
+    names = list(agents.keys())
+    total = len(names)
+    avail = sum(1 for n in names if agents.get(n, {}).get('available'))
+    oauth = sum(1 for n in names if agents.get(n, {}).get('oauthReady'))
     txt = Text('● ', style='cyan')
     txt.append('Code-Coder ', style='bold cyan')
     txt.append('CLI ', style='dim')
