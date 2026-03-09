@@ -9,6 +9,8 @@ import threading
 import time
 import termios
 import tty
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from .config import load_cfg, save_cfg
@@ -393,6 +395,8 @@ def configure_minimax_provider() -> dict:
         if not ask_yes_no('MiniMax API Key ist leer. Erneut eingeben?', True):
             break
 
+    _maybe_probe_minimax(model, base, key)
+
     secrets = Path.home() / '.coder' / 'secrets.env'
     secrets.parent.mkdir(parents=True, exist_ok=True)
     lines = []
@@ -449,6 +453,8 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool) -> dict:
             break
         if not ask_yes_no('z.ai API Key ist leer. Erneut eingeben?', True):
             break
+
+    model = _maybe_probe_zai(model, base, key)
 
     secrets = Path.home() / '.coder' / 'secrets.env'
     secrets.parent.mkdir(parents=True, exist_ok=True)
@@ -537,6 +543,151 @@ def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_za
         agents['minimax']['authMethod'] = {'kind': 'claude_provider_baseurl'}
     if enable_zai and 'zai' in agents:
         agents['zai']['authMethod'] = {'kind': 'openai_compatible_provider'}
+
+
+def _role_choices(agents: dict) -> tuple[list[str], list[str], list[str]]:
+    names = set(agents.keys())
+    boss_choices = [n for n in ['claude', 'codex'] if n in names]
+    coder_choices = [n for n in ['codex', 'claude', 'zai'] if n in names]
+    verifier_choices = [n for n in ['minimax', 'claude'] if n in names]
+    return boss_choices, coder_choices, verifier_choices
+
+
+def _validate_roles(roles: dict, agents: dict) -> str | None:
+    boss_choices, coder_choices, verifier_choices = _role_choices(agents)
+    boss = roles.get('boss', '')
+    coder = roles.get('coder', '')
+    verifier = roles.get('verifier', '')
+
+    if boss not in boss_choices:
+        return f"Boss muss einer aus {boss_choices} sein."
+    if coder not in coder_choices:
+        return f"Coder muss einer aus {coder_choices} sein."
+    if verifier not in verifier_choices:
+        return f"Verifier muss einer aus {verifier_choices} sein."
+    if boss == coder == verifier:
+        return 'Boss, Coder und Verifier dürfen nicht alle identisch sein.'
+    return None
+
+
+def _choose_roles(agents: dict, current_roles: dict) -> dict:
+    boss_choices, coder_choices, verifier_choices = _role_choices(agents)
+    if not boss_choices:
+        raise SystemExit('Mindestens claude oder codex muss für die Boss-Rolle aktiv sein.')
+    if not coder_choices:
+        raise SystemExit('Mindestens codex, claude oder zai muss für die Coder-Rolle aktiv sein.')
+    if not verifier_choices:
+        raise SystemExit('Mindestens minimax oder claude muss für die Verifier-Rolle aktiv sein.')
+
+    defaults = {
+        'boss': _choice_default(boss_choices, current_roles.get('boss', ''), 'claude' if 'claude' in boss_choices else boss_choices[0]),
+        'coder': _choice_default(coder_choices, current_roles.get('coder', ''), 'codex' if 'codex' in coder_choices else coder_choices[0]),
+        'verifier': _choice_default(verifier_choices, current_roles.get('verifier', ''), 'minimax' if 'minimax' in verifier_choices else verifier_choices[0]),
+    }
+
+    while True:
+        roles = {
+            'boss': choose('Boss/Planner', boss_choices, defaults['boss']),
+            'coder': choose('Coder', coder_choices, defaults['coder']),
+            'verifier': choose('Verifier', verifier_choices, defaults['verifier']),
+        }
+        err = _validate_roles(roles, agents)
+        if not err:
+            return roles
+        print(f'Ungültige Rollenwahl: {err}')
+        defaults = roles
+
+
+def _test_minimax_model(base_url: str, api_key: str, model: str, cmd: str = 'claude') -> tuple[bool, str]:
+    env = os.environ.copy()
+    env['ANTHROPIC_BASE_URL'] = base_url
+    env['ANTHROPIC_API_KEY'] = api_key
+    env['ANTHROPIC_MODEL'] = model
+    env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = model
+    env['ANTHROPIC_DEFAULT_SONNET_MODEL'] = model
+    env['ANTHROPIC_DEFAULT_HAIKU_MODEL'] = model
+    try:
+        p = subprocess.run(
+            [cmd, '--model', model, '-p', 'Reply exactly: OK'],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+        )
+        out = (p.stdout + '\n' + p.stderr).strip()
+        ok = p.returncode == 0 and 'OK' in out
+        return ok, out[-1200:]
+    except Exception as e:
+        return False, str(e)
+
+
+def _test_zai_model(base_url: str, api_key: str, model: str) -> tuple[bool, int | None, str]:
+    url = base_url.rstrip('/') + '/chat/completions'
+    payload = {
+        'model': model,
+        'messages': [{'role': 'user', 'content': 'Reply exactly: OK'}],
+        'max_tokens': 16,
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json',
+        },
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode('utf-8', errors='ignore')
+            parsed = json.loads(raw)
+            choices = parsed.get('choices') or []
+            content = ''
+            if choices:
+                content = str((choices[0].get('message') or {}).get('content') or '').strip()
+            return bool(content), resp.status, raw[:1200]
+    except urllib.error.HTTPError as e:
+        body = e.read().decode('utf-8', errors='ignore')
+        return False, e.code, body[:1200]
+    except Exception as e:
+        return False, None, str(e)
+
+
+def _maybe_probe_minimax(model: str, base_url: str, api_key: str, cmd: str = 'claude') -> None:
+    if not api_key.strip():
+        return
+    if not ask_yes_no(f'MiniMax Modell {model} jetzt testen?', True):
+        return
+    ok, detail = _test_minimax_model(base_url, api_key, model, cmd=cmd)
+    if ok:
+        print(f'MiniMax Modelltest erfolgreich: {model}')
+    else:
+        print(f'MiniMax Modelltest fehlgeschlagen: {model}\n{detail}')
+
+
+def _maybe_probe_zai(model: str, base_url: str, api_key: str) -> str:
+    if not api_key.strip():
+        return model
+    if not ask_yes_no(f'z.ai Modell {model} jetzt testen?', True):
+        return model
+
+    ok, status, detail = _test_zai_model(base_url, api_key, model)
+    if ok:
+        print(f'z.ai Modelltest erfolgreich: {model}')
+        return model
+
+    print(f'z.ai Modelltest fehlgeschlagen: model={model} status={status or "-"}\n{detail}')
+    if model == 'glm-5' and status in (404, 429):
+        print('Hinweis: glm-5 ist hier oft nicht freigeschaltet oder providerseitig nicht erreichbar.')
+        if ask_yes_no('Automatisch auf glm-4.7 wechseln und erneut testen?', True):
+            retry = 'glm-4.7'
+            ok2, status2, detail2 = _test_zai_model(base_url, api_key, retry)
+            if ok2:
+                print(f'z.ai Fallback-Modell erfolgreich: {retry}')
+                return retry
+            print(f'z.ai Fallback-Modell fehlgeschlagen: model={retry} status={status2 or "-"}\n{detail2}')
+    return model
 
 
 def _repo_root() -> Path:
@@ -719,14 +870,8 @@ def run_config_wizard(strict: bool = True) -> None:
         _filter_secrets(['ZAI_'])
         _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
 
-    role_choices = [n for n in ['claude', 'codex', 'minimax'] if n in agents]
-    if not role_choices:
-        raise SystemExit('Mindestens einer von claude/codex/minimax muss aktiv bleiben.')
-
-    boss = choose('Boss/Planner', role_choices, _choice_default(role_choices, cfg.get('roles', {}).get('boss', ''), role_choices[0]))
-    coder = choose('Coder', role_choices, _choice_default(role_choices, cfg.get('roles', {}).get('coder', ''), role_choices[0]))
-    verifier = choose('Verifier', role_choices, _choice_default(role_choices, cfg.get('roles', {}).get('verifier', ''), role_choices[-1]))
-
+    roles = _choose_roles(agents, cfg.get('roles', {}))
+    coder = roles['coder']
     fallback_choices = ['-'] + [n for n in ['zai'] if n in agents and n != coder]
     fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
     fallback = choose('Coder Fallback', fallback_choices, _choice_default(fallback_choices, fallback_default, '-'))
@@ -736,15 +881,15 @@ def run_config_wizard(strict: bool = True) -> None:
     cfg.update({
         'workspace': str(workspace),
         'agents': agents,
-        'roles': {'boss': boss, 'coder': coder, 'verifier': verifier},
+        'roles': roles,
         'fallbacks': fallbacks,
     })
     save_cfg(cfg)
-    brief = write_boss_role_brief(workspace, boss, coder, verifier)
+    brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
     print('\nSaved: ~/.coder/config.json')
     print('Boss brief:', brief)
     print_agent_table(agents)
-    print_kv('Config Summary', [('Workspace', str(workspace)), ('Boss', boss), ('Coder', coder), ('Verifier', verifier), ('Coder Fallback', fallbacks.get('coder', '-'))])
+    print_kv('Config Summary', [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))])
 
     required_agents = ['claude', 'codex', 'minimax']
     required = [n for n in required_agents if n in agents]
@@ -778,11 +923,6 @@ def run_wizard(strict: bool = True) -> None:
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
 
-    # Recommended default stack: Claude as Boss/Planner, Codex as Coder, MiniMax as Verifier.
-    boss = choose('Boss/Planner (empfohlen: claude / Opus 4.6)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
-    coder = choose('Coder (empfohlen: codex)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
-    verifier = choose('Verifier (empfohlen: minimax)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
-
     claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
     codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
 
@@ -808,6 +948,9 @@ def run_wizard(strict: bool = True) -> None:
     )
     if enable_zai:
         agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+
+    print('\n--- Rollen ---')
+    roles = _choose_roles(agents, cfg.get('roles', {}))
 
     # strict recovery loop, especially for minimax key
     required_agents = ['claude', 'codex', 'minimax'] + (['zai'] if enable_zai else [])
@@ -835,15 +978,15 @@ def run_wizard(strict: bool = True) -> None:
 
     _set_agent_metadata(agents, claude_cmd, codex_cmd, enable_zai)
 
-    fallbacks = {'coder': 'zai'} if enable_zai else {}
-    cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': {'boss': boss, 'coder': coder, 'verifier': verifier}, 'fallbacks': fallbacks})
+    fallbacks = {'coder': 'zai'} if enable_zai and roles['coder'] != 'zai' else {}
+    cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
     save_cfg(cfg)
 
-    brief = write_boss_role_brief(workspace, boss, coder, verifier)
+    brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
     print('\nSaved: ~/.coder/config.json')
     print('Boss brief:', brief)
     print_agent_table(agents)
-    print_kv('Setup Summary', [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', boss), ('Coder', coder), ('Verifier', verifier), ('Coder Fallback', fallbacks.get('coder', '-'))])
+    print_kv('Setup Summary', [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))])
 
     all_ready = all(agents[n].get('oauthReady') for n in required_agents)
     if all_ready:

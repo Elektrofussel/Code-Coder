@@ -55,6 +55,26 @@ def configured_agents(cfg: dict) -> list[str]:
     return ordered + extras
 
 
+def role_validation_error(roles: dict, agents: dict) -> str | None:
+    names = set(agents.keys())
+    boss_choices = [n for n in ['claude', 'codex'] if n in names]
+    coder_choices = [n for n in ['codex', 'claude', 'zai'] if n in names]
+    verifier_choices = [n for n in ['minimax', 'claude'] if n in names]
+    boss = roles.get('boss')
+    coder = roles.get('coder')
+    verifier = roles.get('verifier')
+
+    if boss not in boss_choices:
+        return f'invalid role.boss={boss}'
+    if coder not in coder_choices:
+        return f'invalid role.coder={coder}'
+    if verifier not in verifier_choices:
+        return f'invalid role.verifier={verifier}'
+    if boss == coder == verifier:
+        return 'all roles identical'
+    return None
+
+
 def agent_from_name(cfg: dict, agent_name: str) -> AgentSpec:
     a = cfg['agents'][agent_name]
     model = a.get('model', '')
@@ -656,10 +676,10 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
 
     roles = cfg.get('roles', {})
     for rk in ['boss','coder','verifier']:
-        rv = roles.get(rk)
-        print(f'role.{rk}: {rv}')
-        if rv not in ('claude','codex','minimax'):
-            issues.append(f'invalid role.{rk}={rv}')
+        print(f'role.{rk}: {roles.get(rk)}')
+    role_issue = role_validation_error(roles, cfg.get('agents', {}))
+    if role_issue:
+        issues.append(role_issue)
     fallback_coder = cfg.get('fallbacks', {}).get('coder')
     print(f'fallback.coder: {fallback_coder or "-"}')
     if fallback_coder and fallback_coder not in cfg.get('agents', {}):
