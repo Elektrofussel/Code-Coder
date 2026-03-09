@@ -80,7 +80,11 @@ def run_with_loader(cmd: list[str], title: str) -> int:
 """
     print(banner)
     print(title)
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = os.environ.copy()
+    env['DEBIAN_FRONTEND'] = 'noninteractive'
+    env['APT_LISTCHANGES_FRONTEND'] = 'none'
+    env['UCF_FORCE_CONFFNEW'] = '1'
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
     done = False
 
     def spin():
@@ -127,7 +131,7 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
     for p in pkgs:
         if p not in seen:
             seen.add(p); ordered.append(p)
-    subprocess.run(['apt-get', 'install', '-y', '-qq'] + ordered, check=False)
+    run_with_loader(['apt-get', '-o', 'Dpkg::Use-Pty=0', 'install', '-y', '-qq'] + ordered, 'Basis-Pakete werden installiert')
 
     result['installed'] = [b for b in needed if shutil.which(b) is not None and b in missing]
     result['missing'] = [b for b in needed if shutil.which(b) is None]
