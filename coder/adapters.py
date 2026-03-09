@@ -91,12 +91,25 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
     prefix = build_cmd(agent)
     env = build_env(agent)
-    variants = [
-        prefix + ['exec', prompt],
-        prefix + ['run', prompt],
-        prefix + ['-p', prompt],
-        prefix + [prompt],
-    ]
+    if agent.name in ('claude', 'minimax'):
+        variants = [
+            prefix + ['-p', prompt],
+            prefix + ['--print', prompt],
+            prefix + [prompt],
+        ]
+    elif agent.name == 'codex':
+        variants = [
+            prefix + ['exec', prompt],
+            prefix + ['-p', prompt],
+            prefix + [prompt],
+        ]
+    else:
+        variants = [
+            prefix + ['exec', prompt],
+            prefix + ['run', prompt],
+            prefix + ['-p', prompt],
+            prefix + [prompt],
+        ]
     last_err = None
     for cmd in variants:
         try:
