@@ -3,6 +3,10 @@ import os
 import shlex
 import shutil
 import subprocess
+import json
+import tempfile
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,6 +55,21 @@ def build_cmd(agent: AgentSpec) -> list[str]:
             else:
                 expanded.append(flag)
         flags = expanded
+    if agent.name == 'codex' and '-a' in flags and '-s' in flags:
+        try:
+            approval_idx = flags.index('-a')
+            sandbox_idx = flags.index('-s')
+            approval_value = flags[approval_idx + 1]
+            sandbox_value = flags[sandbox_idx + 1]
+            if approval_value == 'never' and sandbox_value == 'danger-full-access':
+                filtered: list[str] = []
+                skip = {approval_idx, approval_idx + 1, sandbox_idx, sandbox_idx + 1}
+                for idx, flag in enumerate(flags):
+                    if idx not in skip:
+                        filtered.append(flag)
+                flags = ['--dangerously-bypass-approvals-and-sandbox'] + filtered
+        except Exception:
+            pass
     # Claude Code blocks --dangerously-skip-permissions when running as root
     if os.geteuid() == 0 and agent.name == 'claude' and '--dangerously-skip-permissions' in flags:
         flags = [f for f in flags if f != '--dangerously-skip-permissions']
@@ -106,6 +125,11 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
 
 
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
+    if agent.name == 'zai':
+        return run_zai_agent(agent, prompt, timeout)
+    if agent.name == 'codex':
+        return run_codex_agent(agent, prompt, workdir, timeout)
+
     prefix = build_cmd(agent)
     env = build_env(agent)
     if agent.name in ('claude', 'minimax'):
@@ -136,3 +160,106 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
         except Exception as e:
             last_err = str(e)
     raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
+
+
+def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
+    prefix = build_cmd(agent)
+    env = build_env(agent)
+    last_err = None
+    with tempfile.NamedTemporaryFile(prefix='codex-last-', suffix='.txt', dir=str(workdir), delete=False) as tmp:
+        out_path = Path(tmp.name)
+
+    try:
+        variants = [
+            prefix + ['exec', '--skip-git-repo-check', '-o', str(out_path), '-'],
+            prefix + ['exec', '-o', str(out_path), '-'],
+        ]
+        for cmd in variants:
+            try:
+                if out_path.exists():
+                    out_path.write_text('', encoding='utf-8')
+                p = subprocess.run(
+                    cmd,
+                    cwd=str(workdir),
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    env=env,
+                )
+                final_message = out_path.read_text(encoding='utf-8', errors='ignore').strip() if out_path.exists() else ''
+                if p.returncode == 0 and final_message:
+                    return final_message
+                if p.returncode == 0 and (p.stdout.strip() or p.stderr.strip()):
+                    return (p.stdout + '\n' + p.stderr).strip()
+                last_err = f"rc={p.returncode} {(p.stderr or p.stdout)[-400:]}"
+            except Exception as e:
+                last_err = str(e)
+    finally:
+        try:
+            out_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
+
+
+def _extract_openai_content(payload: dict) -> str:
+    choices = payload.get('choices') or []
+    if not choices:
+        return ''
+    msg = choices[0].get('message') or {}
+    content = msg.get('content')
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict):
+                text = item.get('text')
+                if text:
+                    parts.append(str(text))
+        return '\n'.join(parts).strip()
+    return ''
+
+
+def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
+    env = build_env(agent)
+    api_key = env.get(agent.provider_env_key or 'ZAI_API_KEY', '')
+    if not api_key:
+        raise RuntimeError('Agent zai failed: missing ZAI_API_KEY')
+
+    base_url = (agent.provider_base_url or 'https://api.z.ai/api/coding/paas/v4').rstrip('/')
+    url = f'{base_url}/chat/completions'
+    payload = {
+        'model': agent.model or 'glm-5',
+        'messages': [{'role': 'user', 'content': prompt}],
+    }
+    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json',
+        },
+        method='POST',
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode('utf-8', errors='ignore')
+    except urllib.error.HTTPError as e:
+        body = e.read().decode('utf-8', errors='ignore')
+        raise RuntimeError(f'Agent zai failed: http={e.code} {body[:600]}') from e
+    except Exception as e:
+        raise RuntimeError(f'Agent zai failed: {e}') from e
+
+    try:
+        parsed = json.loads(raw)
+    except Exception as e:
+        raise RuntimeError(f'Agent zai failed: invalid json response {raw[:400]}') from e
+
+    content = _extract_openai_content(parsed)
+    if not content:
+        raise RuntimeError(f'Agent zai failed: empty content {raw[:400]}')
+    return content
