@@ -1,6 +1,15 @@
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from coder.wizard import _has_existing_setup, _preview_config_changes, _remove_agent_from_cfg, _validate_roles
+from coder.wizard import (
+    _guarded_delete_path,
+    _has_existing_setup,
+    _preview_config_changes,
+    _remove_agent_from_cfg,
+    _validate_roles,
+    run_wizard,
+)
 
 
 class WizardHelpersTest(unittest.TestCase):
@@ -46,6 +55,64 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertNotIn('zai', updated['agents'])
         self.assertEqual(updated['roles']['coder'], 'claude')
         self.assertEqual(updated['fallbacks'], {})
+
+    @patch('coder.wizard.shutil.rmtree')
+    def test_guarded_delete_path_blocks_protected_workspace(self, rmtree_mock) -> None:
+        repo_root = Path('/root/Code-Coder')
+        deleted = _guarded_delete_path(Path('/root'), 'Workspace', repo_root)
+        self.assertFalse(deleted)
+        rmtree_mock.assert_not_called()
+
+    @patch('coder.wizard.print_kv')
+    @patch('coder.wizard.print_agent_table')
+    @patch('coder.wizard.write_boss_role_brief', return_value=Path('/tmp/BOSS_ROLE.md'))
+    @patch('coder.wizard.save_cfg')
+    @patch('coder.wizard._confirm_preview', return_value=True)
+    @patch('coder.wizard.choose')
+    @patch('coder.wizard.choose_many_with_arrows', return_value=['roles'])
+    @patch('coder.wizard.ask_yes_no', return_value=True)
+    @patch('coder.wizard.load_cfg')
+    @patch('coder.wizard.print_header')
+    def test_run_wizard_selective_edit_only_changes_roles(
+        self,
+        print_header_mock,
+        load_cfg_mock,
+        ask_yes_no_mock,
+        choose_many_mock,
+        choose_mock,
+        confirm_mock,
+        save_cfg_mock,
+        write_brief_mock,
+        print_agent_table_mock,
+        print_kv_mock,
+    ) -> None:
+        cfg = {
+            'workspace': '/work/demo',
+            'agents': {
+                'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6', 'oauthReady': True, 'available': True},
+                'codex': {'cmd': 'codex', 'model': '', 'oauthReady': True, 'available': True},
+                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1', 'oauthReady': True, 'available': True},
+                'zai': {'cmd': 'codex', 'model': 'glm-4.7', 'oauthReady': True, 'available': True},
+            },
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'fallbacks': {'coder': 'zai'},
+        }
+        load_cfg_mock.return_value = cfg
+        choose_mock.side_effect = ['codex', 'zai', 'claude', '-']
+
+        run_wizard(strict=True)
+
+        save_cfg_mock.assert_called_once()
+        saved_cfg = save_cfg_mock.call_args[0][0]
+        self.assertEqual(saved_cfg['workspace'], '/work/demo')
+        self.assertEqual(saved_cfg['roles'], {'boss': 'codex', 'coder': 'zai', 'verifier': 'claude'})
+        self.assertEqual(saved_cfg['fallbacks'], {})
+        self.assertEqual(saved_cfg['agents']['claude']['cmd'], 'claude')
+        self.assertEqual(saved_cfg['agents']['codex']['cmd'], 'codex')
+        self.assertEqual(saved_cfg['agents']['zai']['model'], 'glm-4.7')
+        self.assertEqual(saved_cfg['agents']['minimax']['model'], 'MiniMax-M2.1')
+        choose_many_mock.assert_called_once()
+        confirm_mock.assert_called_once()
 
 
 if __name__ == '__main__':

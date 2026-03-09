@@ -689,6 +689,45 @@ def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
         return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
 
 
+def doctor_suggestions(issues: list[str], cfg: dict) -> list[str]:
+    hints: list[str] = []
+    for issue in issues:
+        if issue == 'workspace missing':
+            hints.append('Workspace fehlt: `coder config --wizard` oder `coder setup --wizard` und gültigen Workspace setzen.')
+        elif issue.startswith('invalid role.') or issue == 'all roles identical':
+            hints.append('Rollen neu setzen: `coder config --wizard` und Boss/Coder/Verifier neu wählen.')
+        elif issue.startswith('invalid fallback.coder='):
+            hints.append('Coder-Fallback korrigieren: `coder config --wizard` und `z.ai` nur als gültigen Fallback setzen.')
+        elif issue.startswith('agent.') and issue.endswith('.cmd missing'):
+            agent = issue.split('.')[1]
+            hints.append(f'CLI für `{agent}` fehlt: `coder update --wizard` oder Agent in `coder config --wizard` neu einrichten.')
+        elif issue.startswith('agent.') and issue.endswith('.oauthReady false'):
+            agent = issue.split('.')[1]
+            hints.append(f'Login/API für `{agent}` erneuern: `coder config --wizard` und Zugangsdaten neu setzen.')
+        elif issue.startswith('provider.minimax '):
+            if 'model not included in current plan' in issue:
+                hints.append('MiniMax-Modell wechseln: `coder config --wizard` und z.B. `MiniMax-M2.1` statt nicht freigeschaltetem Modell wählen.')
+            else:
+                hints.append('MiniMax prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im MiniMax-Schritt neu testen.')
+        elif issue.startswith('provider.zai '):
+            if 'model not included in current plan' in issue:
+                hints.append('z.ai-Modell wechseln: `coder config --wizard` und `glm-4.7` statt `glm-5` wählen.')
+            elif 'authentication failed' in issue or 'missing api key' in issue:
+                hints.append('z.ai Zugang reparieren: `coder config --wizard` und API-Key im z.ai-Schritt neu setzen.')
+            else:
+                hints.append('z.ai prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im z.ai-Schritt neu testen.')
+        elif issue.startswith('config missing'):
+            hints.append('Grundsetup ausführen: `coder setup --wizard`.')
+
+    deduped: list[str] = []
+    for hint in hints:
+        if hint not in deduped:
+            deduped.append(hint)
+    if not deduped and cfg.get('lastProjectFile'):
+        deduped.append('Wenn die Projektstruktur fehlt: `coder init --wizard` oder `coder init <Projekt.md>` erneut ausführen.')
+    return deduped
+
+
 
 def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> None:
     cfg = load_cfg()
@@ -764,6 +803,12 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         print('FIX actions:')
         for a in actions:
             print('-', a)
+
+    hints = doctor_suggestions(issues, cfg)
+    if hints:
+        print('HINTS:')
+        for hint in hints:
+            print('-', hint)
 
     # --repair: ask Boss agent for a repair plan based on diagnostics
     if repair:

@@ -130,6 +130,7 @@ coder uninstall --wizard
 - entfernt einzelne Agents selektiv aus Config, Secrets, Profilen oder CLI
 - kann getrennt Config, Secrets, State/Logs, Workspace und letztes Projekt entfernen
 - zeigt vor destruktiven Schritten eine Vorschau und verlangt eine explizite Bestätigung
+- schützt kritische Pfade wie `/`, `/root`, Home und Repo-Root vor versehentlichem Löschen
 - kann die Coder-Installation komplett zurücksetzen
 
 ### Code / Run
@@ -167,6 +168,7 @@ coder doctor
 - Rollen gültig
 - Provider-Modelle für `MiniMax` und `z.ai` erreichbar oder nicht
 - klare Provider-Ursachen wie Auth-Fehler, Modell nicht freigeschaltet, Base-URL-/Netzwerkproblem
+- konkrete nächste Schritte wie `coder config --wizard` oder Modellwechsel auf freigeschaltete Alternativen
 - lastProjectRoot vorhanden
 - Protokoll/Logs vorhanden
 - Boss-tmux-Session Status
@@ -176,6 +178,7 @@ coder doctor
 python3 -m unittest discover -s tests
 ```
 - deckt Kern-Regressionen für Rollenregeln, Preview-Logik, Agent-Entfernung und Provider-Diagnose ab
+- enthält jetzt auch mockbasierte Wizard-Flows für selektive Setup-Bearbeitung und Delete-Guardrails
 
 ---
 

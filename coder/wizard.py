@@ -940,6 +940,126 @@ def _confirm_preview(title: str, rows: list[tuple[str, str]], destructive: bool 
     return ask_yes_no(prompt, True)
 
 
+def _protected_paths() -> list[Path]:
+    paths = [Path('/').resolve()]
+    for candidate in [Path.home(), _repo_root()]:
+        try:
+            paths.append(candidate.resolve())
+        except Exception:
+            continue
+    return paths
+
+
+def _path_is_protected(path: Path | None) -> bool:
+    if path is None:
+        return True
+    try:
+        resolved = path.expanduser().resolve()
+    except Exception:
+        return True
+    for protected in _protected_paths():
+        if resolved == protected:
+            return True
+    return False
+
+
+def _validate_workspace_path(path: Path) -> str | None:
+    if _path_is_protected(path):
+        return f'Workspace-Pfad ist geschützt: {path}'
+    return None
+
+
+def _prompt_workspace_path(default: str) -> Path:
+    while True:
+        candidate = Path(ask('Workspace path', default)).expanduser()
+        err = _validate_workspace_path(candidate)
+        if not err:
+            return candidate
+        print(err)
+
+
+def _guarded_delete_path(path: Path | None, label: str, repo_root: Path, extra_protected: list[Path] | None = None) -> bool:
+    if path is None:
+        return False
+    try:
+        resolved = path.expanduser().resolve()
+    except Exception:
+        print(f'{label} nicht löschbar: ungültiger Pfad {path}')
+        return False
+    protected = set(_protected_paths() + [repo_root.resolve()])
+    for extra in extra_protected or []:
+        try:
+            protected.add(extra.expanduser().resolve())
+        except Exception:
+            continue
+    if resolved in protected:
+        print(f'{label} wird nicht gelöscht: geschützter Pfad {resolved}')
+        return False
+    if not resolved.exists():
+        return False
+    shutil.rmtree(resolved, ignore_errors=True)
+    return True
+
+
+def _save_config_after_preview(
+    before_cfg: dict,
+    next_cfg: dict,
+    agents: dict,
+    roles: dict,
+    workspace: Path,
+    preview_title: str,
+    preview_sections: set[str],
+    secret_updates: list[str],
+    secret_removals: list[str],
+    summary_title: str,
+    summary_items: list[tuple[str, str]],
+) -> bool:
+    preview_rows = _preview_config_changes(before_cfg, next_cfg, preview_sections, secret_updates, secret_removals)
+    if not _confirm_preview(preview_title, preview_rows):
+        print('Abgebrochen.')
+        return False
+
+    if 'minimax' not in agents:
+        _filter_secrets(['MINIMAX_'])
+    if 'zai' not in agents:
+        _filter_secrets(['ZAI_'])
+        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+    _apply_pending_provider_actions(agents)
+    save_cfg(next_cfg)
+
+    brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
+    print('\nSaved: ~/.coder/config.json')
+    print('Boss brief:', brief)
+    print_agent_table(agents)
+    print_kv(summary_title, summary_items)
+    return True
+
+
+def _run_strict_agent_recovery(
+    agents: dict,
+    strict_agents: list[str],
+    required_agents: list[str],
+    codex_cmd: str,
+    auto_agents: bool,
+) -> None:
+    while strict_agents and not all(agents[n].get('oauthReady') for n in strict_agents):
+        print('\n⚠️ Setup partial:')
+        for n in strict_agents:
+            if not agents[n].get('oauthReady'):
+                print(f" - {n}: {agents[n].get('authProbeLast', 'unknown')}")
+        if 'minimax' in strict_agents and not agents['minimax'].get('oauthReady'):
+            print("\n→ MiniMax Key ist im Strict Mode Pflicht. Bitte eingeben:")
+            agents['minimax'].update(configure_minimax_provider())
+            continue
+        if 'zai' in required_agents and 'zai' in strict_agents and not agents['zai'].get('oauthReady'):
+            print("\n→ z.ai ist als Fallback aktiviert und im Strict Mode Pflicht. Bitte eingeben:")
+            agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+            continue
+        if ask_yes_no('Erneut versuchen?', True):
+            continue
+        break
+
+
 def run_init_wizard() -> None:
     cfg = load_cfg()
     print_header('coder init --wizard', 'guided project initialization')
@@ -1095,12 +1215,15 @@ def run_uninstall_wizard() -> None:
     if 'cli' in selected and shutil.which('npm'):
         pkgs = ['@anthropic-ai/claude-code', '@openai/codex']
         run_with_loader(['npm', 'uninstall', '-g', *pkgs], 'Agent-CLIs werden entfernt')
-    if 'workspace' in selected and workspace and workspace.exists() and workspace.resolve() != repo_root:
-        shutil.rmtree(workspace, ignore_errors=True)
+    if 'workspace' in selected:
+        _guarded_delete_path(workspace, 'Workspace', repo_root)
     if 'last_project' in selected and last_root and last_root.exists():
         ws_resolved = workspace.resolve() if workspace.exists() else None
-        if last_root.resolve() not in (repo_root, ws_resolved):
-            shutil.rmtree(last_root, ignore_errors=True)
+        extra = [workspace] if workspace else []
+        if ws_resolved and last_root.resolve() == ws_resolved:
+            print(f'Letztes Projekt wird nicht gelöscht: identisch mit Workspace {ws_resolved}')
+        else:
+            _guarded_delete_path(last_root, 'Letztes Projekt', repo_root, extra_protected=extra)
 
     print('Uninstall abgeschlossen.')
 
@@ -1114,7 +1237,7 @@ def run_config_wizard(strict: bool = True) -> None:
         return
 
     before_cfg = json.loads(json.dumps(cfg))
-    workspace = Path(ask('Workspace path', cfg.get('workspace', os.getcwd()))).expanduser()
+    workspace = _prompt_workspace_path(cfg.get('workspace', os.getcwd()))
     auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
     agents: dict = {}
@@ -1176,23 +1299,20 @@ def run_config_wizard(strict: bool = True) -> None:
         'roles': roles,
         'fallbacks': fallbacks,
     })
-    preview_rows = _preview_config_changes(before_cfg, next_cfg, {'workspace', 'roles', 'claude', 'codex', 'minimax', 'zai'}, secret_updates, secret_removals)
-    if not _confirm_preview('Config Preview', preview_rows):
-        print('Abgebrochen.')
+    if not _save_config_after_preview(
+        before_cfg,
+        next_cfg,
+        agents,
+        roles,
+        workspace,
+        'Config Preview',
+        {'workspace', 'roles', 'claude', 'codex', 'minimax', 'zai'},
+        secret_updates,
+        secret_removals,
+        'Config Summary',
+        [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))],
+    ):
         return
-
-    if 'minimax' not in agents:
-        _filter_secrets(['MINIMAX_'])
-    if 'zai' not in agents:
-        _filter_secrets(['ZAI_'])
-        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
-    _apply_pending_provider_actions(agents)
-    save_cfg(next_cfg)
-    brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
-    print('\nSaved: ~/.coder/config.json')
-    print('Boss brief:', brief)
-    print_agent_table(agents)
-    print_kv('Config Summary', [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))])
 
     required_agents = ['claude', 'codex', 'minimax']
     required = [n for n in required_agents if n in agents]
@@ -1249,7 +1369,7 @@ def run_wizard(strict: bool = True) -> None:
 
     workspace = Path(cfg.get('workspace', os.getcwd())).expanduser()
     if run_workspace:
-        workspace = Path(ask('Workspace path', str(workspace))).expanduser()
+        workspace = _prompt_workspace_path(str(workspace))
 
     auto_agents = True
     if selected_agent_sections:
@@ -1331,27 +1451,8 @@ def run_wizard(strict: bool = True) -> None:
     enable_zai = 'zai' in agents
     required_agents = ['claude', 'codex', 'minimax'] + (['zai'] if enable_zai else [])
     strict_agents = required_agents if not edit_mode else [n for n in required_agents if n in selected_agent_sections]
-    all_ready = all(agents[n].get('oauthReady') for n in required_agents)
-    while strict and strict_agents and not all(agents[n].get('oauthReady') for n in strict_agents):
-        print('\n⚠️ Setup partial:')
-        for n in strict_agents:
-            if not agents[n].get('oauthReady'):
-                print(f" - {n}: {agents[n].get('authProbeLast', 'unknown')}")
-        # In strict mode, MiniMax MUST be configured - force reconfigure if missing
-        if 'minimax' in strict_agents and not agents['minimax'].get('oauthReady'):
-            print("\n→ MiniMax Key ist im Strict Mode Pflicht. Bitte eingeben:")
-            agents['minimax'].update(configure_minimax_provider())
-            all_ready = all(agents[n].get('oauthReady') for n in required_agents)
-            continue
-        if enable_zai and 'zai' in strict_agents and not agents['zai'].get('oauthReady'):
-            print("\n→ z.ai ist als Fallback aktiviert und im Strict Mode Pflicht. Bitte eingeben:")
-            agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
-            all_ready = all(agents[n].get('oauthReady') for n in required_agents)
-            continue
-        if ask_yes_no('Erneut versuchen?', True):
-            all_ready = all(agents[n].get('oauthReady') for n in required_agents)
-            continue
-        break
+    if strict and strict_agents:
+        _run_strict_agent_recovery(agents, strict_agents, required_agents, codex_cmd, auto_agents)
 
     _set_agent_metadata(agents, claude_cmd, codex_cmd, enable_zai)
 
@@ -1367,24 +1468,20 @@ def run_wizard(strict: bool = True) -> None:
     next_cfg = json.loads(json.dumps(cfg))
     next_cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
     preview_sections = set(selected_sections) if edit_mode else {'basics', 'workspace', 'claude', 'codex', 'minimax', 'zai', 'roles'}
-    preview_rows = _preview_config_changes(before_cfg, next_cfg, preview_sections, secret_updates, secret_removals)
-    if not _confirm_preview('Setup Preview', preview_rows):
-        print('Abgebrochen.')
+    if not _save_config_after_preview(
+        before_cfg,
+        next_cfg,
+        agents,
+        roles,
+        workspace,
+        'Setup Preview',
+        preview_sections,
+        secret_updates,
+        secret_removals,
+        'Setup Summary',
+        [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))],
+    ):
         return
-
-    if 'minimax' not in agents:
-        _filter_secrets(['MINIMAX_'])
-    if 'zai' not in agents:
-        _filter_secrets(['ZAI_'])
-        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
-    _apply_pending_provider_actions(agents)
-    save_cfg(next_cfg)
-
-    brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
-    print('\nSaved: ~/.coder/config.json')
-    print('Boss brief:', brief)
-    print_agent_table(agents)
-    print_kv('Setup Summary', [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))])
 
     all_ready = all(agents[n].get('oauthReady') for n in required_agents)
     if all_ready:

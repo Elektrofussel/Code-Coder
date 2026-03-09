@@ -2,7 +2,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.orchestrator import classify_provider_issue, provider_probe, role_validation_error
+from coder.orchestrator import classify_provider_issue, doctor_suggestions, provider_probe, role_validation_error
 from coder.adapters import AgentSpec
 
 
@@ -34,6 +34,17 @@ class OrchestratorHelpersTest(TestCase):
         self.assertFalse(ok)
         self.assertIn('model or endpoint not found', detail)
         run_agent_mock.assert_called_once()
+
+    def test_doctor_suggestions_for_zai_plan_issue(self) -> None:
+        hints = doctor_suggestions(
+            ['provider.zai model not included in current plan | http=429 ...'],
+            {'lastProjectFile': '/tmp/Projekt.md'},
+        )
+        self.assertIn('z.ai-Modell wechseln: `coder config --wizard` und `glm-4.7` statt `glm-5` wählen.', hints)
+
+    def test_doctor_suggestions_for_role_issue(self) -> None:
+        hints = doctor_suggestions(['invalid role.coder=minimax'], {})
+        self.assertIn('Rollen neu setzen: `coder config --wizard` und Boss/Coder/Verifier neu wählen.', hints)
 
 
 if __name__ == '__main__':
