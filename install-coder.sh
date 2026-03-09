@@ -51,4 +51,6 @@ echo "[coder-installer] Done."
 echo "- repo: $REPO_URL"
 echo "- dir : $INSTALL_DIR"
 echo "- bin : $BIN_LINK"
+INSTALLED_COMMIT=$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
+echo "- commit: $INSTALLED_COMMIT"
 echo "Try: coder setup --wizard"
