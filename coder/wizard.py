@@ -2,6 +2,8 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 from .config import load_cfg, save_cfg
@@ -68,6 +70,36 @@ def run_shell(cmd: str, cwd: str | None = None) -> tuple[int, str]:
     return p.returncode, (p.stdout + '\n' + p.stderr).strip()
 
 
+def run_with_loader(cmd: list[str], title: str) -> int:
+    banner = r"""
+   ____          _            
+  / ___|___   __| | ___ _ __  
+ | |   / _ \ / _` |/ _ \ '__| 
+ | |__| (_) | (_| |  __/ |    
+  \____\___/ \__,_|\___|_|    
+"""
+    print(banner)
+    print(title)
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    done = False
+
+    def spin():
+        frames = ["[=     ]", "[==    ]", "[===   ]", "[ ==== ]", "[  === ]", "[   == ]", "[    = ]"]
+        i = 0
+        while not done:
+            print(f"\r{frames[i % len(frames)]} Bitte warten...", end='', flush=True)
+            i += 1
+            time.sleep(0.15)
+
+    t = threading.Thread(target=spin, daemon=True)
+    t.start()
+    rc = proc.wait()
+    done = True
+    t.join(timeout=0.3)
+    print("\r[  OK  ] Fertig.            " if rc == 0 else f"\r[ FAIL ] rc={rc}            ")
+    return rc
+
+
 def ensure_system_basics(auto_install: bool = True) -> dict:
     needed = ['git', 'curl', 'node', 'npm', 'whiptail']
     missing = [b for b in needed if shutil.which(b) is None]
@@ -78,8 +110,8 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
         print(f"WARN: Missing basics {missing}, aber kein root für Auto-Install.")
         return result
 
-    print("It starts with the basics, and then something beautiful emerges! ✨")
-    subprocess.run(['apt-get', 'update', '-qq'], check=False)
+    print("Setup bereitet die Basis lautlos vor...")
+    run_with_loader(['apt-get', 'update', '-qq'], 'Paketindex wird aktualisiert')
     pkg_map = {
         'git': ['git'],
         'curl': ['curl', 'ca-certificates'],
@@ -116,8 +148,7 @@ def ensure_agent_cli(agent: str, cmd: str, auto_install: bool = True) -> tuple[b
     inst = installers.get(agent)
     if not inst:
         return False, 'no-installer'
-    print(f"Installing {agent} CLI...")
-    rc = run(inst)
+    rc = run_with_loader(inst, f'Installing {agent} CLI (silent)')
     return (rc == 0 and shutil.which(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
 
 
