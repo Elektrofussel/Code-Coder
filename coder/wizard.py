@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import termios
+import tempfile
 import tty
 import urllib.error
 import urllib.request
@@ -28,10 +29,21 @@ def has_whiptail() -> bool:
     return shutil.which('whiptail') is not None and os.environ.get('TERM') not in (None, '', 'dumb')
 
 
+def _whiptail_capture(args: list[str]) -> str:
+    with tempfile.TemporaryFile(mode='w+') as out:
+        fd = out.fileno()
+        subprocess.run(
+            ['whiptail', *args, '--output-fd', str(fd)],
+            check=False,
+            pass_fds=(fd,),
+        )
+        out.seek(0)
+        return out.read().strip()
+
+
 def ask(prompt: str, default: str = '') -> str:
     if has_whiptail():
-        p = subprocess.run(['whiptail', '--title', 'coder setup', '--inputbox', prompt, '10', '90', default, '--stdout'], capture_output=True, text=True)
-        v = (p.stdout or '').strip()
+        v = _whiptail_capture(['--title', 'coder setup', '--inputbox', prompt, '10', '90', default])
         return v or default
     v = input(f"{prompt}" + (f" [{default}]" if default else '') + ': ').strip()
     return v or default
@@ -84,8 +96,7 @@ def choose(prompt: str, options: list[str], default: str) -> str:
         items = []
         for o in options:
             items.extend([o, '(default)' if o == default else ''])
-        p = subprocess.run(['whiptail', '--title', 'coder setup', '--menu', prompt, '18', '90', '8', *items, '--stdout'], capture_output=True, text=True)
-        v = (p.stdout or '').strip()
+        v = _whiptail_capture(['--title', 'coder setup', '--menu', prompt, '18', '90', '8', *items])
         return v if v in options else default
     return ask(prompt, default)
 

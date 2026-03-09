@@ -8,6 +8,8 @@ from coder.wizard import (
     _preview_config_changes,
     _remove_agent_from_cfg,
     _validate_roles,
+    ask,
+    choose,
     run_wizard,
 )
 
@@ -113,6 +115,20 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertEqual(saved_cfg['agents']['minimax']['model'], 'MiniMax-M2.1')
         choose_many_mock.assert_called_once()
         confirm_mock.assert_called_once()
+
+    @patch('coder.wizard._whiptail_capture', return_value='glm-4.7')
+    @patch('coder.wizard.has_whiptail', return_value=True)
+    def test_choose_uses_whiptail_capture(self, has_whiptail_mock, capture_mock) -> None:
+        value = choose('Modell', ['glm-5', 'glm-4.7'], 'glm-5')
+        self.assertEqual(value, 'glm-4.7')
+        capture_mock.assert_called_once()
+
+    @patch('coder.wizard._whiptail_capture', return_value='/opt/projects/demo')
+    @patch('coder.wizard.has_whiptail', return_value=True)
+    def test_ask_uses_whiptail_capture(self, has_whiptail_mock, capture_mock) -> None:
+        value = ask('Workspace path', '/tmp/default')
+        self.assertEqual(value, '/opt/projects/demo')
+        capture_mock.assert_called_once()
 
 
 if __name__ == '__main__':
