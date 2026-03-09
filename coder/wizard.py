@@ -93,6 +93,36 @@ def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return ask(prompt, default if default else choices[0])
 
+    try:
+        import curses
+
+        def _menu(stdscr):
+            idx = choices.index(default) if default in choices else 0
+            curses.curs_set(0)
+            stdscr.keypad(True)
+            while True:
+                stdscr.erase()
+                height, width = stdscr.getmaxyx()
+                stdscr.addnstr(0, 0, prompt, max(1, width - 1), curses.A_BOLD)
+                for row, opt in enumerate(choices, start=2):
+                    style = curses.A_REVERSE if (row - 2) == idx else curses.A_NORMAL
+                    stdscr.addnstr(row, 0, opt, max(1, width - 1), style)
+                hint = 'Pfeiltasten waehlen, Enter bestaetigt.'
+                stdscr.addnstr(min(height - 1, len(choices) + 3), 0, hint, max(1, width - 1), curses.A_DIM)
+                stdscr.refresh()
+
+                key = stdscr.getch()
+                if key in (curses.KEY_UP, ord('k'), ord('K')):
+                    idx = (idx - 1) % len(choices)
+                elif key in (curses.KEY_DOWN, ord('j'), ord('J')):
+                    idx = (idx + 1) % len(choices)
+                elif key in (curses.KEY_ENTER, 10, 13):
+                    return choices[idx]
+
+        return curses.wrapper(_menu)
+    except Exception:
+        pass
+
     idx = choices.index(default) if default in choices else 0
     hint = 'Pfeiltasten waehlen, Enter bestaetigt.'
     lines = 2 + len(choices)
@@ -117,6 +147,7 @@ def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
         sys.stdout.flush()
         first = False
 
+    idx = choices.index(default) if default in choices else 0
     try:
         tty.setraw(fd)
         sys.stdout.write('\x1b[?25l')
