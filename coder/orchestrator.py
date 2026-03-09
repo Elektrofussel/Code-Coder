@@ -781,7 +781,8 @@ def main() -> None:
     s_setup.add_argument('--no-strict', action='store_true')
 
     s_init = sub.add_parser('init')
-    s_init.add_argument('project_file')
+    s_init.add_argument('project_file', nargs='?')
+    s_init.add_argument('--wizard', action='store_true')
     s_init.add_argument('--no-agents', action='store_true')
     s_init.add_argument('--no-live', action='store_true')
 
@@ -798,6 +799,15 @@ def main() -> None:
     s_code.add_argument('--max-loops', type=int, default=3)
     s_code.add_argument('--no-agents', action='store_true')
     s_code.add_argument('--no-live', action='store_true')
+
+    s_uninstall = sub.add_parser('uninstall')
+    s_uninstall.add_argument('--wizard', action='store_true')
+
+    s_update = sub.add_parser('update')
+    s_update.add_argument('--wizard', action='store_true')
+
+    s_config = sub.add_parser('config')
+    s_config.add_argument('--wizard', action='store_true')
 
     sub.add_parser('boss')
     sub.add_parser('attach')
@@ -829,7 +839,21 @@ def main() -> None:
         from .wizard import run_wizard
         run_wizard(strict=not a.no_strict); return
     if a.cmd == 'init':
+        if a.wizard:
+            from .wizard import run_init_wizard
+            run_init_wizard(); return
+        if not a.project_file:
+            raise SystemExit('Bitte Projektdatei angeben oder coder init --wizard verwenden')
         init_project(a.project_file, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'uninstall' and a.wizard:
+        from .wizard import run_uninstall_wizard
+        run_uninstall_wizard(); return
+    if a.cmd == 'update' and a.wizard:
+        from .wizard import run_update_wizard
+        run_update_wizard(); return
+    if a.cmd == 'config' and a.wizard:
+        from .wizard import run_config_wizard
+        run_config_wizard(); return
     if a.cmd == 'run':
         run(a.project_file or a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'code':

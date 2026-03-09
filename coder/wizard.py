@@ -19,6 +19,7 @@ CODEX_CFG = Path.home() / '.codex' / 'config.toml'
 ZAI_PROFILE = 'zai'
 MINIMAX_MODELS = ['MiniMax-M2.5', 'MiniMax-M2.1']
 ZAI_MODELS = ['glm-5', 'glm-4.7', 'glm-4.5']
+SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 
 
 def has_whiptail() -> bool:
@@ -489,6 +490,259 @@ def cfg_model(agent: str, fallback: str) -> str:
     return cfg.get('agents', {}).get(agent, {}).get('model', fallback)
 
 
+def _remove_managed_block(path: Path, block_name: str) -> None:
+    if not path.exists():
+        return
+    start = f"# >>> coder managed {block_name} >>>"
+    end = f"# <<< coder managed {block_name} <<<"
+    pattern = re.compile(re.escape(start) + r".*?" + re.escape(end) + r"\n?", flags=re.S)
+    updated = pattern.sub('', path.read_text(encoding='utf-8', errors='ignore')).rstrip()
+    if updated:
+        updated += '\n'
+    path.write_text(updated, encoding='utf-8')
+
+
+def _filter_secrets(prefixes: list[str]) -> None:
+    if not SECRETS_FILE.exists():
+        return
+    kept = []
+    for line in SECRETS_FILE.read_text(encoding='utf-8', errors='ignore').splitlines():
+        if line and not any(line.startswith(prefix) for prefix in prefixes):
+            kept.append(line)
+    text = '\n'.join(kept).strip()
+    if text:
+        SECRETS_FILE.write_text(text + '\n', encoding='utf-8')
+        os.chmod(SECRETS_FILE, 0o600)
+    else:
+        SECRETS_FILE.unlink(missing_ok=True)
+
+
+def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_zai: bool) -> None:
+    if 'claude' in agents:
+        agents['claude']['loginHint'] = login_hint('claude', claude_cmd)
+        agents['claude']['authMethod'] = {'kind': 'oauth_or_device_code'}
+    if 'codex' in agents:
+        agents['codex']['loginHint'] = login_hint('codex', codex_cmd)
+        agents['codex']['authMethod'] = {'kind': 'oauth_or_device_code'}
+    if 'minimax' in agents:
+        agents['minimax']['authMethod'] = {'kind': 'claude_provider_baseurl'}
+    if enable_zai and 'zai' in agents:
+        agents['zai']['authMethod'] = {'kind': 'openai_compatible_provider'}
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _installed_npm_packages() -> list[str]:
+    pkgs = []
+    if shutil.which('npm') is None:
+        return pkgs
+    if shutil.which('claude'):
+        pkgs.append('@anthropic-ai/claude-code')
+    if shutil.which('codex'):
+        pkgs.append('@openai/codex')
+    return pkgs
+
+
+def _remove_agent_from_cfg(cfg: dict, agent_name: str) -> dict:
+    agents = dict(cfg.get('agents', {}))
+    agents.pop(agent_name, None)
+    roles = dict(cfg.get('roles', {}))
+    replacements = [n for n in ['claude', 'codex', 'minimax'] if n in agents]
+    for role_name, current in list(roles.items()):
+        if current == agent_name:
+            roles[role_name] = replacements[0] if replacements else ''
+    if cfg.get('fallbacks', {}).get('coder') == agent_name:
+        cfg['fallbacks'] = {}
+    cfg['agents'] = agents
+    cfg['roles'] = roles
+    return cfg
+
+
+def run_init_wizard() -> None:
+    cfg = load_cfg()
+    print_header('coder init --wizard', 'guided project initialization')
+    default_project = cfg.get('lastProjectFile', 'Projekt.md')
+    project_file = ask('Pfad zur Projektdatei', default_project)
+    no_agents = ask_yes_no('Init ohne Agenten ausführen?', False)
+    live = ask_yes_no('Boss Live-Session nach init öffnen?', False)
+    from .orchestrator import init_project
+    init_project(project_file, no_agents=no_agents, live=live)
+
+
+def run_update_wizard() -> None:
+    cfg = load_cfg()
+    print_header('coder update --wizard', 'update workspace, coder and agents')
+    target = choose(
+        'Was soll aktualisiert werden?',
+        ['workspace', 'coder', 'agents', 'all'],
+        'all',
+    )
+
+    if target in ('coder', 'all'):
+        root = _repo_root()
+        print(f'Update coder repo in {root}')
+        subprocess.run(['git', 'fetch', 'origin'], cwd=str(root), check=False)
+        subprocess.run(['git', 'merge', '--ff-only', 'origin/main'], cwd=str(root), check=False)
+
+    if target in ('agents', 'all'):
+        pkgs = _installed_npm_packages()
+        if pkgs:
+            print(f'Aktualisiere Agent-CLIs: {", ".join(pkgs)}')
+            run_with_loader(['npm', 'install', '-g', *pkgs], 'Agent-CLIs werden aktualisiert')
+
+    if target in ('workspace', 'all'):
+        default_project = cfg.get('lastProjectFile', 'Projekt.md')
+        project_file = ask('Projektdatei für Workspace-Refresh', default_project)
+        no_agents = ask_yes_no('Workspace-Refresh ohne Agenten ausführen?', False)
+        live = ask_yes_no('Boss Live-Session danach öffnen?', False)
+        from .orchestrator import init_project
+        init_project(project_file, no_agents=no_agents, live=live)
+
+
+def run_uninstall_wizard() -> None:
+    cfg = load_cfg()
+    print_header('coder uninstall --wizard', 'remove agents or coder installation')
+    scope = choose('Was soll entfernt werden?', ['agent', 'coder'], 'agent')
+
+    if scope == 'agent':
+        names = list(cfg.get('agents', {}).keys())
+        if not names:
+            print('Keine konfigurierten Agenten gefunden.')
+            return
+        agent_name = choose('Welchen Agent entfernen?', names, names[0])
+        remove_cli = False
+        if agent_name in ('claude', 'codex'):
+            remove_cli = ask_yes_no(f'CLI für {agent_name} ebenfalls global deinstallieren?', False)
+        cfg = _remove_agent_from_cfg(cfg, agent_name)
+        if agent_name == 'minimax':
+            _filter_secrets(['MINIMAX_'])
+        if agent_name == 'zai':
+            _filter_secrets(['ZAI_'])
+            _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+        if remove_cli and shutil.which('npm'):
+            pkg = '@anthropic-ai/claude-code' if agent_name == 'claude' else '@openai/codex'
+            run_with_loader(['npm', 'uninstall', '-g', pkg], f'{agent_name} CLI wird entfernt')
+        save_cfg(cfg)
+        print(f'Agent entfernt: {agent_name}')
+        return
+
+    confirm = ask('Zur Bestätigung UNINSTALL eingeben', '')
+    if confirm != 'UNINSTALL':
+        print('Abgebrochen.')
+        return
+
+    try:
+        from .orchestrator import boss_stop
+        boss_stop()
+    except Exception:
+        pass
+
+    remove_agents = ask_yes_no('Claude/Codex CLIs ebenfalls global entfernen?', False)
+    workspace = Path(cfg.get('workspace', '')).expanduser()
+    last_root = Path(cfg.get('lastProjectRoot', '')).expanduser() if cfg.get('lastProjectRoot') else None
+    repo_root = _repo_root().resolve()
+
+    shutil.rmtree(Path.home() / '.coder', ignore_errors=True)
+    _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+    if remove_agents and shutil.which('npm'):
+        pkgs = ['@anthropic-ai/claude-code', '@openai/codex']
+        run_with_loader(['npm', 'uninstall', '-g', *pkgs], 'Agent-CLIs werden entfernt')
+
+    if workspace and workspace.exists() and workspace.resolve() != repo_root and ask_yes_no(f'Workspace löschen? {workspace}', False):
+        shutil.rmtree(workspace, ignore_errors=True)
+    if last_root and last_root.exists() and last_root.resolve() not in (repo_root, workspace.resolve() if workspace.exists() else repo_root) and ask_yes_no(f'Letztes Projekt löschen? {last_root}', False):
+        shutil.rmtree(last_root, ignore_errors=True)
+
+    print('Coder-Installation zurückgesetzt.')
+
+
+def run_config_wizard(strict: bool = True) -> None:
+    cfg = load_cfg()
+    print_header('coder config --wizard', 'manage agents, models, logins and API keys')
+    if not cfg:
+        print('Keine bestehende Konfiguration gefunden - starte setup wizard.')
+        run_wizard(strict=strict)
+        return
+
+    workspace = Path(ask('Workspace path', cfg.get('workspace', os.getcwd()))).expanduser()
+    auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
+
+    agents: dict = {}
+    claude_enabled = ask_yes_no('Claude Agent aktiv halten/einrichten?', 'claude' in cfg.get('agents', {}))
+    codex_enabled = ask_yes_no('Codex Agent aktiv halten/einrichten?', 'codex' in cfg.get('agents', {}))
+    minimax_enabled = ask_yes_no('MiniMax Agent aktiv halten/einrichten?', 'minimax' in cfg.get('agents', {}))
+    zai_enabled = ask_yes_no('z.ai Agent aktiv halten/einrichten?', 'zai' in cfg.get('agents', {}))
+
+    claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude')
+    codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex')
+
+    if claude_enabled:
+        claude_cmd = ask('Claude command', claude_cmd)
+        claude_model = ask('Claude model', cfg_model('claude', DEFAULT_CLAUDE_MODEL))
+        claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', ''))
+        claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
+        claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
+        agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo}
+        agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
+
+    if codex_enabled:
+        codex_cmd = ask('Codex command', codex_cmd)
+        codex_model = ask('Codex model (leer = CLI default)', cfg.get('agents', {}).get('codex', {}).get('model', ''))
+        codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
+        codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
+        codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
+        agents['codex'] = {'cmd': codex_cmd, 'model': codex_model, 'yoloFlags': codex_yolo}
+        agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))
+
+    if minimax_enabled:
+        agents['minimax'] = {'yoloFlags': ''}
+        print('\n--- MiniMax setup ---')
+        agents['minimax'].update(configure_minimax_provider())
+    else:
+        _filter_secrets(['MINIMAX_'])
+
+    if zai_enabled:
+        print('\n--- z.ai setup ---')
+        agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+    else:
+        _filter_secrets(['ZAI_'])
+        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+
+    role_choices = [n for n in ['claude', 'codex', 'minimax'] if n in agents]
+    if not role_choices:
+        raise SystemExit('Mindestens einer von claude/codex/minimax muss aktiv bleiben.')
+
+    boss = choose('Boss/Planner', role_choices, cfg.get('roles', {}).get('boss', role_choices[0]))
+    coder = choose('Coder', role_choices, cfg.get('roles', {}).get('coder', role_choices[0]))
+    verifier = choose('Verifier', role_choices, cfg.get('roles', {}).get('verifier', role_choices[-1]))
+
+    fallback_choices = ['-'] + [n for n in ['zai'] if n in agents and n != coder]
+    fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
+    fallback = choose('Coder Fallback', fallback_choices, fallback_default if fallback_default in fallback_choices else '-')
+    fallbacks = {'coder': fallback} if fallback != '-' else {}
+
+    _set_agent_metadata(agents, claude_cmd, codex_cmd, 'zai' in agents)
+    cfg.update({
+        'workspace': str(workspace),
+        'agents': agents,
+        'roles': {'boss': boss, 'coder': coder, 'verifier': verifier},
+        'fallbacks': fallbacks,
+    })
+    save_cfg(cfg)
+    brief = write_boss_role_brief(workspace, boss, coder, verifier)
+    print('\nSaved: ~/.coder/config.json')
+    print('Boss brief:', brief)
+    print_agent_table(agents)
+    print_kv('Config Summary', [('Workspace', str(workspace)), ('Boss', boss), ('Coder', coder), ('Verifier', verifier), ('Coder Fallback', fallbacks.get('coder', '-'))])
+
+    required_agents = ['claude', 'codex', 'minimax']
+    required = [n for n in required_agents if n in agents]
+    if strict and any(not agents[n].get('oauthReady') for n in required):
+        raise SystemExit('STRICT MODE: mindestens ein aktiver Agent ist nicht bereit.')
+
+
 def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
     print_header('coder setup --wizard', 'full onboarding with recovery + provider mode')
@@ -508,6 +762,7 @@ def run_wizard(strict: bool = True) -> None:
     claude_cmd = ask('Claude command', cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude'))
     claude_model = ask('Claude model', cfg.get('agents', {}).get('claude', {}).get('model', DEFAULT_CLAUDE_MODEL))
     codex_cmd = ask('Codex command', cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex'))
+    codex_model = ask('Codex model (leer = CLI default)', cfg.get('agents', {}).get('codex', {}).get('model', ''))
 
     # Auto-adjust Claude YOLO flags when running as root
     default_claude_yolo = '' if is_root else '--dangerously-skip-permissions'
@@ -527,7 +782,7 @@ def run_wizard(strict: bool = True) -> None:
 
     agents = {
         'claude': {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo},
-        'codex': {'cmd': codex_cmd, 'yoloFlags': codex_yolo},
+        'codex': {'cmd': codex_cmd, 'model': codex_model, 'yoloFlags': codex_yolo},
         'minimax': {'yoloFlags': ''},
     }
 
@@ -569,13 +824,7 @@ def run_wizard(strict: bool = True) -> None:
             continue
         break
 
-    agents['claude']['loginHint'] = login_hint('claude', claude_cmd)
-    agents['codex']['loginHint'] = login_hint('codex', codex_cmd)
-    agents['claude']['authMethod'] = {'kind': 'oauth_or_device_code'}
-    agents['codex']['authMethod'] = {'kind': 'oauth_or_device_code'}
-    agents['minimax']['authMethod'] = {'kind': 'claude_provider_baseurl'}
-    if enable_zai:
-        agents['zai']['authMethod'] = {'kind': 'codex_provider_profile'}
+    _set_agent_metadata(agents, claude_cmd, codex_cmd, enable_zai)
 
     fallbacks = {'coder': 'zai'} if enable_zai else {}
     cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': {'boss': boss, 'coder': coder, 'verifier': verifier}, 'fallbacks': fallbacks})
