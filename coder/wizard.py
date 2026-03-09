@@ -186,6 +186,126 @@ def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
+def choose_many_with_arrows(
+    prompt: str,
+    options: list[tuple[str, str]],
+    defaults: list[str] | None = None,
+) -> list[str]:
+    keys = [key for key, _ in options]
+    selected = {key for key in (defaults or []) if key in keys}
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        labels = ', '.join(keys)
+        raw = ask(f"{prompt} (kommagetrennt: {labels})", ','.join(defaults or []))
+        picked = []
+        for part in [x.strip() for x in raw.split(',') if x.strip()]:
+            if part in keys and part not in picked:
+                picked.append(part)
+        return picked
+
+    try:
+        import curses
+
+        def _menu(stdscr):
+            idx = 0
+            curses.curs_set(0)
+            stdscr.keypad(True)
+            while True:
+                stdscr.erase()
+                height, width = stdscr.getmaxyx()
+                stdscr.addnstr(0, 0, prompt, max(1, width - 1), curses.A_BOLD)
+                for row, (key, label) in enumerate(options, start=2):
+                    marker = '[x]' if key in selected else '[ ]'
+                    text = f'{marker} {label}'
+                    style = curses.A_REVERSE if (row - 2) == idx else curses.A_NORMAL
+                    stdscr.addnstr(row, 0, text, max(1, width - 1), style)
+                hint = 'Pfeiltasten waehlen, Leertaste markiert, Enter bestaetigt.'
+                stdscr.addnstr(min(height - 1, len(options) + 3), 0, hint, max(1, width - 1), curses.A_DIM)
+                stdscr.refresh()
+
+                key = stdscr.getch()
+                if key in (curses.KEY_UP, ord('k'), ord('K')):
+                    idx = (idx - 1) % len(options)
+                elif key in (curses.KEY_DOWN, ord('j'), ord('J')):
+                    idx = (idx + 1) % len(options)
+                elif key == ord(' '):
+                    current = options[idx][0]
+                    if current in selected:
+                        selected.remove(current)
+                    else:
+                        selected.add(current)
+                elif key in (curses.KEY_ENTER, 10, 13):
+                    return [key for key, _ in options if key in selected]
+
+        return curses.wrapper(_menu)
+    except Exception:
+        pass
+
+    idx = 0
+    hint = 'Pfeiltasten waehlen, Leertaste markiert, Enter bestaetigt.'
+    lines = 2 + len(options)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    first = True
+
+    def render() -> None:
+        nonlocal first
+        if not first:
+            sys.stdout.write(f'\x1b[{lines}A')
+        for line_no in range(lines):
+            sys.stdout.write('\x1b[2K')
+            if line_no == 0:
+                sys.stdout.write(prompt + '\n')
+            elif line_no <= len(options):
+                key, label = options[line_no - 1]
+                marker = '[x]' if key in selected else '[ ]'
+                prefix = '> ' if (line_no - 1) == idx else '  '
+                sys.stdout.write(f'{prefix}{marker} {label}\n')
+            else:
+                sys.stdout.write(hint + '\n')
+        sys.stdout.flush()
+        first = False
+
+    try:
+        tty.setraw(fd)
+        sys.stdout.write('\x1b[?25l')
+        while True:
+            render()
+            ch = sys.stdin.read(1)
+            if ch in ('\n', '\r'):
+                sys.stdout.write('\x1b[?25h')
+                sys.stdout.write('\n')
+                sys.stdout.flush()
+                return [key for key, _ in options if key in selected]
+            if ch == '\x03':
+                raise KeyboardInterrupt
+            if ch in (' ',):
+                current = options[idx][0]
+                if current in selected:
+                    selected.remove(current)
+                else:
+                    selected.add(current)
+                continue
+            if ch in ('k', 'K'):
+                idx = (idx - 1) % len(options)
+                continue
+            if ch in ('j', 'J'):
+                idx = (idx + 1) % len(options)
+                continue
+            if ch == '\x1b':
+                nxt = sys.stdin.read(1)
+                if nxt != '[':
+                    continue
+                arrow = sys.stdin.read(1)
+                if arrow == 'A':
+                    idx = (idx - 1) % len(options)
+                elif arrow == 'B':
+                    idx = (idx + 1) % len(options)
+    finally:
+        sys.stdout.write('\x1b[?25h')
+        sys.stdout.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def run_with_loader(cmd: list[str], title: str) -> int:
     print(r"""
    ____          _
@@ -720,6 +840,10 @@ def _remove_agent_from_cfg(cfg: dict, agent_name: str) -> dict:
     return cfg
 
 
+def _has_existing_setup(cfg: dict) -> bool:
+    return bool(cfg.get('agents')) or (Path.home() / '.coder' / 'config.json').exists()
+
+
 def run_init_wizard() -> None:
     cfg = load_cfg()
     print_header('coder init --wizard', 'guided project initialization')
@@ -901,72 +1025,142 @@ def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
     print_header('coder setup --wizard', 'full onboarding with recovery + provider mode')
 
+    edit_mode = False
+    selected_sections: set[str] = set()
+    if _has_existing_setup(cfg):
+        print('Bestehende coder-Einrichtung erkannt.')
+        if ask_yes_no('Einstellungen selektiv bearbeiten?', True):
+            picked = choose_many_with_arrows(
+                'Welche Bereiche sollen bearbeitet werden?',
+                [
+                    ('basics', 'Basis-Tools pruefen/installieren'),
+                    ('workspace', 'Workspace-Pfad'),
+                    ('claude', 'Claude Agent'),
+                    ('codex', 'Codex Agent'),
+                    ('minimax', 'MiniMax Agent'),
+                    ('zai', 'z.ai Agent'),
+                    ('roles', 'Rollen und Coder-Fallback'),
+                ],
+                [],
+            )
+            if not picked:
+                print('Keine Bereiche ausgewaehlt. Bestehende Konfiguration bleibt unveraendert.')
+                return
+            selected_sections = set(picked)
+            edit_mode = True
+        else:
+            print('Bestehende Konfiguration bleibt unveraendert.')
+            return
+
     # Detect root and warn/adjust defaults
     is_root = os.geteuid() == 0
     if is_root:
         print("⚠️ Running as root - will auto-adjust YOLO flags for Claude")
 
-    auto_basics = ask_yes_no('Fehlende Basis-Tools automatisch installieren?', True)
-    dep = ensure_system_basics(auto_basics)
-    print('Basics OK' if not dep['missing'] else f"WARN missing basics: {dep['missing']}")
+    run_basics = (not edit_mode) or ('basics' in selected_sections)
+    run_workspace = (not edit_mode) or ('workspace' in selected_sections)
+    run_role_editor = (not edit_mode) or ('roles' in selected_sections)
+    selected_agent_sections = {name for name in ['claude', 'codex', 'minimax', 'zai'] if (not edit_mode) or (name in selected_sections)}
+    auto_basics = True
+    if run_basics:
+        auto_basics = ask_yes_no('Fehlende Basis-Tools automatisch installieren?', True)
+        dep = ensure_system_basics(auto_basics)
+        print('Basics OK' if not dep['missing'] else f"WARN missing basics: {dep['missing']}")
 
-    workspace = Path(ask('Workspace path', cfg.get('workspace', os.getcwd()))).expanduser()
-    auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
+    workspace = Path(cfg.get('workspace', os.getcwd())).expanduser()
+    if run_workspace:
+        workspace = Path(ask('Workspace path', str(workspace))).expanduser()
 
-    claude_cmd = ask('Claude command', cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude'))
-    claude_model = ask('Claude model', cfg.get('agents', {}).get('claude', {}).get('model', DEFAULT_CLAUDE_MODEL))
-    codex_cmd = ask('Codex command', cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex'))
-    codex_model = ask('Codex model (leer = CLI default)', cfg.get('agents', {}).get('codex', {}).get('model', ''))
+    auto_agents = True
+    if selected_agent_sections:
+        auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
-    # Auto-adjust Claude YOLO flags when running as root
     default_claude_yolo = '' if is_root else '--dangerously-skip-permissions'
-    claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
-    codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
+    claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude')
+    codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex')
+    agents = json.loads(json.dumps(cfg.get('agents', {}))) if cfg.get('agents') else {}
 
-    claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
-    codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
+    if not edit_mode:
+        agents = {}
 
-    claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
-    codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
+    if 'claude' in selected_agent_sections:
+        claude_enabled = True if not edit_mode else ask_yes_no('Claude Agent aktiv halten/einrichten?', 'claude' in agents)
+        if claude_enabled:
+            claude_cmd = ask('Claude command', claude_cmd)
+            claude_model = ask('Claude model', cfg.get('agents', {}).get('claude', {}).get('model', DEFAULT_CLAUDE_MODEL))
+            claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
+            claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
+            claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
+            agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo}
+            agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
+        else:
+            agents.pop('claude', None)
 
-    agents = {
-        'claude': {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo},
-        'codex': {'cmd': codex_cmd, 'model': codex_model, 'yoloFlags': codex_yolo},
-        'minimax': {'yoloFlags': ''},
-    }
+    if 'codex' in selected_agent_sections:
+        codex_enabled = True if not edit_mode else ask_yes_no('Codex Agent aktiv halten/einrichten?', 'codex' in agents)
+        if codex_enabled:
+            codex_cmd = ask('Codex command', codex_cmd)
+            codex_model = ask('Codex model (leer = CLI default)', cfg.get('agents', {}).get('codex', {}).get('model', ''))
+            codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
+            codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
+            codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
+            agents['codex'] = {'cmd': codex_cmd, 'model': codex_model, 'yoloFlags': codex_yolo}
+            agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))
+        else:
+            agents.pop('codex', None)
 
-    agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
-    agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))
+    if 'minimax' in selected_agent_sections:
+        minimax_enabled = True if not edit_mode else ask_yes_no('MiniMax Agent aktiv halten/einrichten?', 'minimax' in agents)
+        if minimax_enabled:
+            agents['minimax'] = {'yoloFlags': ''}
+            print('\n--- MiniMax setup ---')
+            agents['minimax'].update(configure_minimax_provider())
+        else:
+            agents.pop('minimax', None)
+            _filter_secrets(['MINIMAX_'])
 
-    print('\n--- MiniMax setup ---')
-    agents['minimax'].update(configure_minimax_provider())
+    if 'zai' in selected_agent_sections:
+        print('\n--- z.ai setup ---')
+        prompt = 'z.ai als Fallback-Coder einrichten?' if not edit_mode else 'z.ai Agent aktiv halten/einrichten?'
+        zai_enabled = ask_yes_no(prompt, bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})))
+        if zai_enabled:
+            agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+        else:
+            agents.pop('zai', None)
+            _filter_secrets(['ZAI_'])
+            _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
 
-    print('\n--- z.ai setup ---')
-    enable_zai = ask_yes_no(
-        'z.ai als Fallback-Coder einrichten?',
-        bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})),
-    )
-    if enable_zai:
-        agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+    if not selected_agent_sections and not agents:
+        raise SystemExit('Keine Agenten konfiguriert. Bitte mindestens einen Agenten aktivieren.')
 
-    print('\n--- Rollen ---')
-    roles = _choose_roles(agents, cfg.get('roles', {}))
+    if run_role_editor:
+        print('\n--- Rollen ---')
+        roles = _choose_roles(agents, cfg.get('roles', {}))
+    else:
+        roles = dict(cfg.get('roles', {}))
+        role_error = _validate_roles(roles, agents)
+        if role_error:
+            print(f'Vorhandene Rollen sind nach den Agent-Aenderungen ungueltig: {role_error}')
+            print('\n--- Rollen ---')
+            roles = _choose_roles(agents, roles)
 
     # strict recovery loop, especially for minimax key
+    enable_zai = 'zai' in agents
     required_agents = ['claude', 'codex', 'minimax'] + (['zai'] if enable_zai else [])
+    strict_agents = required_agents if not edit_mode else [n for n in required_agents if n in selected_agent_sections]
     all_ready = all(agents[n].get('oauthReady') for n in required_agents)
-    while strict and not all_ready:
+    while strict and strict_agents and not all(agents[n].get('oauthReady') for n in strict_agents):
         print('\n⚠️ Setup partial:')
-        for n in required_agents:
+        for n in strict_agents:
             if not agents[n].get('oauthReady'):
                 print(f" - {n}: {agents[n].get('authProbeLast', 'unknown')}")
         # In strict mode, MiniMax MUST be configured - force reconfigure if missing
-        if not agents['minimax'].get('oauthReady'):
+        if 'minimax' in strict_agents and not agents['minimax'].get('oauthReady'):
             print("\n→ MiniMax Key ist im Strict Mode Pflicht. Bitte eingeben:")
             agents['minimax'].update(configure_minimax_provider())
             all_ready = all(agents[n].get('oauthReady') for n in required_agents)
             continue
-        if enable_zai and not agents['zai'].get('oauthReady'):
+        if enable_zai and 'zai' in strict_agents and not agents['zai'].get('oauthReady'):
             print("\n→ z.ai ist als Fallback aktiviert und im Strict Mode Pflicht. Bitte eingeben:")
             agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
             all_ready = all(agents[n].get('oauthReady') for n in required_agents)
@@ -978,7 +1172,15 @@ def run_wizard(strict: bool = True) -> None:
 
     _set_agent_metadata(agents, claude_cmd, codex_cmd, enable_zai)
 
-    fallbacks = {'coder': 'zai'} if enable_zai and roles['coder'] != 'zai' else {}
+    if run_role_editor:
+        fallback_choices = ['-'] + [n for n in ['zai'] if n in agents and n != roles['coder']]
+        fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
+        fallback = choose('Coder Fallback', fallback_choices, _choice_default(fallback_choices, fallback_default, '-'))
+        fallbacks = {'coder': fallback} if fallback != '-' else {}
+    else:
+        fallback = cfg.get('fallbacks', {}).get('coder', '')
+        valid_fallbacks = [n for n in ['zai'] if n in agents and n != roles.get('coder')]
+        fallbacks = {'coder': fallback} if fallback in valid_fallbacks else {}
     cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
     save_cfg(cfg)
 

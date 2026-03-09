@@ -69,6 +69,7 @@ coder setup --wizard --no-strict
 ```
 Konfiguriert:
 - Workspace
+- erkennt bestehende Setups und bietet selektive Bearbeitung per Mehrfachauswahl mit Pfeiltasten, Leertaste und Enter
 - Agent-Kommandos (Claude/Codex/MiniMax)
 - Claude-Modell (Standard: `claude-opus-4-6`)
 - optional Codex-Modell
