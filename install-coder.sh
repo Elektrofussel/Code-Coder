@@ -38,7 +38,7 @@ $SUDO chmod +x "$INSTALL_DIR/coder.sh"
 if [ "${EUID}" -eq 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
   export APT_LISTCHANGES_FRONTEND=none
-  (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich) >/dev/null 2>&1 || true
+  (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich bash-completion) >/dev/null 2>&1 || true
 fi
 $SUDO ln -sf "$INSTALL_DIR/coder.sh" "$BIN_LINK"
 
@@ -48,10 +48,32 @@ if ! "$BIN_LINK" --help >/dev/null 2>&1; then
   exit 2
 fi
 
+# best-effort bash completion
+COMPLETION_SCRIPT="$("$BIN_LINK" completion bash 2>/dev/null || true)"
+if [ -n "$COMPLETION_SCRIPT" ]; then
+  if [ "${EUID}" -eq 0 ]; then
+    COMPLETION_TARGETS=(
+      "/usr/share/bash-completion/completions/coder"
+      "/etc/bash_completion.d/coder"
+    )
+  else
+    COMPLETION_TARGETS=(
+      "$HOME/.local/share/bash-completion/completions/coder"
+    )
+  fi
+  for target in "${COMPLETION_TARGETS[@]}"; do
+    mkdir -p "$(dirname "$target")"
+    printf '%s' "$COMPLETION_SCRIPT" > "$target"
+  done
+fi
+
 echo "[coder-installer] Done."
 echo "- repo: $REPO_URL"
 echo "- dir : $INSTALL_DIR"
 echo "- bin : $BIN_LINK"
 INSTALLED_COMMIT=$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)
 echo "- commit: $INSTALLED_COMMIT"
+if [ -n "${COMPLETION_SCRIPT:-}" ]; then
+  echo "- bash completion: installed (open a new shell or run: eval \"\$(coder completion bash)\")"
+fi
 echo "Try: coder setup --wizard"

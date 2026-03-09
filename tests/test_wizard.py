@@ -1,8 +1,10 @@
 import unittest
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
 from coder.wizard import (
+    _install_bash_completion,
     _guarded_delete_path,
     _has_existing_setup,
     _preview_config_changes,
@@ -15,6 +17,15 @@ from coder.wizard import (
 
 
 class WizardHelpersTest(unittest.TestCase):
+    @patch('coder.wizard._completion_targets')
+    def test_install_bash_completion_writes_targets(self, targets_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'coder'
+            targets_mock.return_value = [target]
+            written = _install_bash_completion()
+            self.assertEqual(written, [target])
+            self.assertIn('complete -F _coder_completion coder', target.read_text(encoding='utf-8'))
+
     def test_has_existing_setup_detects_agents(self) -> None:
         self.assertTrue(_has_existing_setup({'agents': {'claude': {}}}))
 
@@ -69,6 +80,7 @@ class WizardHelpersTest(unittest.TestCase):
     @patch('coder.wizard.print_agent_table')
     @patch('coder.wizard.write_boss_role_brief', return_value=Path('/tmp/BOSS_ROLE.md'))
     @patch('coder.wizard.save_cfg')
+    @patch('coder.wizard._install_bash_completion', return_value=[])
     @patch('coder.wizard._confirm_preview', return_value=True)
     @patch('coder.wizard.choose')
     @patch('coder.wizard.choose_many_with_arrows', return_value=['roles'])
@@ -83,6 +95,7 @@ class WizardHelpersTest(unittest.TestCase):
         choose_many_mock,
         choose_mock,
         confirm_mock,
+        install_completion_mock,
         save_cfg_mock,
         write_brief_mock,
         print_agent_table_mock,

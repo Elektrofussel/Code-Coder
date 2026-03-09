@@ -15,6 +15,7 @@
 - Append-only Journal: `Projekt-Plan.md`
 - Installer mit Upgrade-Funktion (erneuter Run = Update)
 - `coder doctor` für System-/Setup-Checks
+- Bash-Completion für `coder<TAB><TAB>` plus eingebaute CLI-Kurzerklärungen via `--help`
 
 ---
 
@@ -33,6 +34,7 @@ Was passiert:
 Danach:
 ```bash
 coder --help
+coder completion bash
 ```
 
 ---
@@ -47,6 +49,7 @@ coder init --wizard
 coder update --wizard
 coder config --wizard
 coder uninstall --wizard
+coder completion bash
 coder init Projekt.md
 coder code
 ```
@@ -60,6 +63,21 @@ coder code --no-live
 ---
 
 ## CLI Commands
+
+CLI-Hilfe:
+```bash
+coder --help
+coder setup --help
+coder code --help
+```
+
+Bash-Completion:
+```bash
+coder completion bash
+eval "$(coder completion bash)"
+```
+- der Installer und `coder setup --wizard` schreiben die Completion nach Möglichkeit automatisch ins System
+- für die aktuelle Shell kannst du sie sofort mit `eval "$(coder completion bash)"` aktivieren
 
 ### Setup
 ```bash
@@ -161,7 +179,10 @@ coder logs -n 120
 coder agent-status coder --tail 200
 coder agent-status verifier --tail 200
 coder doctor
+coder completion bash
 ```
+
+`coder completion bash` gibt das Bash-Completion-Skript aus, damit nach `coder` per Doppeltab passende Unterbefehle und Standardoptionen vorgeschlagen werden.
 
 `coder doctor` prüft u.a.:
 - Config vorhanden

@@ -12,6 +12,8 @@
 - Claude invocations now pin the model to `claude-opus-4-6` by default, with runtime fallback for older configs
 - Removed the misleading claim that Claude Code cannot act as Boss
 - Orchestrator prompts/logs now reflect the actually configured Boss/Coder/Verifier roles
+- `coder --help` and subcommand help now include short built-in command explanations
+- Added `coder completion bash` plus best-effort Bash completion installation in installer/setup flows
 
 ## v0.1.0
 - Initial release of Code-Coder

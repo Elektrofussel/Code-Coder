@@ -12,6 +12,26 @@ from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
 
 BOSS_SESSION = 'coder-boss'
+COMMAND_OPTIONS: dict[str, list[str]] = {
+    'setup': ['--wizard', '--no-strict', '-h', '--help'],
+    'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
+    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
+    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
+    'uninstall': ['--wizard', '-h', '--help'],
+    'update': ['--wizard', '-h', '--help'],
+    'config': ['--wizard', '--no-strict', '-h', '--help'],
+    'boss': ['-h', '--help'],
+    'attach': ['-h', '--help'],
+    'stop': ['-h', '--help'],
+    'status': ['-h', '--help'],
+    'version': ['-h', '--help'],
+    'doctor': ['--fix', '--repair', '--dry-run', '-h', '--help'],
+    'dashboard': ['--tail', '-h', '--help'],
+    'agent-status': ['coder', 'verifier', '--tail', '-h', '--help'],
+    'tui': ['--tail', '--refresh', '-h', '--help'],
+    'logs': ['-n', '-h', '--help'],
+    'completion': ['bash', '-h', '--help'],
+}
 
 
 def ts() -> str:
@@ -20,6 +40,187 @@ def ts() -> str:
 
 def log(msg: str) -> None:
     append_log(f"[{ts()}] {msg}")
+
+
+def bash_completion_script() -> str:
+    commands = ' '.join(COMMAND_OPTIONS)
+    lines = [
+        '# bash completion for coder',
+        '_coder_completion() {',
+        '    local cur prev cmd',
+        '    cur="${COMP_WORDS[COMP_CWORD]}"',
+        '    prev="${COMP_WORDS[COMP_CWORD-1]}"',
+        '    cmd="${COMP_WORDS[1]}"',
+        '',
+        '    if [[ $COMP_CWORD -eq 1 ]]; then',
+        f'        COMPREPLY=( $(compgen -W "{commands}" -- "$cur") )',
+        '        return 0',
+        '    fi',
+        '',
+        '    case "$cmd" in',
+    ]
+    for name, opts in COMMAND_OPTIONS.items():
+        words = ' '.join(opts)
+        lines.extend([
+            f'        {name})',
+            f'            COMPREPLY=( $(compgen -W "{words}" -- "$cur") )',
+            '            ;;',
+        ])
+    lines.extend([
+        '        *)',
+        '            COMPREPLY=()',
+        '            ;;',
+        '    esac',
+        '}',
+        'complete -F _coder_completion coder',
+    ])
+    return '\n'.join(lines) + '\n'
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog='coder',
+        description='Rollenbasierter CLI-Orchestrator fuer Boss, Coder und Verifier.',
+        epilog=(
+            'Beispiele:\n'
+            '  coder setup --wizard\n'
+            '  coder init Projekt.md --no-live\n'
+            '  coder code --max-loops 2\n'
+            '  coder completion bash\n\n'
+            'Fuer Bash-Completion:\n'
+            '  eval "$(coder completion bash)"'
+        ),
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest='cmd', metavar='command')
+
+    s_setup = sub.add_parser(
+        'setup',
+        help='Fuehrt das Grundsetup und Agent-Onboarding aus.',
+        description='Richtet Workspace, Agenten, Modelle, Rollen und Fallbacks interaktiv ein.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_setup.add_argument('--wizard', action='store_true', help='Starte den interaktiven Setup-Wizard.')
+    s_setup.add_argument('--no-strict', action='store_true', help='Erlaube partielles Setup ohne alle Pflicht-Agenten.')
+
+    s_init = sub.add_parser(
+        'init',
+        help='Initialisiert einen Projekt-Workspace aus einer Projektdatei.',
+        description='Liest die Projektanforderungen und erzeugt den lauffaehigen Workspace im Verzeichnis der Projektdatei.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_init.add_argument('project_file', nargs='?', metavar='Projekt.md', help='Pfad zur Projektdatei mit den Anforderungen.')
+    s_init.add_argument('--wizard', action='store_true', help='Fuehrt interaktiv durch die Projektinitialisierung.')
+    s_init.add_argument('--no-agents', action='store_true', help='Erzeuge nur Struktur und Steuerdateien ohne Agent-Aufrufe.')
+    s_init.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+
+    s_run = sub.add_parser(
+        'run',
+        help='Fuehrt den Boss->Coder->Verifier-Orchestrierungsloop aus.',
+        description='Startet den eigentlichen Arbeitslauf ueber das zuletzt initialisierte Projekt oder eine explizite Projektdatei.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_run.add_argument('project_file', nargs='?', metavar='Projekt.md', help='Optionaler Pfad zur Projektdatei.')
+    s_run.add_argument('--project', default='Projekt.md', help='Fallback-Pfad zur Projektdatei, wenn kein Positional uebergeben wird.')
+    s_run.add_argument('--max-loops', type=int, default=3, help='Maximale Anzahl von Boss/Coder/Verifier-Loops.')
+    s_run.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+    s_run.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+
+    s_code = sub.add_parser(
+        'code',
+        help='Alias fuer `coder run`.',
+        description='Fuehrt denselben Arbeitslauf wie `coder run` aus.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_code.add_argument('project_file', nargs='?', metavar='Projekt.md', help='Optionaler Pfad zur Projektdatei.')
+    s_code.add_argument('--project', default='Projekt.md', help='Fallback-Pfad zur Projektdatei, wenn kein Positional uebergeben wird.')
+    s_code.add_argument('--max-loops', type=int, default=3, help='Maximale Anzahl von Boss/Coder/Verifier-Loops.')
+    s_code.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+    s_code.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+
+    s_uninstall = sub.add_parser(
+        'uninstall',
+        help='Entfernt gezielt Agenten, Config, Secrets oder Workspace-Bestandteile.',
+        description='Fuehrt interaktiv und mit Vorschau durch Deinstallations- und Cleanup-Schritte.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_uninstall.add_argument('--wizard', action='store_true', help='Starte den interaktiven Uninstall-Wizard.')
+
+    s_update = sub.add_parser(
+        'update',
+        help='Aktualisiert Repo, Workspace oder Agent-CLIs.',
+        description='Fuehrt interaktiv durch Update-Schritte fuer den Code-Coder selbst oder den Projekt-Workspace.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_update.add_argument('--wizard', action='store_true', help='Starte den interaktiven Update-Wizard.')
+
+    s_config = sub.add_parser(
+        'config',
+        help='Bearbeitet die bestehende Coder-Konfiguration.',
+        description='Aendert Agenten, Rollen, Fallbacks, Modelle, Logins und API-Keys nachtraeglich.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_config.add_argument('--wizard', action='store_true', help='Starte den interaktiven Config-Wizard.')
+    s_config.add_argument('--no-strict', action='store_true', help='Erlaube partielles Speichern ohne alle Pflicht-Agenten.')
+
+    sub.add_parser('boss', help='Startet oder oeffnet die persistente Boss-tmux-Session.', description='Startet oder oeffnet die persistente Boss-tmux-Session.')
+    sub.add_parser('attach', help='Haengt sich an eine laufende Boss-tmux-Session an.', description='Haengt sich an eine laufende Boss-tmux-Session an.')
+    sub.add_parser('stop', help='Beendet die laufende Boss-tmux-Session.', description='Beendet die laufende Boss-tmux-Session.')
+    sub.add_parser('status', help='Zeigt den gespeicherten Session- und Projektstatus an.', description='Zeigt den gespeicherten Session- und Projektstatus an.')
+    sub.add_parser('version', help='Zeigt den aktuell installierten Commit an.', description='Zeigt den aktuell installierten Commit an.')
+
+    s_doc = sub.add_parser(
+        'doctor',
+        help='Prueft Setup, Rollen, Provider und Projektzustand.',
+        description='Analysiert Konfiguration, Verfuegbarkeit der Agenten und Provider-Modelle und liefert konkrete Fix-Hinweise.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_doc.add_argument('--fix', action='store_true', help='Fuehre einfache lokale Reparaturen aus.')
+    s_doc.add_argument('--repair', action='store_true', help='Lasse den Boss sichere Reparaturkommandos vorschlagen/ausfuehren.')
+    s_doc.add_argument('--dry-run', action='store_true', help='Zeige Reparaturkommandos nur an, ohne sie auszufuehren.')
+
+    s_dash = sub.add_parser(
+        'dashboard',
+        help='Zeigt eine kompakte Uebersicht ueber Projekt und Agent-Logs.',
+        description='Stellt Agentenstatus sowie Coder-/Verifier-Logs als schnelle CLI-Uebersicht dar.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_dash.add_argument('--tail', type=int, default=40, help='Anzahl der letzten Logzeilen pro Bereich.')
+
+    s_ast = sub.add_parser(
+        'agent-status',
+        help='Zeigt Live-Logs eines einzelnen Agents an.',
+        description='Gibt die letzten Zeilen des Coder- oder Verifier-Logs aus.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_ast.add_argument('agent', choices=['coder', 'verifier'], help='Welcher Agent-Logstream angezeigt werden soll.')
+    s_ast.add_argument('--tail', type=int, default=120, help='Anzahl der letzten Logzeilen.')
+
+    s_tui = sub.add_parser(
+        'tui',
+        help='Startet die Rich-basierte Terminal-UI.',
+        description='Oeffnet die interaktive TUI fuer Logs, Status und Boss-Session-Aktionen.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_tui.add_argument('--tail', type=int, default=20, help='Anzahl der initial geladenen Logzeilen.')
+    s_tui.add_argument('--refresh', type=float, default=1.0, help='Refresh-Intervall in Sekunden.')
+
+    s_logs = sub.add_parser(
+        'logs',
+        help='Zeigt die letzten Coder-eigenen Laufzeitlogs an.',
+        description='Gibt die letzten Zeilen aus ~/.coder/runs.log aus.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_logs.add_argument('-n', type=int, default=80, help='Anzahl der letzten Zeilen.')
+
+    s_completion = sub.add_parser(
+        'completion',
+        help='Gibt Shell-Completion fuer `coder` aus.',
+        description='Erzeugt das Completion-Skript fuer die Shell, damit `coder<TAB><TAB>` passende Unterbefehle zeigt.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_completion.add_argument('shell', nargs='?', default='bash', choices=['bash'], help='Shell, fuer die Completion ausgegeben werden soll.')
+    return parser
 
 
 def has_tmux() -> bool:
@@ -1119,68 +1320,7 @@ def dashboard(tail: int = 40) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog='coder')
-    sub = p.add_subparsers(dest='cmd')
-
-    s_setup = sub.add_parser('setup')
-    s_setup.add_argument('--wizard', action='store_true')
-    s_setup.add_argument('--no-strict', action='store_true')
-
-    s_init = sub.add_parser('init')
-    s_init.add_argument('project_file', nargs='?')
-    s_init.add_argument('--wizard', action='store_true')
-    s_init.add_argument('--no-agents', action='store_true')
-    s_init.add_argument('--no-live', action='store_true')
-
-    s_run = sub.add_parser('run')
-    s_run.add_argument('project_file', nargs='?')
-    s_run.add_argument('--project', default='Projekt.md')
-    s_run.add_argument('--max-loops', type=int, default=3)
-    s_run.add_argument('--no-agents', action='store_true')
-    s_run.add_argument('--no-live', action='store_true')
-
-    s_code = sub.add_parser('code')
-    s_code.add_argument('project_file', nargs='?')
-    s_code.add_argument('--project', default='Projekt.md')
-    s_code.add_argument('--max-loops', type=int, default=3)
-    s_code.add_argument('--no-agents', action='store_true')
-    s_code.add_argument('--no-live', action='store_true')
-
-    s_uninstall = sub.add_parser('uninstall')
-    s_uninstall.add_argument('--wizard', action='store_true')
-
-    s_update = sub.add_parser('update')
-    s_update.add_argument('--wizard', action='store_true')
-
-    s_config = sub.add_parser('config')
-    s_config.add_argument('--wizard', action='store_true')
-    s_config.add_argument('--no-strict', action='store_true')
-
-    sub.add_parser('boss')
-    sub.add_parser('attach')
-    sub.add_parser('stop')
-
-    sub.add_parser('status')
-    sub.add_parser('version')
-    s_doc = sub.add_parser('doctor')
-    s_doc.add_argument('--fix', action='store_true')
-    s_doc.add_argument('--repair', action='store_true')
-    s_doc.add_argument('--dry-run', action='store_true')
-
-    s_dash = sub.add_parser('dashboard')
-    s_dash.add_argument('--tail', type=int, default=40)
-
-    s_ast = sub.add_parser('agent-status')
-    s_ast.add_argument('agent', choices=['coder','verifier'])
-    s_ast.add_argument('--tail', type=int, default=120)
-
-    s_tui = sub.add_parser('tui')
-    s_tui.add_argument('--tail', type=int, default=20)
-    s_tui.add_argument('--refresh', type=float, default=1.0)
-
-    s_logs = sub.add_parser('logs')
-    s_logs.add_argument('-n', type=int, default=80)
-
+    p = build_parser()
     a = p.parse_args()
     if a.cmd == 'setup' and a.wizard:
         from .wizard import run_wizard
@@ -1220,6 +1360,9 @@ def main() -> None:
         except Exception:
             v = 'unknown'
         print(f'coder version: {v}')
+        return
+    if a.cmd == 'completion':
+        print(bash_completion_script(), end='')
         return
     if a.cmd == 'doctor':
         raise SystemExit(doctor(a.fix, a.repair, a.dry_run))

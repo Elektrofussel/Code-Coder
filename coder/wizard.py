@@ -363,8 +363,13 @@ def run_shell(cmd: str, timeout: int = 60) -> tuple[int, str]:
 
 
 def ensure_system_basics(auto_install: bool = True) -> dict:
-    needed = ['git', 'curl', 'node', 'npm', 'whiptail']
-    missing = [b for b in needed if shutil.which(b) is None]
+    def _has_basic(name: str) -> bool:
+        if name == 'bash-completion':
+            return Path('/usr/share/bash-completion').exists() or Path('/etc/bash_completion').exists()
+        return shutil.which(name) is not None
+
+    needed = ['git', 'curl', 'node', 'npm', 'whiptail', 'bash-completion']
+    missing = [b for b in needed if not _has_basic(b)]
     result = {'missing': missing[:], 'installed': []}
     if not missing or not auto_install:
         return result
@@ -379,6 +384,7 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
         'node': ['nodejs', 'npm'],
         'npm': ['npm'],
         'whiptail': ['whiptail'],
+        'bash-completion': ['bash-completion'],
     }
     ordered = []
     seen = set()
@@ -390,8 +396,8 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
 
     run_with_loader(['apt-get', '-o', 'Dpkg::Use-Pty=0', 'install', '-y', '-qq', *ordered], 'Basis-Pakete werden installiert')
 
-    result['installed'] = [b for b in needed if shutil.which(b) is not None and b in missing]
-    result['missing'] = [b for b in needed if shutil.which(b) is None]
+    result['installed'] = [b for b in needed if _has_basic(b) and b in missing]
+    result['missing'] = [b for b in needed if not _has_basic(b)]
     return result
 
 
@@ -849,6 +855,40 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+def _completion_targets() -> list[Path]:
+    targets: list[Path] = []
+    if os.geteuid() == 0:
+        targets.extend([
+            Path('/usr/share/bash-completion/completions/coder'),
+            Path('/etc/bash_completion.d/coder'),
+        ])
+    else:
+        targets.append(Path.home() / '.local' / 'share' / 'bash-completion' / 'completions' / 'coder')
+    deduped: list[Path] = []
+    for target in targets:
+        if target not in deduped:
+            deduped.append(target)
+    return deduped
+
+
+def _install_bash_completion() -> list[Path]:
+    try:
+        from .orchestrator import bash_completion_script
+        content = bash_completion_script()
+    except Exception:
+        return []
+
+    written: list[Path] = []
+    for target in _completion_targets():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding='utf-8')
+            written.append(target)
+        except Exception:
+            continue
+    return written
+
+
 def _installed_npm_packages() -> list[str]:
     pkgs = []
     if shutil.which('npm') is None:
@@ -1036,10 +1076,14 @@ def _save_config_after_preview(
         _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
     _apply_pending_provider_actions(agents)
     save_cfg(next_cfg)
+    completion_paths = _install_bash_completion()
 
     brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
     print('\nSaved: ~/.coder/config.json')
     print('Boss brief:', brief)
+    if completion_paths:
+        print('Bash completion:', ', '.join(str(path) for path in completion_paths))
+        print('Hinweis: neue Shell starten oder `eval "$(coder completion bash)"` ausführen.')
     print_agent_table(agents)
     print_kv(summary_title, summary_items)
     return True
@@ -1095,6 +1139,9 @@ def run_update_wizard() -> None:
         print(f'Update coder repo in {root}')
         subprocess.run(['git', 'fetch', 'origin'], cwd=str(root), check=False)
         subprocess.run(['git', 'merge', '--ff-only', 'origin/main'], cwd=str(root), check=False)
+        completion_paths = _install_bash_completion()
+        if completion_paths:
+            print('Bash completion aktualisiert:', ', '.join(str(path) for path in completion_paths))
 
     if target in ('agents', 'all'):
         pkgs = _installed_npm_packages()

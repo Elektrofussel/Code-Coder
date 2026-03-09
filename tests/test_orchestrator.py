@@ -4,6 +4,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from coder.orchestrator import (
+    bash_completion_script,
+    build_parser,
     classify_provider_issue,
     collect_pending_items,
     doctor_exit_code,
@@ -17,6 +19,27 @@ from coder.adapters import AgentSpec
 
 
 class OrchestratorHelpersTest(TestCase):
+    def test_bash_completion_script_lists_core_commands(self) -> None:
+        script = bash_completion_script()
+        self.assertIn('complete -F _coder_completion coder', script)
+        self.assertIn('setup init run code uninstall update config', script)
+        self.assertIn('completion)', script)
+
+    def test_build_parser_help_explains_completion_and_setup(self) -> None:
+        parser = build_parser()
+        help_text = parser.format_help()
+        self.assertIn('Rollenbasierter CLI-Orchestrator', help_text)
+        self.assertIn('coder completion bash', help_text)
+        self.assertIn('setup', help_text)
+
+        args = parser.parse_args(['completion'])
+        self.assertEqual(args.cmd, 'completion')
+        self.assertEqual(args.shell, 'bash')
+
+        setup_help = parser._subparsers._group_actions[0].choices['setup'].format_help()
+        self.assertIn('interaktiv ein', setup_help)
+        self.assertIn('--wizard', setup_help)
+
     def test_role_validation_allows_zai_coder(self) -> None:
         roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}
         agents = {'claude': {}, 'zai': {}, 'minimax': {}}
