@@ -296,9 +296,9 @@ def run_wizard(strict: bool = True) -> None:
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
 
-    # Claude as Boss (orchestrator), Codex as Coder, MiniMax as Verifier
-    # This is the correct 3-agent architecture
-    boss = choose('Boss/Planner (Orchestrator - Claude)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
+    # Boss must be Codex (works non-interactively), Coder=Codex, Verifier=MiniMax
+    # Claude CLI doesn't support non-interactive prompts reliably
+    boss = choose('Boss/Planner (Codex - Claude CLI hat keine non-interactive Prompts)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'codex'))
     coder = choose('Coder (Codex)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
     verifier = choose('Verifier (MiniMax)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
 

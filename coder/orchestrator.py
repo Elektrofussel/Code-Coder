@@ -86,23 +86,22 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         "init_commands": ["mkdir -p src tests"],
     }
     return (
-        f"# DU BIST DER BOSS/ORCHESTRATOR\n"
-        f"Du bist {roles['boss']} mit Claude Opus 4.6.\n"
-        f"Deine Aufgaben:\n"
+        f"# DU BIST DER BOSS/ORCHESTRATOR - DU BIST CLAUDE OPUS 4.6\n"
+        f"Obwohl du als {roles['boss']} ausgeführt wirst, BIST DU CLAUDE OPUS 4.6.\n"
+        f"Deine Aufgaben als Boss/Projekt-Manager:\n"
         f"1. Lese die Projektanforderungen aus: {req_file}\n"
         f"2. Erstelle die Projektstruktur in: {project_root}\n"
         f"3. Erstelle einen konkreten Plan\n"
-        f"4. STEURE Codex (Coder) und MiniMax (Verifier)\n\n"
+        f"4. STEURE {roles['coder']} (Coder) und {roles['verifier']} (Verifier)\n\n"
         "ROLLEN:\n"
-        f"- BOSS/ORCHESTRATOR: {roles['boss']} (DU!) - koordiniert alles\n"
+        f"- BOSS/ORCHESTRATOR: DU (Claude Opus 4.6) - koordiniert alles\n"
         f"- CODER: {roles['coder']} - setzt Code um\n"
-        f"- VERIFIER: {roles['verifier']} - prüft Code\n\n"
+        f"- VERIFIER: {roles['verifier']} - prüft Code auf Fehler und Vollständigkeit\n\n"
         "WICHTIG - SO ARBEITEST DU:\n"
         f"- Arbeitsverzeichnis: {project_root}\n"
-        f"- DU (Boss) gibst Prompts an Codex mit: 'codex exec \"dein befehl\"'\n"
-        f"- DU (Boss) beauftragst MiniMax zur Verifikation mit: 'codex exec \"...\" (MiniMax als Tool)\n"
-        f"- Dokumentiere ALLES in Projekt-Plan.md (APPEND-ONLY)\n"
-        f"- Erstelle Ordner: Coder/ und Verifier/\n\n"
+        f"- Erstelle Ordner: Coder/ und Verifier/\n"
+        f"- Nutze bash commands um {roles['coder']} zu steuern\n"
+        f"- Dokumentiere ALLES in Projekt-Plan.md (APPEND-ONLY)\n\n"
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
         + "\n\nANFORDERUNGEN:\n" + requirements
@@ -112,8 +111,8 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
 
 def build_coder_prompt(plan_text: str, step_index: int, roles: dict) -> str:
     """
-    This prompt is sent to the Boss (Claude) to orchestrate the loop.
-    The Boss will then coordinate Codex (Coder) and MiniMax (Verifier).
+    This prompt is sent to the Boss to orchestrate the loop.
+    The Boss coordinates Coder (Codex) and Verifier (MiniMax).
     """
     schema = {
         "loop": step_index,
@@ -123,21 +122,20 @@ def build_coder_prompt(plan_text: str, step_index: int, roles: dict) -> str:
         "notes": "string",
     }
     return (
-        f"# LOOP {step_index} - DU BIST DER ORCHESTRATOR\n\n"
-        f"DU BIST {roles['boss']}. Du koordinierst Codex und MiniMax.\n\n"
+        f"# LOOP {step_index} - DU BIST DER ORCHESTRATOR (CLAUDE OPUS 4.6)\n\n"
+        f"DU BIST {roles['boss']} (aber du BIST Claude Opus 4.6). Du koordinierst {roles['coder']} und {roles['verifier']}.\n\n"
         f"Plan (folgende Schritte umsetzen):\n{plan_text}\n\n"
         "DEINE AUFGABEN IN DIESEM LOOP:\n"
-        f"1. Sende Prompts an Codex ({roles['coder']}) zur Implementierung\n"
-        f"2. Sende Prompts an MiniMax ({roles['verifier']}) zur Verifikation\n"
+        f"1. Implementiere die Steps mit {roles['coder']} (bash commands)\n"
+        f"2. Verifiziere mit {roles['verifier']}\n"
         f"3. Bewerte die Ergebnisse\n"
         f"4. Dokumentiere alles APPEND-ONLY in Projekt-Plan.md\n\n"
         "WICHTIG:\n"
-        "- DU bist der Boss - DU steuerst die anderen Agents\n"
-        f"- Codex: codex exec \"dein prompt\" \n"
-        f"- MiniMax: codex exec \"...\" (nutze MiniMax als Verifier)\n"
-        "- Implementiere alle Steps des Plans\n"
+        "- DU bist der Boss/Orchestrator - DU führst die Arbeit aus\n"
+        f"- Nutze bash commands direkt im Projekt-Root\n"
+        "- Implementiere alle Steps des Plans komplett\n"
         "- Prüfe auf Fehler und Vollständigkeit\n"
-        "- Wenn nicht fertig, dokumentiere was noch fehlt\n\n"
+        "- Wenn fertig, status=done\n\n"
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
