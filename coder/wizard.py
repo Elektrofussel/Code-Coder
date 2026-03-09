@@ -24,6 +24,13 @@ def ask(prompt: str, default: str = '') -> str:
     return v or default
 
 
+def ask_secret(prompt: str) -> str:
+    if has_whiptail():
+        p = subprocess.run(['whiptail','--title','coder setup','--passwordbox',prompt,'10','90','--stdout'], capture_output=True, text=True)
+        return (p.stdout or '').strip()
+    return input(f"{prompt}: " ).strip()
+
+
 def ask_yes_no(prompt: str, default: bool = True) -> bool:
     if has_whiptail():
         args = ['whiptail', '--title', 'coder setup', '--yesno', prompt, '10', '90']
@@ -88,7 +95,7 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
     for p in pkgs:
         if p not in seen:
             seen.add(p); ordered.append(p)
-    subprocess.run(['apt-get', 'install', '-y'] + ordered, check=False)
+    subprocess.run(['apt-get', 'install', '-y', '-qq'] + ordered, check=False)
 
     result['installed'] = [b for b in needed if shutil.which(b) is not None and b in missing]
     result['missing'] = [b for b in needed if shutil.which(b) is None]
@@ -228,7 +235,7 @@ def run_wizard(strict: bool = True) -> None:
 
     auto_install_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
-    claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', ''))
+    claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', '--dangerously-skip-permissions'))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
 
     boss = choose('Boss/Planner', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
