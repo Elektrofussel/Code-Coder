@@ -62,7 +62,8 @@ def _masked_input(prompt: str) -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     return ''.join(chars).strip()
 def ask_secret(prompt: str) -> str:
-    # Always terminal-based masked entry to avoid hidden dialog focus issues
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return ask(prompt)
     return _masked_input(prompt)
 
 
@@ -490,6 +491,14 @@ def cfg_model(agent: str, fallback: str) -> str:
     return cfg.get('agents', {}).get(agent, {}).get('model', fallback)
 
 
+def _choice_default(options: list[str], preferred: str, fallback: str | None = None) -> str:
+    if preferred in options:
+        return preferred
+    if fallback and fallback in options:
+        return fallback
+    return options[0]
+
+
 def _remove_managed_block(path: Path, block_name: str) -> None:
     if not path.exists():
         return
@@ -714,13 +723,13 @@ def run_config_wizard(strict: bool = True) -> None:
     if not role_choices:
         raise SystemExit('Mindestens einer von claude/codex/minimax muss aktiv bleiben.')
 
-    boss = choose('Boss/Planner', role_choices, cfg.get('roles', {}).get('boss', role_choices[0]))
-    coder = choose('Coder', role_choices, cfg.get('roles', {}).get('coder', role_choices[0]))
-    verifier = choose('Verifier', role_choices, cfg.get('roles', {}).get('verifier', role_choices[-1]))
+    boss = choose('Boss/Planner', role_choices, _choice_default(role_choices, cfg.get('roles', {}).get('boss', ''), role_choices[0]))
+    coder = choose('Coder', role_choices, _choice_default(role_choices, cfg.get('roles', {}).get('coder', ''), role_choices[0]))
+    verifier = choose('Verifier', role_choices, _choice_default(role_choices, cfg.get('roles', {}).get('verifier', ''), role_choices[-1]))
 
     fallback_choices = ['-'] + [n for n in ['zai'] if n in agents and n != coder]
     fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
-    fallback = choose('Coder Fallback', fallback_choices, fallback_default if fallback_default in fallback_choices else '-')
+    fallback = choose('Coder Fallback', fallback_choices, _choice_default(fallback_choices, fallback_default, '-'))
     fallbacks = {'coder': fallback} if fallback != '-' else {}
 
     _set_agent_metadata(agents, claude_cmd, codex_cmd, 'zai' in agents)

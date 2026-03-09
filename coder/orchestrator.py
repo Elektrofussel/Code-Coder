@@ -808,6 +808,7 @@ def main() -> None:
 
     s_config = sub.add_parser('config')
     s_config.add_argument('--wizard', action='store_true')
+    s_config.add_argument('--no-strict', action='store_true')
 
     sub.add_parser('boss')
     sub.add_parser('attach')
@@ -853,7 +854,7 @@ def main() -> None:
         run_update_wizard(); return
     if a.cmd == 'config' and a.wizard:
         from .wizard import run_config_wizard
-        run_config_wizard(); return
+        run_config_wizard(strict=not a.no_strict); return
     if a.cmd == 'run':
         run(a.project_file or a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'code':
