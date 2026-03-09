@@ -50,7 +50,14 @@ def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
     model = a.get('model', '')
     if role_name == 'claude' and not model:
         model = DEFAULT_CLAUDE_MODEL
-    return AgentSpec(name=role_name, cmd=a['cmd'], yolo_flags=a.get('yoloFlags', ''), model=model)
+    return AgentSpec(
+        name=role_name,
+        cmd=a['cmd'],
+        yolo_flags=a.get('yoloFlags', ''),
+        model=model,
+        provider_base_url=a.get('providerBaseUrl', ''),
+        provider_key_source=a.get('providerKeySource', ''),
+    )
 
 
 def protocol_path(project_root: Path) -> Path:
@@ -66,6 +73,30 @@ def append_protocol(project_root: Path, agent: str, action: str, details: str) -
 def read_protocol(project_root: Path) -> str:
     p = protocol_path(project_root)
     return p.read_text(encoding='utf-8', errors='ignore') if p.exists() else ''
+
+
+def protocol_excerpt(project_root: Path, limit: int = 8000) -> str:
+    text = read_protocol(project_root)
+    if not text:
+        return '(leer)'
+    return text[-limit:]
+
+
+def append_agent_log(project_root: Path, log_file: str, section: str, content: str) -> None:
+    path = project_root / '.coder' / log_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a', encoding='utf-8') as f:
+        f.write(f"\n[{ts()}] {section}\n{content.strip()}\n")
+
+
+def write_loop_artifacts(project_root: Path, stem: str, loop: int, raw: str, parsed: dict | None, aliases: tuple[str, ...] = ()) -> None:
+    coder_dir = project_root / '.coder'
+    coder_dir.mkdir(parents=True, exist_ok=True)
+    names = (stem,) + aliases
+    for name in names:
+        (coder_dir / f'{name}_{loop}.md').write_text(raw, encoding='utf-8')
+        if parsed:
+            (coder_dir / f'{name}_{loop}.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
 def extract_json(text: str) -> dict | None:
@@ -105,7 +136,7 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         f"Du wirst als {roles['boss']} ausgeführt.\n"
         f"Deine Aufgaben als Boss/Projekt-Manager:\n"
         f"1. Lese die Projektanforderungen aus: {req_file}\n"
-        f"2. Erstelle die Projektstruktur in: {project_root}\n"
+        f"2. Nutze das Verzeichnis der Projektdatei als Workspace: {project_root}\n"
         f"3. Erstelle einen konkreten Plan\n"
         f"4. STEURE {roles['coder']} (Coder) und {roles['verifier']} (Verifier)\n\n"
         "ROLLEN:\n"
@@ -115,7 +146,7 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         "WICHTIG - SO ARBEITEST DU:\n"
         f"- Arbeitsverzeichnis: {project_root}\n"
         f"- Erstelle Ordner: Coder/ und Verifier/\n"
-        f"- Nutze bash commands um {roles['coder']} zu steuern\n"
+        f"- Formuliere konkrete Arbeitsaufträge für {roles['coder']} und Prüfschwerpunkte für {roles['verifier']}\n"
         f"- Dokumentiere ALLES in Projekt-Plan.md (APPEND-ONLY)\n\n"
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
@@ -124,51 +155,129 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
     )
 
 
-def build_coder_prompt(plan_text: str, step_index: int, roles: dict) -> str:
-    """
-    This prompt is sent to the Boss to orchestrate the loop.
-    The Boss coordinates the configured Coder and Verifier agents.
-    """
+def build_boss_dispatch_prompt(plan_text: str, step_index: int, roles: dict, project_root: Path, protocol_recent: str) -> str:
     boss_name = boss_identity(roles['boss'])
     schema = {
         "loop": step_index,
-        "status": "done|partial|blocked",
-        "changes": ["file: description"],
-        "tests": ["command + result"],
+        "status": "dispatch|done|blocked",
+        "summary": "string",
+        "goal": "string",
+        "coder_prompt": "string",
+        "verifier_focus": ["..."],
+        "done_when": ["..."],
         "notes": "string",
     }
     return (
-        f"# LOOP {step_index} - DU BIST DER ORCHESTRATOR ({boss_name})\n\n"
-        f"DU BIST {roles['boss']} ({boss_name}). Du koordinierst {roles['coder']} und {roles['verifier']}.\n\n"
-        f"Plan (folgende Schritte umsetzen):\n{plan_text}\n\n"
-        "DEINE AUFGABEN IN DIESEM LOOP:\n"
-        f"1. Implementiere die Steps mit {roles['coder']} (bash commands)\n"
-        f"2. Verifiziere mit {roles['verifier']}\n"
-        f"3. Bewerte die Ergebnisse\n"
-        f"4. Dokumentiere alles APPEND-ONLY in Projekt-Plan.md\n\n"
+        f"# LOOP {step_index} - BOSS DISPATCH ({boss_name})\n\n"
+        f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
+        f"Arbeitsverzeichnis: {project_root}\n"
+        f"Coder-Agent: {roles['coder']}\n"
+        f"Verifier-Agent: {roles['verifier']}\n\n"
+        "Deine Aufgabe:\n"
+        "1. Lies Plan und aktuelles Protokoll.\n"
+        "2. Entscheide das NÄCHSTE konkrete Arbeitspaket für den Coder.\n"
+        "3. Formuliere einen expliziten Prompt für den Coder.\n"
+        "4. Definiere, worauf der Verifier danach achten soll.\n"
+        "5. Wenn das Projekt bereits vollständig ist, setze status=done.\n"
+        "6. Wenn der Lauf blockiert ist, setze status=blocked.\n\n"
         "WICHTIG:\n"
-        "- DU bist der Boss/Orchestrator - DU führst die Arbeit aus\n"
-        f"- Nutze bash commands direkt im Projekt-Root\n"
-        "- Implementiere alle Steps des Plans komplett\n"
-        "- Prüfe auf Fehler und Vollständigkeit\n"
-        "- Wenn fertig, status=done\n\n"
+        "- Liefere ein EINZELNES fokussiertes Arbeitspaket pro Loop.\n"
+        "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
+        "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
+        f"PLAN:\n{plan_text}\n\n"
+        f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
 
 
-def build_verifier_prompt(plan_text: str, loop: int, coder_raw: str) -> str:
+def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict) -> str:
+    schema = {
+        "loop": loop,
+        "status": "implemented|partial|blocked",
+        "changes": ["file: description"],
+        "tests": ["command + result"],
+        "summary": "string",
+        "notes": "string",
+    }
+    verifier_focus = dispatch.get('verifier_focus') or []
+    done_when = dispatch.get('done_when') or []
+    return (
+        f"# LOOP {loop} - CODER EXECUTION\n\n"
+        f"Du bist der Coder-Agent {roles['coder']}.\n"
+        f"Arbeitsverzeichnis: {project_root}\n"
+        "Du arbeitest DIREKT im Workspace und setzt den Boss-Auftrag um.\n"
+        "Ändere die Projektdateien im Workspace. Antworte nur als JSON.\n\n"
+        f"PLAN:\n{plan_text}\n\n"
+        f"BOSS SUMMARY:\n{dispatch.get('summary', '')}\n\n"
+        f"BOSS GOAL:\n{dispatch.get('goal', '')}\n\n"
+        f"EXPLIZITER CODER-PROMPT:\n{dispatch.get('coder_prompt', '')}\n\n"
+        f"AKZEPTANZKRITERIEN DIESES LOOPS:\n{json.dumps(done_when, ensure_ascii=False, indent=2)}\n\n"
+        f"VERIFIER-FOKUS ZUR ORIENTIERUNG:\n{json.dumps(verifier_focus, ensure_ascii=False, indent=2)}\n\n"
+        "ANTWORTE NUR ALS JSON:\n"
+        + json.dumps(schema, ensure_ascii=False, indent=2)
+    )
+
+
+def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict, coder_raw: str) -> str:
     schema = {
         "loop": loop,
         "status": "accepted|needs_fix|blocked",
-        "must_fix": ["..."] ,
+        "must_fix": ["..."],
         "findings": ["..."],
         "risk_level": "low|medium|high",
         "summary": "string",
     }
     return (
-        f"Prüfe Loop {loop}.\nPlan:\n{plan_text}\n\nCoder-Output:\n{coder_raw[:7000]}\n\n"
+        f"# LOOP {loop} - VERIFIER REVIEW\n\n"
+        f"Du bist der Verifier-Agent {roles['verifier']}.\n"
+        f"Arbeitsverzeichnis: {project_root}\n"
+        "Prüfe den TATSÄCHLICHEN Workspace und den Coder-Output.\n"
+        "Bewerte Vollständigkeit, Fehler, Risiken und Testabdeckung.\n\n"
+        f"PLAN:\n{plan_text}\n\n"
+        f"BOSS GOAL:\n{dispatch.get('goal', '')}\n\n"
+        f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
+        f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
+        f"CODER-OUTPUT:\n{coder_raw[:7000]}\n\n"
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
+        + json.dumps(schema, ensure_ascii=False, indent=2)
+    )
+
+
+def build_boss_review_prompt(
+    plan_text: str,
+    loop: int,
+    roles: dict,
+    project_root: Path,
+    dispatch_raw: str,
+    coder_raw: str,
+    verifier_raw: str,
+    protocol_recent: str,
+) -> str:
+    boss_name = boss_identity(roles['boss'])
+    schema = {
+        "loop": loop,
+        "status": "done|continue|blocked",
+        "summary": "string",
+        "decision": "string",
+        "changes_required": ["..."],
+        "next_goal": "string",
+        "notes": "string",
+    }
+    return (
+        f"# LOOP {loop} - BOSS REVIEW ({boss_name})\n\n"
+        f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
+        f"Arbeitsverzeichnis: {project_root}\n"
+        "Bewerte den abgeschlossenen Loop anhand von Boss-Dispatch, Coder-Output, Verifier-Review und Protokoll.\n"
+        "Setze status=done nur wenn das Arbeitspaket und der relevante Plan-Teil vollständig erfüllt sind.\n"
+        "Setze status=continue wenn weitere Arbeit nötig ist.\n"
+        "Setze status=blocked wenn der Loop nicht sicher fortgesetzt werden kann.\n\n"
+        f"PLAN:\n{plan_text}\n\n"
+        f"BOSS-DISPATCH:\n{dispatch_raw[:6000]}\n\n"
+        f"CODER-OUTPUT:\n{coder_raw[:6000]}\n\n"
+        f"VERIFIER-OUTPUT:\n{verifier_raw[:6000]}\n\n"
+        f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
+        "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
 
@@ -227,7 +336,7 @@ def boss_stop() -> None:
     subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
 
 
-def init_project(project_file: str, no_agents: bool = False, name: str | None = None, live: bool = True) -> None:
+def init_project(project_file: str, no_agents: bool = False, live: bool = True) -> None:
     cfg = load_cfg()
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
@@ -239,7 +348,7 @@ def init_project(project_file: str, no_agents: bool = False, name: str | None = 
     roles = cfg['roles']
     requirements = src.read_text(encoding='utf-8', errors='ignore')
 
-    tree = create_project_tree(Path('/root'), src, project_name_override=name)
+    tree = create_project_tree(src)
     project_root = tree['projectRoot']
 
     boss = agent_from_cfg(cfg, 'boss')
@@ -299,10 +408,18 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
     if not project_root.exists():
         raise SystemExit(f'Projekt-Root nicht gefunden: {project_root}')
 
-    req_path = Path(project_file)
+    req_path = Path(project_file).expanduser()
     if not req_path.is_absolute():
-        req_path = Path(cfg.get('lastProjectFile', project_file))
-    req_path = req_path.expanduser()
+        req_path = Path(cfg.get('lastProjectFile', project_file)).expanduser()
+    req_path = req_path.resolve()
+
+    if req_path.exists():
+        expected_root = req_path.parent.resolve()
+        if expected_root != project_root:
+            project_root = expected_root
+            cfg['lastProjectRoot'] = str(project_root)
+            cfg['lastProjectFile'] = str(req_path)
+            save_cfg(cfg)
 
     roles = cfg['roles']
     set_state({'status': 'running', 'started': ts(), 'projectRoot': str(project_root), 'roles': roles})
@@ -328,43 +445,82 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
     if live:
         open_boss_live(cfg, project_root, mode='code', attach=True)
 
-    for i in range(1, max_loops + 1):
-        append_protocol(project_root, 'boss', f'loop-{i}-dispatch', f"Boss orchestriert {roles['coder']} + {roles['verifier']}")
-        
-        # The Boss orchestrates the entire loop - sends prompts to the configured Coder and Verifier.
-        coding_prompt = build_coder_prompt(plan, i, roles)
-
-        # Run the configured Boss agent for orchestration.
-        boss_out = '[SKIPPED: no-agents mode]'
-        boss_json = None
-        if not no_agents:
+    if no_agents:
+        append_protocol(project_root, 'system', 'run-skip', 'no-agents mode aktiviert; Orchestrierung wurde nicht ausgeführt')
+    else:
+        for i in range(1, max_loops + 1):
+            dispatch_prompt = build_boss_dispatch_prompt(plan, i, roles, project_root, protocol_excerpt(project_root))
             try:
-                boss_out = run_agent(boss, coding_prompt, project_root, timeout=1800)
-                boss_json = extract_json(boss_out)
+                dispatch_raw = run_agent(boss, dispatch_prompt, project_root, timeout=1800)
             except Exception as e:
-                boss_out = f'[boss orchestration failed] {e}'
-        
-        # Log Boss output
-        (project_root / '.coder' / f'boss_loop_{i}.md').write_text(boss_out, encoding='utf-8')
-        if boss_json:
-            (project_root / '.coder' / f'boss_loop_{i}.json').write_text(json.dumps(boss_json, ensure_ascii=False, indent=2), encoding='utf-8')
-        with (project_root / '.coder' / 'boss_live.log').open('a', encoding='utf-8') as f:
-            f.write(f"\n[{ts()}] LOOP {i}\n{boss_out}\n")
-        
-        append_protocol(project_root, 'boss', f'loop-{i}-orchestration', (json.dumps(boss_json, ensure_ascii=False) if boss_json else boss_out[:2500]))
+                dispatch_raw = f'[boss dispatch failed] {e}'
+            dispatch_json = extract_json(dispatch_raw)
+            write_loop_artifacts(project_root, 'boss_dispatch', i, dispatch_raw, dispatch_json)
+            append_agent_log(project_root, 'boss_live.log', f'LOOP {i} DISPATCH', dispatch_raw)
+            append_protocol(project_root, 'boss', f'loop-{i}-dispatch', json.dumps(dispatch_json, ensure_ascii=False) if dispatch_json else dispatch_raw[:2500])
 
-        # Check if the Boss indicates the work is done
-        accepted = False
-        if boss_json:
-            status = str(boss_json.get('status', '')).lower()
-            accepted = status == 'done' and not boss_json.get('changes', [])
-            # If there are changes, there are still things to do
-            if boss_json.get('changes'):
-                accepted = False
-        
-        if accepted or not boss_json:
-            append_protocol(project_root, 'boss', f'loop-{i}-accepted', 'Projekt abgeschlossen')
-            break
+            if not dispatch_json:
+                append_protocol(project_root, 'system', f'loop-{i}-blocked', 'Boss-Dispatch lieferte kein parsebares JSON')
+                break
+
+            dispatch_status = str(dispatch_json.get('status', '')).lower()
+            if dispatch_status == 'done':
+                append_protocol(project_root, 'boss', f'loop-{i}-accepted', dispatch_json.get('summary') or 'Projekt abgeschlossen')
+                break
+            if dispatch_status == 'blocked':
+                append_protocol(project_root, 'boss', f'loop-{i}-blocked', dispatch_json.get('notes') or dispatch_json.get('summary') or 'Boss meldet Blocker')
+                break
+
+            coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json)
+            try:
+                coder_raw = run_agent(coder, coder_prompt, project_root, timeout=1800)
+            except Exception as e:
+                coder_raw = f'[coder execution failed] {e}'
+            coder_json = extract_json(coder_raw)
+            write_loop_artifacts(project_root, 'coder_loop', i, coder_raw, coder_json)
+            append_agent_log(project_root, 'coder_live.log', f'LOOP {i}', coder_raw)
+            append_protocol(project_root, 'coder', f'loop-{i}-result', json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500])
+
+            verifier_prompt = build_verifier_prompt(plan, i, roles, project_root, dispatch_json, coder_raw)
+            try:
+                verifier_raw = run_agent(verifier, verifier_prompt, project_root, timeout=1800)
+            except Exception as e:
+                verifier_raw = f'[verifier execution failed] {e}'
+            verifier_json = extract_json(verifier_raw)
+            write_loop_artifacts(project_root, 'verifier_loop', i, verifier_raw, verifier_json)
+            append_agent_log(project_root, 'verifier_live.log', f'LOOP {i}', verifier_raw)
+            append_protocol(project_root, 'verifier', f'loop-{i}-review', json.dumps(verifier_json, ensure_ascii=False) if verifier_json else verifier_raw[:2500])
+
+            review_prompt = build_boss_review_prompt(
+                plan,
+                i,
+                roles,
+                project_root,
+                dispatch_raw,
+                coder_raw,
+                verifier_raw,
+                protocol_excerpt(project_root),
+            )
+            try:
+                review_raw = run_agent(boss, review_prompt, project_root, timeout=1800)
+            except Exception as e:
+                review_raw = f'[boss review failed] {e}'
+            review_json = extract_json(review_raw)
+            write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))
+            append_agent_log(project_root, 'boss_live.log', f'LOOP {i} REVIEW', review_raw)
+            append_protocol(project_root, 'boss', f'loop-{i}-review', json.dumps(review_json, ensure_ascii=False) if review_json else review_raw[:2500])
+
+            if not review_json:
+                append_protocol(project_root, 'system', f'loop-{i}-blocked', 'Boss-Review lieferte kein parsebares JSON')
+                break
+
+            review_status = str(review_json.get('status', '')).lower()
+            if review_status == 'done':
+                append_protocol(project_root, 'boss', f'loop-{i}-accepted', review_json.get('summary') or 'Projekt abgeschlossen')
+                break
+            if review_status == 'blocked':
+                append_protocol(project_root, 'boss', f'loop-{i}-blocked', review_json.get('decision') or review_json.get('summary') or 'Boss meldet Blocker')
+                break
 
     set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
     append_protocol(project_root, 'system', 'run-finished', 'Run abgeschlossen')
@@ -545,7 +701,6 @@ def main() -> None:
     s_init = sub.add_parser('init')
     s_init.add_argument('project_file')
     s_init.add_argument('--no-agents', action='store_true')
-    s_init.add_argument('--name', default=None)
     s_init.add_argument('--no-live', action='store_true')
 
     s_run = sub.add_parser('run')
@@ -590,7 +745,7 @@ def main() -> None:
         from .wizard import run_wizard
         run_wizard(strict=not a.no_strict); return
     if a.cmd == 'init':
-        init_project(a.project_file, a.no_agents, a.name, live=not a.no_live); return
+        init_project(a.project_file, a.no_agents, live=not a.no_live); return
     if a.cmd == 'run':
         run(a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'code':

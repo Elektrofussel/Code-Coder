@@ -10,9 +10,9 @@ def slugify(name: str) -> str:
     return s or 'projekt'
 
 
-def create_project_tree(base_root: Path, project_file: Path, project_name_override: str | None = None) -> dict:
-    project_name = slugify(project_name_override) if project_name_override else slugify(project_file.name)
-    root = base_root / project_name
+def create_project_tree(project_file: Path) -> dict:
+    root = project_file.parent.resolve()
+    project_name = slugify(root.name)
     coder_dir = root / 'Coder'
     verifier_dir = root / 'Verifier'
     root.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- `coder init` uses the directory of `Projekt.md` as the workspace root instead of creating `/root/<slug>`
+- `coder run` now executes a real Boss Dispatch -> Coder -> Verifier -> Boss Review loop
+- Loop artifacts are persisted separately for boss dispatch/review, coder, and verifier
+- MiniMax provider env/model settings are now injected when the verifier runs
 - Wizard recommends and defaults to `claude` as Boss/Planner again
 - Claude invocations now pin the model to `claude-opus-4-6` by default, with runtime fallback for older configs
 - Removed the misleading claim that Claude Code cannot act as Boss

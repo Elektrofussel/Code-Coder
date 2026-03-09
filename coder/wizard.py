@@ -231,6 +231,7 @@ def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: st
 
 def configure_minimax_provider() -> dict:
     base = ask('MiniMax base URL', 'https://api.minimax.io/anthropic')
+    model = ask('MiniMax model', 'MiniMax-M2.1')
     key = ''
     while not key.strip():
         key = ask_secret('MiniMax API Key')
@@ -252,6 +253,7 @@ def configure_minimax_provider() -> dict:
     return {
         'mode': 'claude_provider',
         'cmd': 'claude',
+        'model': model,
         'available': True,
         'oauthReady': ok,
         'providerConfigured': ok,

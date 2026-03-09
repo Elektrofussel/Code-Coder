@@ -7,8 +7,8 @@
 ## Features
 
 - Rollenmodell: **Boss / Coder / Verifier**
-- `coder init <datei.md>`: Boss-getriebene Initialisierung
-- `coder code` / `coder run`: Iterative Coding-Loops
+- `coder init <datei.md>`: Boss-getriebene Initialisierung im Verzeichnis der Projektdatei
+- `coder code` / `coder run`: Boss→Coder→Verifier→Boss-Loops
 - Persistente Live-Boss-Session via tmux (`boss`, `attach`, `stop`)
 - JSON-orientierte Agent-Ausgaben (deterministischer)
 - Append-only Journal: `Projekt-Plan.md`
@@ -76,10 +76,10 @@ Empfohlene Rollen:
 
 ### Init
 ```bash
-coder init <anforderung.md> [--name projekt-name] [--no-agents] [--no-live]
+coder init <anforderung.md> [--no-agents] [--no-live]
 ```
 - liest Anforderungen
-- erstellt Projekt unter `/root/<slug|name>`
+- nutzt das Verzeichnis der angegebenen Datei als Projekt-Workspace
 - erzeugt Steuerstruktur:
   - `Coder/AGENTS.md`
   - `Coder/BOSS_ASSIGNMENT.md`
@@ -93,8 +93,8 @@ coder init <anforderung.md> [--name projekt-name] [--no-agents] [--no-live]
 coder code [--max-loops 3] [--no-agents] [--no-live]
 coder run  [--max-loops 3] [--no-agents] [--no-live]
 ```
-- führt Loops Coder→Verifier aus
-- schreibt Outputs nach `.coder/`
+- führt pro Loop den Ablauf Boss Dispatch → Coder → Verifier → Boss Review aus
+- schreibt alle Outputs nach `.coder/`
 - protokolliert append-only in `Projekt-Plan.md`
 
 ### Boss Session
@@ -146,6 +146,8 @@ Designziel: **nur anhängen**, nie ändern/löschen.
 Agenten werden auf strukturierte JSON-Antworten gepromptet.
 Falls parsebar, werden JSON-Dateien abgelegt:
 - `.coder/boss_init.json`
+- `.coder/boss_dispatch_<n>.json`
+- `.coder/boss_review_<n>.json`
 - `.coder/coder_loop_<n>.json`
 - `.coder/verifier_loop_<n>.json`
 
