@@ -111,7 +111,15 @@ def build_coder_prompt(plan_text: str, step_index: int) -> str:
         "notes": "string",
     }
     return (
-        f"Arbeite Loop {step_index} des Plans ab.\nPlan:\n{plan_text}\n\n"
+        f"ARBEITE ALLE NOCH NICHT ABGESCHLOSSENEN SCHRITTE DES PLANS AB.\n"
+        f"Loop {step_index}: Implementiere ALLE remaining steps (S1, S2, S3, ...) jetzt.\n\n"
+        f"Plan:\n{plan_text}\n\n"
+        "WICHTIG:\n"
+        "- Implementiere ALLE Schritte des Plans in diesem Loop\n"
+        "- Erstelle alle Dateien mit korrektem Inhalt\n"
+        "- Setze Ausführungsrechte (chmod +x)\n"
+        "- Teste die Implementierungen\n"
+        "- Dokumentiere jeden Schritt APPEND-ONLY in Projekt-Plan.md\n\n"
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
