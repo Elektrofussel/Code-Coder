@@ -162,6 +162,55 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
     raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
 
 
+def _is_project_file(path: Path, workdir: Path) -> bool:
+    try:
+        rel = path.relative_to(workdir)
+    except ValueError:
+        return False
+    parts = rel.parts
+    if not parts:
+        return False
+    if parts[0] in ('.coder', 'Coder', 'Verifier', '.git', '.claude', '.codex'):
+        return False
+    if path.name.startswith('codex-last-'):
+        return False
+    return path.is_file()
+
+
+def _workspace_fingerprint(workdir: Path) -> dict[str, tuple[int, int]]:
+    fingerprint: dict[str, tuple[int, int]] = {}
+    for path in workdir.rglob('*'):
+        if not _is_project_file(path, workdir):
+            continue
+        stat = path.stat()
+        fingerprint[str(path.relative_to(workdir))] = (stat.st_size, stat.st_mtime_ns)
+    return fingerprint
+
+
+def _workspace_changes(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]]) -> list[str]:
+    changes: list[str] = []
+    for rel, meta in after.items():
+        if rel not in before:
+            changes.append(f'created {rel}')
+        elif before[rel] != meta:
+            changes.append(f'modified {rel}')
+    for rel in before:
+        if rel not in after:
+            changes.append(f'deleted {rel}')
+    return changes
+
+
+def _synthesize_codex_result(changes: list[str], reason: str) -> str:
+    payload = {
+        'status': 'implemented' if changes else 'blocked',
+        'changes': changes,
+        'tests': [],
+        'summary': 'Codex hat den Workspace verändert, aber keinen sauberen Abschluss-Output geliefert.' if changes else 'Codex lieferte keinen Abschluss-Output und keine Änderungen.',
+        'notes': reason,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
 def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
     prefix = build_cmd(agent)
     env = build_env(agent)
@@ -176,6 +225,7 @@ def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int =
         ]
         for cmd in variants:
             try:
+                before = _workspace_fingerprint(workdir)
                 if out_path.exists():
                     out_path.write_text('', encoding='utf-8')
                 p = subprocess.run(
@@ -188,11 +238,21 @@ def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int =
                     env=env,
                 )
                 final_message = out_path.read_text(encoding='utf-8', errors='ignore').strip() if out_path.exists() else ''
+                after = _workspace_fingerprint(workdir)
+                changes = _workspace_changes(before, after)
                 if p.returncode == 0 and final_message:
                     return final_message
                 if p.returncode == 0 and (p.stdout.strip() or p.stderr.strip()):
                     return (p.stdout + '\n' + p.stderr).strip()
+                if changes:
+                    return _synthesize_codex_result(changes, f'Codex exit without final output: rc={p.returncode}')
                 last_err = f"rc={p.returncode} {(p.stderr or p.stdout)[-400:]}"
+            except subprocess.TimeoutExpired as e:
+                after = _workspace_fingerprint(workdir)
+                changes = _workspace_changes(before, after)
+                if changes:
+                    return _synthesize_codex_result(changes, f'Codex timeout after workspace changes: {changes}')
+                last_err = f'timeout: {e}'
             except Exception as e:
                 last_err = str(e)
     finally:

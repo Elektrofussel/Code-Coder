@@ -1,4 +1,5 @@
 from pathlib import Path
+import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ from coder.orchestrator import (
     doctor_suggestions,
     normalize_review_result,
     provider_probe,
+    run_verifier_with_retry,
     role_validation_error,
 )
 from coder.adapters import AgentSpec
@@ -74,6 +76,27 @@ class OrchestratorHelpersTest(TestCase):
             {'status': 'done', 'changes_required': ['ignored']},
         )
         self.assertEqual(items, [])
+
+    @patch('coder.orchestrator.run_agent')
+    def test_verifier_retry_uses_compact_second_prompt(self, run_agent_mock) -> None:
+        run_agent_mock.side_effect = [RuntimeError('timeout'), '{"status":"accepted","summary":"ok"}']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'README.md').write_text('Hallo', encoding='utf-8')
+            raw, parsed = run_verifier_with_retry(
+                AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.1'),
+                'PLAN',
+                1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {'status': 'implemented'},
+                ['open item'],
+            )
+        self.assertEqual(parsed['status'], 'accepted')
+        self.assertIn('accepted', raw)
+        self.assertEqual(run_agent_mock.call_count, 2)
 
 
 if __name__ == '__main__':

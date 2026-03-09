@@ -119,6 +119,31 @@ def protocol_excerpt(project_root: Path, limit: int = 8000) -> str:
     return text[-limit:]
 
 
+def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: int = 160) -> str:
+    rows: list[str] = []
+    skip_roots = {'.coder', 'Coder', 'Verifier', '.git', '.claude', '.codex'}
+    for path in sorted(project_root.rglob('*')):
+        try:
+            rel = path.relative_to(project_root)
+        except ValueError:
+            continue
+        if not rel.parts:
+            continue
+        if rel.parts[0] in skip_roots or not path.is_file():
+            continue
+        snippet = path.read_text(encoding='utf-8', errors='ignore')[:preview_bytes].replace('\n', '\\n')
+        rows.append(f'- {rel} | {snippet}')
+        if len(rows) >= limit:
+            break
+    return '\n'.join(rows) if rows else '(keine Projektdateien gefunden)'
+
+
+def compact_agent_output(parsed: dict | None, raw: str, limit: int = 1800) -> str:
+    if parsed:
+        return json.dumps(parsed, ensure_ascii=False, indent=2)[:limit]
+    return raw[:limit]
+
+
 def append_agent_log(project_root: Path, log_file: str, section: str, content: str) -> None:
     path = project_root / '.coder' / log_file
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,7 +387,17 @@ def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project
     )
 
 
-def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict, coder_raw: str, open_items: list[str]) -> str:
+def build_verifier_prompt(
+    plan_text: str,
+    loop: int,
+    roles: dict,
+    project_root: Path,
+    dispatch: dict,
+    coder_raw: str,
+    coder_json: dict | None,
+    open_items: list[str],
+    compact: bool = False,
+) -> str:
     schema = {
         "loop": loop,
         "status": "accepted|needs_fix|blocked",
@@ -371,6 +406,8 @@ def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: 
         "risk_level": "low|medium|high",
         "summary": "string",
     }
+    coder_section = compact_agent_output(coder_json, coder_raw, limit=1000 if compact else 2200)
+    workspace_section = workspace_snapshot_text(project_root, limit=8 if compact else 12, preview_bytes=120 if compact else 180)
     return (
         f"# LOOP {loop} - VERIFIER REVIEW\n\n"
         f"Du bist der Verifier-Agent {roles['verifier']}.\n"
@@ -382,7 +419,8 @@ def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: 
         f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
         f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
-        f"CODER-OUTPUT:\n{coder_raw[:7000]}\n\n"
+        f"WORKSPACE-SNAPSHOT:\n{workspace_section}\n\n"
+        f"CODER-OUTPUT:\n{coder_section}\n\n"
         "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
         "- Findings und must_fix nur als Klartextlisten.\n\n"
@@ -412,6 +450,7 @@ def build_boss_review_prompt(
         "next_goal": "string",
         "notes": "string",
     }
+    workspace_section = workspace_snapshot_text(project_root, limit=10, preview_bytes=160)
     return (
         f"# LOOP {loop} - BOSS REVIEW ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -428,6 +467,7 @@ def build_boss_review_prompt(
         f"BOSS-DISPATCH:\n{dispatch_raw[:6000]}\n\n"
         f"CODER-OUTPUT:\n{coder_raw[:6000]}\n\n"
         f"VERIFIER-OUTPUT:\n{verifier_raw[:6000]}\n\n"
+        f"WORKSPACE-SNAPSHOT:\n{workspace_section}\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
         f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
@@ -463,6 +503,40 @@ def run_coder_with_fallback(cfg: dict, project_root: Path, loop: int, prompt: st
             append_protocol(project_root, 'system', f'coder-fallback-{loop}', f'Wechsle von {primary_name} auf {fallback_name}')
 
     return last_raw, last_json, last_agent
+
+
+def run_verifier_with_retry(
+    verifier: AgentSpec,
+    plan: str,
+    loop: int,
+    roles: dict,
+    project_root: Path,
+    dispatch_json: dict,
+    coder_raw: str,
+    coder_json: dict | None,
+    open_items: list[str],
+) -> tuple[str, dict | None]:
+    prompts = [
+        build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=False),
+        build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=True),
+    ]
+    last_raw = ''
+    last_json: dict | None = None
+    last_error = ''
+    for idx, prompt in enumerate(prompts, start=1):
+        timeout = 240 if idx == 1 else 120
+        try:
+            raw = run_agent(verifier, prompt, project_root, timeout=timeout)
+            parsed = extract_json(raw)
+            if parsed:
+                return raw, parsed
+            last_raw, last_json = raw, parsed
+            last_error = 'Verifier lieferte kein parsebares JSON'
+        except Exception as e:
+            last_raw = f'[verifier execution failed] {e}'
+            last_error = str(e)
+        append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', last_error)
+    return last_raw, last_json
 
 
 def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str, assignment: str, boss_raw: str) -> None:
@@ -689,7 +763,6 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
             append_agent_log(project_root, 'coder_live.log', f'LOOP {i} [{coder_used}]', coder_raw)
             append_protocol(project_root, 'coder', f'loop-{i}-result', f"agent={coder_used}\n" + (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500]))
 
-            verifier_prompt = build_verifier_prompt(plan, i, roles, project_root, dispatch_json, coder_raw, open_items)
             write_handoff(
                 project_root,
                 roles['verifier'],
@@ -699,11 +772,17 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 f"Verifier focus:\n{pending_items_text(dispatch_json.get('verifier_focus') or [])}\n\n"
                 f"Open items:\n{pending_items_text(open_items)}\n",
             )
-            try:
-                verifier_raw = run_agent(verifier, verifier_prompt, project_root, timeout=1800)
-            except Exception as e:
-                verifier_raw = f'[verifier execution failed] {e}'
-            verifier_json = extract_json(verifier_raw)
+            verifier_raw, verifier_json = run_verifier_with_retry(
+                verifier,
+                plan,
+                i,
+                roles,
+                project_root,
+                dispatch_json,
+                coder_raw,
+                coder_json,
+                open_items,
+            )
             write_loop_artifacts(project_root, 'verifier_loop', i, verifier_raw, verifier_json)
             append_agent_log(project_root, 'verifier_live.log', f'LOOP {i}', verifier_raw)
             append_protocol(project_root, 'verifier', f'loop-{i}-review', json.dumps(verifier_json, ensure_ascii=False) if verifier_json else verifier_raw[:2500])
