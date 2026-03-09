@@ -5,12 +5,15 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+DEFAULT_CLAUDE_MODEL = 'claude-opus-4-6'
+
 
 @dataclass
 class AgentSpec:
     name: str
     cmd: str
     yolo_flags: str = ''
+    model: str = ''
 
 
 def is_available(cmd: str) -> bool:
@@ -34,11 +37,15 @@ def flag_list(flags: str) -> list[str]:
 def build_cmd(agent: AgentSpec) -> list[str]:
     import os
     flags = flag_list(agent.yolo_flags)
+    model = agent.model or (DEFAULT_CLAUDE_MODEL if agent.name == 'claude' else '')
     # Claude Code blocks --dangerously-skip-permissions when running as root
     if os.geteuid() == 0 and agent.name == 'claude' and '--dangerously-skip-permissions' in flags:
         flags = [f for f in flags if f != '--dangerously-skip-permissions']
         print(f"[adapter] root detected: removed --dangerously-skip-permissions from {agent.name}")
-    return [agent.cmd] + flags
+    cmd = [agent.cmd]
+    if model:
+        cmd.extend(['--model', model])
+    return cmd + flags
 
 
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:

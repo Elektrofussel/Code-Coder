@@ -1,6 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
 from datetime import datetime
+from .adapters import DEFAULT_CLAUDE_MODEL
 
 try:
     from rich.console import Console
@@ -49,6 +50,7 @@ def print_agent_table(agents: dict) -> None:
     t = Table(title="Agent Status", box=box.SIMPLE_HEAVY)
     t.add_column("Agent", style="bold")
     t.add_column("Command")
+    t.add_column("Model")
     t.add_column("Available")
     t.add_column("OAuth Ready")
     t.add_column("YOLO Flags")
@@ -56,6 +58,7 @@ def print_agent_table(agents: dict) -> None:
         t.add_row(
             name,
             str(a.get("cmd", "")),
+            str(a.get("model", DEFAULT_CLAUDE_MODEL if name == "claude" else "")),
             status_chip(bool(a.get("available"))),
             status_chip(a.get("oauthReady") if "oauthReady" in a else None),
             str(a.get("yoloFlags", "")),

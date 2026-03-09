@@ -65,8 +65,14 @@ coder setup --wizard --no-strict
 Konfiguriert:
 - Workspace
 - Agent-Kommandos (Claude/Codex/MiniMax)
+- Claude-Modell (Standard: `claude-opus-4-6`)
 - YOLO-Flags je Agent
 - Rollenverteilung (boss/coder/verifier)
+
+Empfohlene Rollen:
+- Boss: `claude` (Claude Code mit Modell `claude-opus-4-6`)
+- Coder: `codex`
+- Verifier: `minimax`
 
 ### Init
 ```bash
@@ -154,7 +160,7 @@ Bei nicht-parsebaren Antworten greift Fallback auf Textartefakte.
 coder setup --wizard --no-strict` zeigt Login-Hints).
 2. Für Live-Betrieb tmux installiert halten.
 3. Rollen bewusst setzen:
-   - Boss: Planung/Steuerung
+   - Boss: Planung/Steuerung, empfohlen `claude` mit `claude-opus-4-6`
    - Coder: Umsetzung
    - Verifier: Qualitätssicherung
 4. Für reproduzierbare Läufe `Projekt-Plan.md` im Projekt behalten.
@@ -225,6 +231,12 @@ Der Wizard kann:
 - **separate OAuth/Device-Login-Flows pro Agent** starten (kein API-Key-Zwang)
 - Rollen + YOLO-Flags speichern
 - Boss-Rollenbrief erzeugen: `<workspace>/.coder/BOSS_ROLE.md`
+
+Standard-Empfehlung im Wizard:
+- Boss = `claude`
+- Claude model = `claude-opus-4-6`
+- Coder = `codex`
+- Verifier = `minimax`
 
 
 ## OpenClaw-ähnliches Setup-Modell

@@ -10,7 +10,7 @@ import tty
 from pathlib import Path
 
 from .config import load_cfg, save_cfg
-from .adapters import login_hint
+from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
 from .ui import print_header, print_agent_table, print_kv
 
 
@@ -182,9 +182,10 @@ def interactive_login(agent: str, login_cmd: str) -> tuple[bool, str]:
     return ok, f'rc={rc}'
 
 
-def default_probe(agent: str, cmd: str) -> str:
+def default_probe(agent: str, cmd: str, model: str = '') -> str:
     if agent == 'claude':
-        return f"{cmd} -p 'Reply exactly: OK'"
+        model_flag = f" --model {model}" if model else ''
+        return f"{cmd}{model_flag} -p 'Reply exactly: OK'"
     if agent == 'codex':
         return f"tmp=$(mktemp -d); cd $tmp; git init -q; {cmd} exec 'Reply exactly: OK'"
     return 'echo OK'
@@ -289,6 +290,7 @@ def run_wizard(strict: bool = True) -> None:
     auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
     claude_cmd = ask('Claude command', cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude'))
+    claude_model = ask('Claude model', cfg.get('agents', {}).get('claude', {}).get('model', DEFAULT_CLAUDE_MODEL))
     codex_cmd = ask('Codex command', cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex'))
 
     # Auto-adjust Claude YOLO flags when running as root
@@ -296,20 +298,19 @@ def run_wizard(strict: bool = True) -> None:
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
 
-    # Boss must be Codex (works non-interactively), Coder=Codex, Verifier=MiniMax
-    # Claude CLI doesn't support non-interactive prompts reliably
-    boss = choose('Boss/Planner (Codex - Claude CLI hat keine non-interactive Prompts)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'codex'))
-    coder = choose('Coder (Codex)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
-    verifier = choose('Verifier (MiniMax)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
+    # Recommended default stack: Claude as Boss/Planner, Codex as Coder, MiniMax as Verifier.
+    boss = choose('Boss/Planner (empfohlen: claude / Opus 4.6)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
+    coder = choose('Coder (empfohlen: codex)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
+    verifier = choose('Verifier (empfohlen: minimax)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
 
     claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
     codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
 
-    claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd)))
+    claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
     codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
 
     agents = {
-        'claude': {'cmd': claude_cmd, 'yoloFlags': claude_yolo},
+        'claude': {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo},
         'codex': {'cmd': codex_cmd, 'yoloFlags': codex_yolo},
         'minimax': {'yoloFlags': ''},
     }

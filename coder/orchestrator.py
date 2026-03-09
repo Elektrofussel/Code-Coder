@@ -7,7 +7,7 @@ import subprocess
 from datetime import datetime
 from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
-from .adapters import AgentSpec, run_agent, build_cmd
+from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd
 from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
 
@@ -20,6 +20,16 @@ def ts() -> str:
 
 def log(msg: str) -> None:
     append_log(f"[{ts()}] {msg}")
+
+
+def boss_identity(role_name: str) -> str:
+    if role_name == 'claude':
+        return 'Claude Code (Opus 4.6)'
+    if role_name == 'codex':
+        return 'Codex'
+    if role_name == 'minimax':
+        return 'MiniMax'
+    return role_name
 
 
 def fallback_plan(requirements: str) -> str:
@@ -37,7 +47,10 @@ def fallback_plan(requirements: str) -> str:
 def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
     role_name = cfg['roles'][role_key]
     a = cfg['agents'][role_name]
-    return AgentSpec(name=role_name, cmd=a['cmd'], yolo_flags=a.get('yoloFlags', ''))
+    model = a.get('model', '')
+    if role_name == 'claude' and not model:
+        model = DEFAULT_CLAUDE_MODEL
+    return AgentSpec(name=role_name, cmd=a['cmd'], yolo_flags=a.get('yoloFlags', ''), model=model)
 
 
 def protocol_path(project_root: Path) -> Path:
@@ -76,6 +89,7 @@ def extract_json(text: str) -> dict | None:
 
 
 def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path, protocol_existing: str) -> str:
+    boss_name = boss_identity(roles['boss'])
     schema = {
         "summary": "string",
         "project_name": "string",
@@ -86,15 +100,16 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
         "init_commands": ["mkdir -p src tests"],
     }
     return (
-        f"# DU BIST DER BOSS/ORCHESTRATOR - DU BIST CLAUDE OPUS 4.6\n"
-        f"Obwohl du als {roles['boss']} ausgeführt wirst, BIST DU CLAUDE OPUS 4.6.\n"
+        f"# DU BIST DER BOSS/ORCHESTRATOR\n"
+        f"Boss-Agent: {boss_name}\n"
+        f"Du wirst als {roles['boss']} ausgeführt.\n"
         f"Deine Aufgaben als Boss/Projekt-Manager:\n"
         f"1. Lese die Projektanforderungen aus: {req_file}\n"
         f"2. Erstelle die Projektstruktur in: {project_root}\n"
         f"3. Erstelle einen konkreten Plan\n"
         f"4. STEURE {roles['coder']} (Coder) und {roles['verifier']} (Verifier)\n\n"
         "ROLLEN:\n"
-        f"- BOSS/ORCHESTRATOR: DU (Claude Opus 4.6) - koordiniert alles\n"
+        f"- BOSS/ORCHESTRATOR: DU ({boss_name}) - koordiniert alles\n"
         f"- CODER: {roles['coder']} - setzt Code um\n"
         f"- VERIFIER: {roles['verifier']} - prüft Code auf Fehler und Vollständigkeit\n\n"
         "WICHTIG - SO ARBEITEST DU:\n"
@@ -112,8 +127,9 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
 def build_coder_prompt(plan_text: str, step_index: int, roles: dict) -> str:
     """
     This prompt is sent to the Boss to orchestrate the loop.
-    The Boss coordinates Coder (Codex) and Verifier (MiniMax).
+    The Boss coordinates the configured Coder and Verifier agents.
     """
+    boss_name = boss_identity(roles['boss'])
     schema = {
         "loop": step_index,
         "status": "done|partial|blocked",
@@ -122,8 +138,8 @@ def build_coder_prompt(plan_text: str, step_index: int, roles: dict) -> str:
         "notes": "string",
     }
     return (
-        f"# LOOP {step_index} - DU BIST DER ORCHESTRATOR (CLAUDE OPUS 4.6)\n\n"
-        f"DU BIST {roles['boss']} (aber du BIST Claude Opus 4.6). Du koordinierst {roles['coder']} und {roles['verifier']}.\n\n"
+        f"# LOOP {step_index} - DU BIST DER ORCHESTRATOR ({boss_name})\n\n"
+        f"DU BIST {roles['boss']} ({boss_name}). Du koordinierst {roles['coder']} und {roles['verifier']}.\n\n"
         f"Plan (folgende Schritte umsetzen):\n{plan_text}\n\n"
         "DEINE AUFGABEN IN DIESEM LOOP:\n"
         f"1. Implementiere die Steps mit {roles['coder']} (bash commands)\n"
@@ -313,12 +329,12 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
         open_boss_live(cfg, project_root, mode='code', attach=True)
 
     for i in range(1, max_loops + 1):
-        append_protocol(project_root, 'boss', f'loop-{i}-dispatch', 'Boss orchestriert Codex + MiniMax')
+        append_protocol(project_root, 'boss', f'loop-{i}-dispatch', f"Boss orchestriert {roles['coder']} + {roles['verifier']}")
         
-        # The Boss orchestrates the entire loop - sends prompts to Coder and Verifier
+        # The Boss orchestrates the entire loop - sends prompts to the configured Coder and Verifier.
         coding_prompt = build_coder_prompt(plan, i, roles)
 
-        # Run the Boss (Claude) which will orchestrate Codex and MiniMax
+        # Run the configured Boss agent for orchestration.
         boss_out = '[SKIPPED: no-agents mode]'
         boss_json = None
         if not no_agents:
@@ -416,8 +432,9 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         a = agents.get(name, {})
         cmd = a.get('cmd')
         yf = a.get('yoloFlags','')
+        model = a.get('model', DEFAULT_CLAUDE_MODEL if name == 'claude' else '')
         avail = subprocess.call(['bash','-lc', f'command -v {cmd} >/dev/null 2>&1']) == 0 if cmd else False
-        print(f"agent.{name}: cmd={cmd} | available={avail} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}")
+        print(f"agent.{name}: cmd={cmd} | model={model or '-'} | available={avail} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}")
         if not cmd:
             issues.append(f'agent.{name}.cmd missing')
         if not a.get('oauthReady', False):
