@@ -17,6 +17,8 @@ from .ui import print_header, print_agent_table, print_kv
 
 CODEX_CFG = Path.home() / '.codex' / 'config.toml'
 ZAI_PROFILE = 'zai'
+MINIMAX_MODELS = ['MiniMax-M2.5', 'MiniMax-M2.1']
+ZAI_MODELS = ['glm-5', 'glm-4.7', 'glm-4.5']
 
 
 def has_whiptail() -> bool:
@@ -82,6 +84,72 @@ def choose(prompt: str, options: list[str], default: str) -> str:
         v = (p.stdout or '').strip()
         return v if v in options else default
     return ask(prompt, default)
+
+
+def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
+    choices = options[:]
+    if default and default not in choices:
+        choices.insert(0, default)
+    if has_whiptail():
+        return choose(prompt, choices, default if default in choices else choices[0])
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return ask(prompt, default if default else choices[0])
+
+    idx = choices.index(default) if default in choices else 0
+    hint = 'Pfeiltasten waehlen, Enter bestaetigt.'
+    lines = 2 + len(choices)
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    first = True
+
+    def render() -> None:
+        nonlocal first
+        if not first:
+            sys.stdout.write(f'\x1b[{lines}A')
+        for line_no in range(lines):
+            sys.stdout.write('\x1b[2K')
+            if line_no == 0:
+                sys.stdout.write(prompt + '\n')
+            elif line_no <= len(choices):
+                opt = choices[line_no - 1]
+                prefix = '> ' if (line_no - 1) == idx else '  '
+                sys.stdout.write(f'{prefix}{opt}\n')
+            else:
+                sys.stdout.write(hint + '\n')
+        sys.stdout.flush()
+        first = False
+
+    try:
+        tty.setraw(fd)
+        sys.stdout.write('\x1b[?25l')
+        while True:
+            render()
+            ch = sys.stdin.read(1)
+            if ch in ('\n', '\r'):
+                sys.stdout.write('\x1b[?25h')
+                sys.stdout.flush()
+                return choices[idx]
+            if ch == '\x03':
+                raise KeyboardInterrupt
+            if ch in ('k', 'K'):
+                idx = (idx - 1) % len(choices)
+                continue
+            if ch in ('j', 'J'):
+                idx = (idx + 1) % len(choices)
+                continue
+            if ch == '\x1b':
+                nxt = sys.stdin.read(1)
+                if nxt != '[':
+                    continue
+                arrow = sys.stdin.read(1)
+                if arrow == 'A':
+                    idx = (idx - 1) % len(choices)
+                elif arrow == 'B':
+                    idx = (idx + 1) % len(choices)
+    finally:
+        sys.stdout.write('\x1b[?25h')
+        sys.stdout.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
 def run_with_loader(cmd: list[str], title: str) -> int:
@@ -280,7 +348,11 @@ def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: st
 
 def configure_minimax_provider() -> dict:
     base = ask('MiniMax base URL', 'https://api.minimax.io/anthropic')
-    model = ask('MiniMax model', 'MiniMax-M2.1')
+    model = choose_with_arrows(
+        'MiniMax Modell auswaehlen',
+        MINIMAX_MODELS,
+        cfg_model('minimax', 'MiniMax-M2.1'),
+    )
     key = ''
     while not key.strip():
         key = ask_secret('MiniMax API Key')
@@ -333,7 +405,11 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool) -> dict:
         return st
 
     base = ask('z.ai base URL', 'https://api.z.ai/api/coding/paas/v4')
-    model = ask('z.ai model', 'glm-5')
+    model = choose_with_arrows(
+        'z.ai Modell auswaehlen',
+        ZAI_MODELS,
+        cfg_model('zai', 'glm-5'),
+    )
     key = ''
     while not key.strip():
         key = ask_secret('z.ai API Key')
@@ -378,6 +454,11 @@ def write_boss_role_brief(workspace: Path, boss: str, coder: str, verifier: str)
     return p
 
 
+def cfg_model(agent: str, fallback: str) -> str:
+    cfg = load_cfg()
+    return cfg.get('agents', {}).get(agent, {}).get('model', fallback)
+
+
 def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
     print_header('coder setup --wizard', 'full onboarding with recovery + provider mode')
@@ -413,7 +494,6 @@ def run_wizard(strict: bool = True) -> None:
 
     claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
     codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
-    enable_zai = ask_yes_no('z.ai / GLM-5 als Fallback-Coder einrichten?', bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})))
 
     agents = {
         'claude': {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo},
@@ -423,7 +503,15 @@ def run_wizard(strict: bool = True) -> None:
 
     agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
     agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))
+
+    print('\n--- MiniMax setup ---')
     agents['minimax'].update(configure_minimax_provider())
+
+    print('\n--- z.ai setup ---')
+    enable_zai = ask_yes_no(
+        'z.ai als Fallback-Coder einrichten?',
+        bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})),
+    )
     if enable_zai:
         agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
 
