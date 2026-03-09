@@ -136,6 +136,91 @@ def write_loop_artifacts(project_root: Path, stem: str, loop: int, raw: str, par
             (coder_dir / f'{name}_{loop}.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
+def loop_state_path(project_root: Path) -> Path:
+    return project_root / '.coder' / 'loop_state.json'
+
+
+def load_loop_state(project_root: Path) -> dict:
+    path = loop_state_path(project_root)
+    if not path.exists():
+        return {'last_loop': 0, 'pending_items': [], 'history': []}
+    try:
+        return json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        return {'last_loop': 0, 'pending_items': [], 'history': []}
+
+
+def save_loop_state(project_root: Path, state: dict) -> None:
+    path = loop_state_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def handoff_path(project_root: Path, agent_name: str, loop: int) -> Path:
+    safe = agent_name.replace('/', '-')
+    return project_root / '.coder' / f'{safe}_handoff_{loop}.md'
+
+
+def write_handoff(project_root: Path, agent_name: str, loop: int, content: str) -> None:
+    path = handoff_path(project_root, agent_name, loop)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding='utf-8')
+
+
+def pending_items_text(items: list[str]) -> str:
+    if not items:
+        return '(keine offenen Punkte)'
+    return '\n'.join(f'- {item}' for item in items)
+
+
+def collect_pending_items(dispatch: dict, verifier_json: dict | None, review_json: dict | None) -> list[str]:
+    if str((review_json or {}).get('status', '')).lower() == 'done':
+        return []
+    items: list[str] = []
+    if verifier_json:
+        for value in verifier_json.get('must_fix', []) or []:
+            if isinstance(value, str) and value.strip():
+                items.append(value.strip())
+        if str(verifier_json.get('status', '')).lower() != 'accepted':
+            for value in verifier_json.get('findings', []) or []:
+                if isinstance(value, str) and value.strip():
+                    items.append(value.strip())
+    if review_json:
+        for value in review_json.get('changes_required', []) or []:
+            if isinstance(value, str) and value.strip():
+                items.append(value.strip())
+    deduped: list[str] = []
+    for item in items:
+        if item not in deduped:
+            deduped.append(item)
+    return deduped
+
+
+def normalize_review_result(review_json: dict | None, verifier_json: dict | None, coder_json: dict | None) -> dict | None:
+    if not review_json:
+        return review_json
+    verifier_status = str((verifier_json or {}).get('status', '')).lower()
+    coder_status = str((coder_json or {}).get('status', '')).lower()
+    review_status = str(review_json.get('status', '')).lower()
+
+    if verifier_status == 'blocked' and review_status != 'blocked':
+        review_json = dict(review_json)
+        review_json['status'] = 'blocked'
+        review_json['decision'] = 'Verifier meldet Blocker; Boss-Abschluss wurde überschrieben.'
+        return review_json
+    if verifier_status == 'needs_fix' and review_status == 'done':
+        review_json = dict(review_json)
+        review_json['status'] = 'continue'
+        review_json['decision'] = 'Verifier fordert Fixes; done wurde auf continue überschrieben.'
+        return review_json
+    if coder_status == 'blocked' and review_status == 'done':
+        review_json = dict(review_json)
+        review_json['status'] = 'continue'
+        review_json['decision'] = 'Coder meldet Blocker/Partial; done wurde auf continue überschrieben.'
+        return review_json
+    return review_json
+
+
 def coder_fallback_name(cfg: dict) -> str | None:
     fallback = cfg.get('fallbacks', {}).get('coder')
     if not fallback or fallback == cfg.get('roles', {}).get('coder'):
@@ -204,7 +289,7 @@ def build_boss_init_assignment(requirements: str, project_root: Path, roles: dic
     )
 
 
-def build_boss_dispatch_prompt(plan_text: str, step_index: int, roles: dict, project_root: Path, protocol_recent: str) -> str:
+def build_boss_dispatch_prompt(plan_text: str, step_index: int, roles: dict, project_root: Path, protocol_recent: str, open_items: list[str]) -> str:
     boss_name = boss_identity(roles['boss'])
     schema = {
         "loop": step_index,
@@ -237,6 +322,7 @@ def build_boss_dispatch_prompt(plan_text: str, step_index: int, roles: dict, pro
         "FORMATREGELN:\n"
         "- Ein einzelnes JSON-Objekt, sonst nichts.\n"
         "- Keine Markdown-Codeblöcke und keine Prosa außerhalb des JSON.\n\n"
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
         f"PLAN:\n{plan_text}\n\n"
         f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
@@ -244,7 +330,7 @@ def build_boss_dispatch_prompt(plan_text: str, step_index: int, roles: dict, pro
     )
 
 
-def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict) -> str:
+def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict, open_items: list[str]) -> str:
     schema = {
         "loop": loop,
         "status": "implemented|partial|blocked",
@@ -266,6 +352,7 @@ def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project
         f"BOSS GOAL:\n{dispatch.get('goal', '')}\n\n"
         f"EXPLIZITER CODER-PROMPT:\n{dispatch.get('coder_prompt', '')}\n\n"
         f"AKZEPTANZKRITERIEN DIESES LOOPS:\n{json.dumps(done_when, ensure_ascii=False, indent=2)}\n\n"
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
         f"VERIFIER-FOKUS ZUR ORIENTIERUNG:\n{json.dumps(verifier_focus, ensure_ascii=False, indent=2)}\n\n"
         "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
@@ -275,7 +362,7 @@ def build_coder_execution_prompt(plan_text: str, loop: int, roles: dict, project
     )
 
 
-def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict, coder_raw: str) -> str:
+def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: Path, dispatch: dict, coder_raw: str, open_items: list[str]) -> str:
     schema = {
         "loop": loop,
         "status": "accepted|needs_fix|blocked",
@@ -294,6 +381,7 @@ def build_verifier_prompt(plan_text: str, loop: int, roles: dict, project_root: 
         f"BOSS GOAL:\n{dispatch.get('goal', '')}\n\n"
         f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
         f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
         f"CODER-OUTPUT:\n{coder_raw[:7000]}\n\n"
         "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
@@ -312,6 +400,7 @@ def build_boss_review_prompt(
     coder_raw: str,
     verifier_raw: str,
     protocol_recent: str,
+    open_items: list[str],
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     schema = {
@@ -339,6 +428,7 @@ def build_boss_review_prompt(
         f"BOSS-DISPATCH:\n{dispatch_raw[:6000]}\n\n"
         f"CODER-OUTPUT:\n{coder_raw[:6000]}\n\n"
         f"VERIFIER-OUTPUT:\n{verifier_raw[:6000]}\n\n"
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
         f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
@@ -399,6 +489,8 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     (d / 'REQUIREMENTS.md').write_text(requirements, encoding='utf-8')
     for f in ['coder_live.log', 'verifier_live.log', 'boss_live.log']:
         (d / f).touch(exist_ok=True)
+    if not loop_state_path(project_root).exists():
+        save_loop_state(project_root, {'last_loop': 0, 'pending_items': [], 'history': []})
 
 
 def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True) -> None:
@@ -543,6 +635,7 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
             raise SystemExit('Kein Plan gefunden. Bitte zuerst: coder init <datei>')
 
     plan = plan_path.read_text(encoding='utf-8', errors='ignore')
+    loop_state = load_loop_state(project_root)
 
     if live:
         open_boss_live(cfg, project_root, mode='code', attach=True)
@@ -551,7 +644,14 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
         append_protocol(project_root, 'system', 'run-skip', 'no-agents mode aktiviert; Orchestrierung wurde nicht ausgeführt')
     else:
         for i in range(1, max_loops + 1):
-            dispatch_prompt = build_boss_dispatch_prompt(plan, i, roles, project_root, protocol_excerpt(project_root))
+            open_items = loop_state.get('pending_items', []) or []
+            dispatch_prompt = build_boss_dispatch_prompt(plan, i, roles, project_root, protocol_excerpt(project_root), open_items)
+            write_handoff(
+                project_root,
+                roles['boss'],
+                i,
+                f"# Boss Handoff Loop {i}\n\nOpen items:\n{pending_items_text(open_items)}\n\nPlan:\n{plan}\n",
+            )
             try:
                 dispatch_raw = run_agent(boss, dispatch_prompt, project_root, timeout=1800)
             except Exception as e:
@@ -573,13 +673,32 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 append_protocol(project_root, 'boss', f'loop-{i}-blocked', dispatch_json.get('notes') or dispatch_json.get('summary') or 'Boss meldet Blocker')
                 break
 
-            coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json)
+            coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json, open_items)
+            write_handoff(
+                project_root,
+                roles['coder'],
+                i,
+                "# Coder Handoff\n\n"
+                f"Goal: {dispatch_json.get('goal', '')}\n\n"
+                f"Summary: {dispatch_json.get('summary', '')}\n\n"
+                f"Open items:\n{pending_items_text(open_items)}\n\n"
+                f"Done when:\n{pending_items_text(dispatch_json.get('done_when') or [])}\n",
+            )
             coder_raw, coder_json, coder_used = run_coder_with_fallback(cfg, project_root, i, coder_prompt)
             write_loop_artifacts(project_root, 'coder_loop', i, coder_raw, coder_json)
             append_agent_log(project_root, 'coder_live.log', f'LOOP {i} [{coder_used}]', coder_raw)
             append_protocol(project_root, 'coder', f'loop-{i}-result', f"agent={coder_used}\n" + (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500]))
 
-            verifier_prompt = build_verifier_prompt(plan, i, roles, project_root, dispatch_json, coder_raw)
+            verifier_prompt = build_verifier_prompt(plan, i, roles, project_root, dispatch_json, coder_raw, open_items)
+            write_handoff(
+                project_root,
+                roles['verifier'],
+                i,
+                "# Verifier Handoff\n\n"
+                f"Goal: {dispatch_json.get('goal', '')}\n\n"
+                f"Verifier focus:\n{pending_items_text(dispatch_json.get('verifier_focus') or [])}\n\n"
+                f"Open items:\n{pending_items_text(open_items)}\n",
+            )
             try:
                 verifier_raw = run_agent(verifier, verifier_prompt, project_root, timeout=1800)
             except Exception as e:
@@ -598,12 +717,14 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 coder_raw,
                 verifier_raw,
                 protocol_excerpt(project_root),
+                open_items,
             )
             try:
                 review_raw = run_agent(boss, review_prompt, project_root, timeout=1800)
             except Exception as e:
                 review_raw = f'[boss review failed] {e}'
             review_json = extract_json(review_raw)
+            review_json = normalize_review_result(review_json, verifier_json, coder_json)
             write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))
             append_agent_log(project_root, 'boss_live.log', f'LOOP {i} REVIEW', review_raw)
             append_protocol(project_root, 'boss', f'loop-{i}-review', json.dumps(review_json, ensure_ascii=False) if review_json else review_raw[:2500])
@@ -611,6 +732,20 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
             if not review_json:
                 append_protocol(project_root, 'system', f'loop-{i}-blocked', 'Boss-Review lieferte kein parsebares JSON')
                 break
+
+            loop_state = {
+                'last_loop': i,
+                'pending_items': collect_pending_items(dispatch_json, verifier_json, review_json),
+                'history': (loop_state.get('history', []) + [{
+                    'loop': i,
+                    'coder': coder_used,
+                    'dispatch_status': dispatch_status,
+                    'coder_status': str((coder_json or {}).get('status', '')).lower(),
+                    'verifier_status': str((verifier_json or {}).get('status', '')).lower(),
+                    'review_status': str((review_json or {}).get('status', '')).lower(),
+                }])[-20:],
+            }
+            save_loop_state(project_root, loop_state)
 
             review_status = str(review_json.get('status', '')).lower()
             if review_status == 'done':
@@ -728,17 +863,26 @@ def doctor_suggestions(issues: list[str], cfg: dict) -> list[str]:
     return deduped
 
 
+def doctor_exit_code(issues: list[str], warnings: list[str]) -> int:
+    if issues:
+        return 2
+    if warnings:
+        return 1
+    return 0
 
-def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> None:
+
+
+def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> int:
     cfg = load_cfg()
     print('# coder doctor')
     issues: list[str] = []
+    warnings: list[str] = []
     actions: list[str] = []
 
     if not cfg:
         issues.append('config missing (~/.coder/config.json)')
         print('FAIL: config missing (~/.coder/config.json). Run: coder setup --wizard')
-        return
+        return doctor_exit_code(issues, warnings)
 
     workspace = Path(cfg.get('workspace','')).expanduser()
     print(f"workspace: {workspace} | {'OK' if workspace.exists() else 'MISSING'}")
@@ -786,6 +930,12 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         print(f"protocol: {proto} | {'OK' if proto.exists() else 'MISSING'}")
         print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
         print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
+        if not proto.exists():
+            warnings.append(f'missing protocol: {proto}')
+        if not c_log.exists():
+            warnings.append(f'missing coder_log: {c_log}')
+        if not v_log.exists():
+            warnings.append(f'missing verifier_log: {v_log}')
         if fix:
             (pr / '.coder').mkdir(exist_ok=True)
             if not proto.exists():
@@ -809,6 +959,10 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         print('HINTS:')
         for hint in hints:
             print('-', hint)
+    if warnings:
+        print('WARNINGS:')
+        for warning in warnings:
+            print('-', warning)
 
     # --repair: ask Boss agent for a repair plan based on diagnostics
     if repair:
@@ -854,7 +1008,15 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
         except Exception as e:
             print(f'REPAIR failed: {e}')
 
-    print('RESULT:', 'OK' if not issues else 'WARN/FAIL')
+    rc = doctor_exit_code(issues, warnings)
+    if rc == 0:
+        label = 'OK'
+    elif rc == 1:
+        label = 'WARN'
+    else:
+        label = 'FAIL'
+    print(f'RESULT: {label} (exit={rc})')
+    return rc
 
 
 
@@ -981,7 +1143,7 @@ def main() -> None:
         print(f'coder version: {v}')
         return
     if a.cmd == 'doctor':
-        doctor(a.fix, a.repair, a.dry_run); return
+        raise SystemExit(doctor(a.fix, a.repair, a.dry_run))
     if a.cmd == 'dashboard':
         dashboard(a.tail); return
     if a.cmd == 'agent-status':

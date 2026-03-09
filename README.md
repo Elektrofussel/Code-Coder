@@ -141,6 +141,7 @@ coder run  [--max-loops 3] [--no-agents] [--no-live]
 - führt pro Loop den Ablauf Boss Dispatch → Coder → Verifier → Boss Review aus
 - nutzt bei Coder-Fehlern optional den konfigurierten Fallback-Coder `zai`
 - schreibt alle Outputs nach `.coder/`
+- schreibt zusätzlich pro Loop Handoff-Dateien und `loop_state.json` für offene Fixes und Verlauf
 - protokolliert append-only in `Projekt-Plan.md`
 
 ### Boss Session
@@ -173,12 +174,19 @@ coder doctor
 - Protokoll/Logs vorhanden
 - Boss-tmux-Session Status
 
+Exit-Codes:
+- `0`: alles ok
+- `1`: nur Warnungen
+- `2`: harte Fehler
+
 ### Regressionstests
 ```bash
 python3 -m unittest discover -s tests
+bash scripts/e2e_suite.sh
 ```
 - deckt Kern-Regressionen für Rollenregeln, Preview-Logik, Agent-Entfernung und Provider-Diagnose ab
 - enthält jetzt auch mockbasierte Wizard-Flows für selektive Setup-Bearbeitung und Delete-Guardrails
+- enthält eine stubbasierte End-to-End-Prüfung für `init -> code` inklusive Boss/Coder/Verifier-Handoffs
 
 ---
 

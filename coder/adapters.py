@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_CLAUDE_MODEL = 'claude-opus-4-6'
+from .provider_matrix import DEFAULT_CLAUDE_MODEL, agent_default_model
 
 
 @dataclass
@@ -104,7 +104,7 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
     if agent.name == 'minimax':
         base_url = agent.provider_base_url or secrets.get('MINIMAX_BASE_URL', '')
         api_key = secrets.get('MINIMAX_API_KEY', '')
-        model = agent.model or 'MiniMax-M2.1'
+        model = agent.model or agent_default_model('minimax')
 
         if base_url:
             env['ANTHROPIC_BASE_URL'] = base_url
@@ -231,7 +231,7 @@ def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
     base_url = (agent.provider_base_url or 'https://api.z.ai/api/coding/paas/v4').rstrip('/')
     url = f'{base_url}/chat/completions'
     payload = {
-        'model': agent.model or 'glm-5',
+        'model': agent.model or agent_default_model('zai'),
         'messages': [{'role': 'user', 'content': prompt}],
     }
     data = json.dumps(payload, ensure_ascii=False).encode('utf-8')

@@ -16,12 +16,11 @@ from pathlib import Path
 
 from .config import load_cfg, save_cfg
 from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
+from .provider_matrix import agent_default_cmd, agent_default_model, agent_models, provider_base_url
 from .ui import print_header, print_agent_table, print_kv
 
 CODEX_CFG = Path.home() / '.codex' / 'config.toml'
 ZAI_PROFILE = 'zai'
-MINIMAX_MODELS = ['MiniMax-M2.5', 'MiniMax-M2.1']
-ZAI_MODELS = ['glm-5', 'glm-4.7', 'glm-4.5']
 SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 
 
@@ -507,7 +506,7 @@ def _apply_pending_provider_actions(agents: dict) -> None:
         if kind == 'minimax':
             _persist_minimax_provider(pending.get('base', ''), pending.get('key', ''))
         elif kind == 'zai':
-            _persist_zai_provider(pending.get('base', ''), pending.get('key', ''), pending.get('model', 'glm-5'))
+            _persist_zai_provider(pending.get('base', ''), pending.get('key', ''), pending.get('model', agent_default_model('zai')))
 
 
 def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: str, auto_install_cli: bool) -> dict:
@@ -547,11 +546,11 @@ def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: st
 
 def configure_minimax_provider(persist: bool = True) -> dict:
     secrets = SECRETS_FILE
-    base = ask('MiniMax base URL', 'https://api.minimax.io/anthropic')
+    base = ask('MiniMax base URL', provider_base_url('minimax'))
     model = choose_with_arrows(
         'MiniMax Modell auswaehlen',
-        MINIMAX_MODELS,
-        cfg_model('minimax', 'MiniMax-M2.1'),
+        agent_models('minimax'),
+        cfg_model('minimax', agent_default_model('minimax')),
     )
     key = ''
     while not key.strip():
@@ -590,7 +589,7 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool, persist: bool
         'cmd': codex_cmd,
         'yoloFlags': '-a never -s danger-full-access',
         'profile': ZAI_PROFILE,
-        'model': 'glm-5',
+        'model': agent_default_model('zai'),
         'available': ok,
         'oauthReady': False,
         'providerConfigured': False,
@@ -603,11 +602,11 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool, persist: bool
         st['authProbeLast'] = f'cli:{status}'
         return st
 
-    base = ask('z.ai base URL', 'https://api.z.ai/api/coding/paas/v4')
+    base = ask('z.ai base URL', provider_base_url('zai'))
     model = choose_with_arrows(
         'z.ai Modell auswaehlen',
-        ZAI_MODELS,
-        cfg_model('zai', 'glm-5'),
+        agent_models('zai'),
+        cfg_model('zai', agent_default_model('zai')),
     )
     key = ''
     while not key.strip():
@@ -1259,14 +1258,14 @@ def run_config_wizard(strict: bool = True) -> None:
     minimax_enabled = ask_yes_no('MiniMax Agent aktiv halten/einrichten?', 'minimax' in cfg.get('agents', {}))
     zai_enabled = ask_yes_no('z.ai Agent aktiv halten/einrichten?', 'zai' in cfg.get('agents', {}))
 
-    claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude')
-    codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex')
+    claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', agent_default_cmd('claude'))
+    codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', agent_default_cmd('codex'))
 
     if claude_enabled:
         claude_cmd = ask('Claude command', claude_cmd)
         claude_model = ask('Claude model', cfg_model('claude', DEFAULT_CLAUDE_MODEL))
         claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', ''))
-        claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
+        claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', agent_default_cmd('claude')))
         claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
         agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo}
         agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
@@ -1275,7 +1274,7 @@ def run_config_wizard(strict: bool = True) -> None:
         codex_cmd = ask('Codex command', codex_cmd)
         codex_model = ask('Codex model (leer = CLI default)', cfg.get('agents', {}).get('codex', {}).get('model', ''))
         codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
-        codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
+        codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', f"{agent_default_cmd('codex')} login --device-auth"))
         codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
         agents['codex'] = {'cmd': codex_cmd, 'model': codex_model, 'yoloFlags': codex_yolo}
         agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))
@@ -1387,8 +1386,8 @@ def run_wizard(strict: bool = True) -> None:
         auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
     default_claude_yolo = '' if is_root else '--dangerously-skip-permissions'
-    claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude')
-    codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex')
+    claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', agent_default_cmd('claude'))
+    codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', agent_default_cmd('codex'))
     agents = json.loads(json.dumps(cfg.get('agents', {}))) if cfg.get('agents') else {}
     secret_updates: list[str] = []
     secret_removals: list[str] = []
@@ -1402,7 +1401,7 @@ def run_wizard(strict: bool = True) -> None:
             claude_cmd = ask('Claude command', claude_cmd)
             claude_model = ask('Claude model', cfg.get('agents', {}).get('claude', {}).get('model', DEFAULT_CLAUDE_MODEL))
             claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
-            claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
+            claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', agent_default_cmd('claude')))
             claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
             agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo}
             agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
@@ -1415,7 +1414,7 @@ def run_wizard(strict: bool = True) -> None:
             codex_cmd = ask('Codex command', codex_cmd)
             codex_model = ask('Codex model (leer = CLI default)', cfg.get('agents', {}).get('codex', {}).get('model', ''))
             codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
-            codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
+            codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', f"{agent_default_cmd('codex')} login --device-auth"))
             codex_probe = ask('Codex probe command', cfg.get('agents', {}).get('codex', {}).get('authProbeCmd', default_probe('codex', codex_cmd)))
             agents['codex'] = {'cmd': codex_cmd, 'model': codex_model, 'yoloFlags': codex_yolo}
             agents['codex'].update(configure_claude_or_codex('codex', codex_cmd, codex_login, codex_probe, auto_agents))

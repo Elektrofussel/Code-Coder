@@ -2,7 +2,15 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.orchestrator import classify_provider_issue, doctor_suggestions, provider_probe, role_validation_error
+from coder.orchestrator import (
+    classify_provider_issue,
+    collect_pending_items,
+    doctor_exit_code,
+    doctor_suggestions,
+    normalize_review_result,
+    provider_probe,
+    role_validation_error,
+)
 from coder.adapters import AgentSpec
 
 
@@ -45,6 +53,27 @@ class OrchestratorHelpersTest(TestCase):
     def test_doctor_suggestions_for_role_issue(self) -> None:
         hints = doctor_suggestions(['invalid role.coder=minimax'], {})
         self.assertIn('Rollen neu setzen: `coder config --wizard` und Boss/Coder/Verifier neu wählen.', hints)
+
+    def test_doctor_exit_code_uses_warning_level(self) -> None:
+        self.assertEqual(doctor_exit_code([], ['missing protocol']), 1)
+        self.assertEqual(doctor_exit_code(['workspace missing'], []), 2)
+        self.assertEqual(doctor_exit_code([], []), 0)
+
+    def test_normalize_review_result_overrides_done_when_verifier_needs_fix(self) -> None:
+        normalized = normalize_review_result(
+            {'status': 'done', 'decision': 'done'},
+            {'status': 'needs_fix'},
+            {'status': 'implemented'},
+        )
+        self.assertEqual(normalized['status'], 'continue')
+
+    def test_collect_pending_items_clears_on_done(self) -> None:
+        items = collect_pending_items(
+            {'done_when': ['x']},
+            {'status': 'needs_fix', 'must_fix': ['README ergänzen'], 'findings': ['Detail']},
+            {'status': 'done', 'changes_required': ['ignored']},
+        )
+        self.assertEqual(items, [])
 
 
 if __name__ == '__main__':
