@@ -298,7 +298,7 @@ def run_wizard(strict: bool = True) -> None:
     # Auto-adjust Claude YOLO flags when running as root
     default_claude_yolo = '' if is_root else '--dangerously-skip-permissions'
     claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
-    codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
+    codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '-a never -s danger-full-access'))
 
     # Recommended default stack: Claude as Boss/Planner, Codex as Coder, MiniMax as Verifier.
     boss = choose('Boss/Planner (empfohlen: claude / Opus 4.6)', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))

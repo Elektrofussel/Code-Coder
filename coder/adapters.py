@@ -40,6 +40,15 @@ def flag_list(flags: str) -> list[str]:
 def build_cmd(agent: AgentSpec) -> list[str]:
     flags = flag_list(agent.yolo_flags)
     model = agent.model or (DEFAULT_CLAUDE_MODEL if agent.name == 'claude' else '')
+    # Legacy Codex flag: map the old shorthand to real non-interactive write-capable flags.
+    if agent.name == 'codex' and '--yolo' in flags:
+        expanded: list[str] = []
+        for flag in flags:
+            if flag == '--yolo':
+                expanded.extend(['-a', 'never', '-s', 'danger-full-access'])
+            else:
+                expanded.append(flag)
+        flags = expanded
     # Claude Code blocks --dangerously-skip-permissions when running as root
     if os.geteuid() == 0 and agent.name == 'claude' and '--dangerously-skip-permissions' in flags:
         flags = [f for f in flags if f != '--dangerously-skip-permissions']
