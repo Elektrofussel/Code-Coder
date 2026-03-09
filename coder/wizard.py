@@ -54,9 +54,7 @@ def _masked_input(prompt: str) -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     return ''.join(chars).strip()
 def ask_secret(prompt: str) -> str:
-    if has_whiptail():
-        p = subprocess.run(['whiptail', '--title', 'coder setup', '--passwordbox', prompt, '10', '90', '--stdout'], capture_output=True, text=True)
-        return (p.stdout or '').strip()
+    # Always terminal-based masked entry to avoid hidden dialog focus issues
     return _masked_input(prompt)
 
 
