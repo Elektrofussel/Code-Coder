@@ -524,7 +524,7 @@ def run_verifier_with_retry(
     last_json: dict | None = None
     last_error = ''
     for idx, prompt in enumerate(prompts, start=1):
-        timeout = 240 if idx == 1 else 120
+        timeout = 75 if idx == 1 else 45
         try:
             raw = run_agent(verifier, prompt, project_root, timeout=timeout)
             parsed = extract_json(raw)
