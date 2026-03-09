@@ -90,8 +90,6 @@ def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
     choices = options[:]
     if default and default not in choices:
         choices.insert(0, default)
-    if has_whiptail():
-        return choose(prompt, choices, default if default in choices else choices[0])
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return ask(prompt, default if default else choices[0])
 
@@ -127,6 +125,7 @@ def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
             ch = sys.stdin.read(1)
             if ch in ('\n', '\r'):
                 sys.stdout.write('\x1b[?25h')
+                sys.stdout.write('\n')
                 sys.stdout.flush()
                 return choices[idx]
             if ch == '\x03':
