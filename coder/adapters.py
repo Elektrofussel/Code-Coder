@@ -32,7 +32,13 @@ def flag_list(flags: str) -> list[str]:
 
 
 def build_cmd(agent: AgentSpec) -> list[str]:
-    return [agent.cmd] + flag_list(agent.yolo_flags)
+    import os
+    flags = flag_list(agent.yolo_flags)
+    # Claude Code blocks --dangerously-skip-permissions when running as root
+    if os.geteuid() == 0 and agent.name == 'claude' and '--dangerously-skip-permissions' in flags:
+        flags = [f for f in flags if f != '--dangerously-skip-permissions']
+        print(f"[adapter] root detected: removed --dangerously-skip-permissions from {agent.name}")
+    return [agent.cmd] + flags
 
 
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:

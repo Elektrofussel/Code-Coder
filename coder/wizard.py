@@ -276,6 +276,11 @@ def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
     print_header('coder setup --wizard', 'full onboarding with recovery + provider mode')
 
+    # Detect root and warn/adjust defaults
+    is_root = os.geteuid() == 0
+    if is_root:
+        print("⚠️ Running as root - will auto-adjust YOLO flags for Claude")
+
     auto_basics = ask_yes_no('Fehlende Basis-Tools automatisch installieren?', True)
     dep = ensure_system_basics(auto_basics)
     print('Basics OK' if not dep['missing'] else f"WARN missing basics: {dep['missing']}")
@@ -286,7 +291,9 @@ def run_wizard(strict: bool = True) -> None:
     claude_cmd = ask('Claude command', cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude'))
     codex_cmd = ask('Codex command', cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex'))
 
-    claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', '--dangerously-skip-permissions'))
+    # Auto-adjust Claude YOLO flags when running as root
+    default_claude_yolo = '' if is_root else '--dangerously-skip-permissions'
+    claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
     codex_yolo = ask('Codex YOLO flags', cfg.get('agents', {}).get('codex', {}).get('yoloFlags', '--yolo'))
 
     boss = choose('Boss/Planner', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('boss', 'claude'))
@@ -316,8 +323,13 @@ def run_wizard(strict: bool = True) -> None:
         for n in ['claude', 'codex', 'minimax']:
             if not agents[n].get('oauthReady'):
                 print(f" - {n}: {agents[n].get('authProbeLast', 'unknown')}")
-        if not agents['minimax'].get('oauthReady') and ask_yes_no('MiniMax jetzt erneut konfigurieren?', True):
+        # In strict mode, MiniMax MUST be configured - force reconfigure if missing
+        if not agents['minimax'].get('oauthReady'):
+            print("\n→ MiniMax Key ist im Strict Mode Pflicht. Bitte eingeben:")
             agents['minimax'].update(configure_minimax_provider())
+            all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
+            continue
+        if ask_yes_no('Erneut versuchen?', True):
             all_ready = all(agents[n].get('oauthReady') for n in ['claude', 'codex', 'minimax'])
             continue
         break
