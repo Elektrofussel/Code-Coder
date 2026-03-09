@@ -116,10 +116,15 @@ def ensure_agent_cli(agent: str, cmd: str, auto_install: bool = True) -> tuple[b
 
 def interactive_login(agent: str, login_cmd: str) -> tuple[bool, str]:
     print(f"\n--- {agent} login ---")
-    print(f"Command: {login_cmd}")
+    cmd = login_cmd
+    if agent == 'claude' and login_cmd.strip() in ('claude login','claude auth login'):
+        cmd = 'claude'
+        print('Hinweis: Claude CLI nutzt i.d.R. /login innerhalb der TUI (nicht als Subcommand).')
+        print("Bitte in Claude dann '/login' ausführen, danach mit Ctrl+D zurück zum Wizard.")
+    print(f"Command: {cmd}")
     if not ask_yes_no(f"{agent}: Login jetzt starten?", True):
         return False, 'user-skipped-login'
-    rc = subprocess.call(['bash', '-lc', login_cmd])
+    rc = subprocess.call(['bash', '-lc', cmd])
     ok = ask_yes_no(f"{agent}: OAuth/Device Anmeldung erfolgreich abgeschlossen?", rc == 0)
     return ok, f'login-rc={rc}'
 
@@ -230,7 +235,7 @@ def run_wizard(strict: bool = True) -> None:
     coder = choose('Coder', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('coder', 'codex'))
     verifier = choose('Verifier', ['claude', 'codex', 'minimax'], cfg.get('roles', {}).get('verifier', 'minimax'))
 
-    claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude login'))
+    claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', 'claude'))
     codex_login = ask('Codex login command', cfg.get('agents', {}).get('codex', {}).get('loginCmd', 'codex login --device-auth'))
 
     claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe_cmd('claude', claude_cmd)))
