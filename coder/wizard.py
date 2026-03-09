@@ -465,6 +465,40 @@ def ensure_codex_provider_profile(profile: str, provider: str, base_url: str, en
     return CODEX_CFG
 
 
+def _persist_secret_lines(prefixes: list[str], new_lines: list[str]) -> None:
+    SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    if SECRETS_FILE.exists():
+        lines = [
+            l for l in SECRETS_FILE.read_text(encoding='utf-8', errors='ignore').splitlines()
+            if l and not any(l.startswith(prefix) for prefix in prefixes)
+        ]
+    lines += new_lines
+    SECRETS_FILE.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    os.chmod(SECRETS_FILE, 0o600)
+
+
+def _persist_minimax_provider(base: str, key: str) -> None:
+    _persist_secret_lines(['MINIMAX_'], [f'MINIMAX_BASE_URL={base}', f'MINIMAX_API_KEY={key}'])
+
+
+def _persist_zai_provider(base: str, key: str, model: str) -> None:
+    _persist_secret_lines(['ZAI_'], [f'ZAI_API_KEY={key}'])
+    ensure_codex_provider_profile(ZAI_PROFILE, 'zai', base, 'ZAI_API_KEY', model)
+
+
+def _apply_pending_provider_actions(agents: dict) -> None:
+    for data in agents.values():
+        pending = data.pop('_pendingProvider', None)
+        if not pending:
+            continue
+        kind = pending.get('kind')
+        if kind == 'minimax':
+            _persist_minimax_provider(pending.get('base', ''), pending.get('key', ''))
+        elif kind == 'zai':
+            _persist_zai_provider(pending.get('base', ''), pending.get('key', ''), pending.get('model', 'glm-5'))
+
+
 def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: str, auto_install_cli: bool) -> dict:
     st = {
         'cmd': cmd,
@@ -500,7 +534,8 @@ def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: st
         return st
 
 
-def configure_minimax_provider() -> dict:
+def configure_minimax_provider(persist: bool = True) -> dict:
+    secrets = SECRETS_FILE
     base = ask('MiniMax base URL', 'https://api.minimax.io/anthropic')
     model = choose_with_arrows(
         'MiniMax Modell auswaehlen',
@@ -517,17 +552,8 @@ def configure_minimax_provider() -> dict:
 
     _maybe_probe_minimax(model, base, key)
 
-    secrets = Path.home() / '.coder' / 'secrets.env'
-    secrets.parent.mkdir(parents=True, exist_ok=True)
-    lines = []
-    if secrets.exists():
-        lines = [l for l in secrets.read_text(encoding='utf-8', errors='ignore').splitlines() if l and not l.startswith('MINIMAX_')]
-    lines += [f'MINIMAX_BASE_URL={base}', f'MINIMAX_API_KEY={key}']
-    secrets.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    os.chmod(secrets, 0o600)
-
     ok = bool(key.strip())
-    return {
+    result = {
         'mode': 'claude_provider',
         'cmd': 'claude',
         'model': model,
@@ -538,9 +564,15 @@ def configure_minimax_provider() -> dict:
         'providerKeySource': str(secrets),
         'authProbeLast': 'configured' if ok else 'missing minimax api key',
     }
+    if persist:
+        _persist_minimax_provider(base, key)
+    else:
+        result['_pendingProvider'] = {'kind': 'minimax', 'base': base, 'key': key}
+    return result
 
 
-def configure_zai_provider(codex_cmd: str, auto_install_cli: bool) -> dict:
+def configure_zai_provider(codex_cmd: str, auto_install_cli: bool, persist: bool = True) -> dict:
+    secrets = SECRETS_FILE
     ok, status = ensure_cli('codex', codex_cmd, auto_install_cli)
     st = {
         'mode': 'codex_provider',
@@ -576,19 +608,10 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool) -> dict:
 
     model = _maybe_probe_zai(model, base, key)
 
-    secrets = Path.home() / '.coder' / 'secrets.env'
-    secrets.parent.mkdir(parents=True, exist_ok=True)
-    lines = []
-    if secrets.exists():
-        lines = [
-            l for l in secrets.read_text(encoding='utf-8', errors='ignore').splitlines()
-            if l and not l.startswith('ZAI_')
-        ]
-    lines += [f'ZAI_API_KEY={key}']
-    secrets.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    os.chmod(secrets, 0o600)
-
-    cfg_path = ensure_codex_provider_profile(ZAI_PROFILE, 'zai', base, 'ZAI_API_KEY', model)
+    cfg_path = CODEX_CFG
+    if persist:
+        _persist_zai_provider(base, key, model)
+        cfg_path = CODEX_CFG
     st.update({
         'model': model,
         'oauthReady': bool(key.strip()),
@@ -597,6 +620,8 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool) -> dict:
         'providerKeySource': str(secrets),
         'authProbeLast': f'configured via {cfg_path}' if key.strip() else 'missing z.ai api key',
     })
+    if not persist:
+        st['_pendingProvider'] = {'kind': 'zai', 'base': base, 'key': key, 'model': model}
     return st
 
 
@@ -844,6 +869,77 @@ def _has_existing_setup(cfg: dict) -> bool:
     return bool(cfg.get('agents')) or (Path.home() / '.coder' / 'config.json').exists()
 
 
+def _ordered_agent_names(names: set[str]) -> list[str]:
+    ordered = [n for n in ['claude', 'codex', 'minimax', 'zai'] if n in names]
+    extras = [n for n in sorted(names) if n not in ordered]
+    return ordered + extras
+
+
+def _agent_summary(name: str, data: dict) -> str:
+    model = data.get('model', DEFAULT_CLAUDE_MODEL if name == 'claude' else '')
+    cmd = data.get('cmd', '-')
+    if model:
+        return f'cmd={cmd}, model={model}'
+    return f'cmd={cmd}'
+
+
+def _preview_config_changes(
+    before: dict,
+    after: dict,
+    touched_sections: set[str] | None = None,
+    secret_updates: list[str] | None = None,
+    secret_removals: list[str] | None = None,
+) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    touched = touched_sections or set()
+
+    before_workspace = str(before.get('workspace', '-'))
+    after_workspace = str(after.get('workspace', '-'))
+    if before_workspace != after_workspace or 'workspace' in touched:
+        rows.append(('Workspace', f'{before_workspace} -> {after_workspace}'))
+
+    before_agents = before.get('agents', {})
+    after_agents = after.get('agents', {})
+    all_agents = set(before_agents) | set(after_agents)
+    for name in _ordered_agent_names(all_agents):
+        old = before_agents.get(name)
+        new = after_agents.get(name)
+        if old and not new:
+            rows.append((f'Agent {name}', 'entfernen'))
+            continue
+        if new and not old:
+            rows.append((f'Agent {name}', f'einrichten ({_agent_summary(name, new)})'))
+            continue
+        if old != new and new:
+            rows.append((f'Agent {name}', f'aktualisieren ({_agent_summary(name, new)})'))
+
+    before_roles = before.get('roles', {})
+    after_roles = after.get('roles', {})
+    for role_name in ['boss', 'coder', 'verifier']:
+        old = before_roles.get(role_name, '-')
+        new = after_roles.get(role_name, '-')
+        if old != new or 'roles' in touched:
+            rows.append((f'Rolle {role_name}', f'{old} -> {new}'))
+
+    before_fallback = before.get('fallbacks', {}).get('coder', '-')
+    after_fallback = after.get('fallbacks', {}).get('coder', '-')
+    if before_fallback != after_fallback or 'roles' in touched:
+        rows.append(('Coder Fallback', f'{before_fallback} -> {after_fallback}'))
+
+    for label in secret_updates or []:
+        rows.append((f'Secret {label}', 'neu setzen/aktualisieren'))
+    for label in secret_removals or []:
+        rows.append((f'Secret {label}', 'entfernen'))
+
+    return rows or [('Änderungen', 'keine')]
+
+
+def _confirm_preview(title: str, rows: list[tuple[str, str]], destructive: bool = False) -> bool:
+    print_kv(title, rows)
+    prompt = 'Änderungen jetzt anwenden?' if not destructive else 'Diese Änderungen jetzt ausführen?'
+    return ask_yes_no(prompt, True)
+
+
 def run_init_wizard() -> None:
     cfg = load_cfg()
     print_header('coder init --wizard', 'guided project initialization')
@@ -887,33 +983,96 @@ def run_update_wizard() -> None:
 
 def run_uninstall_wizard() -> None:
     cfg = load_cfg()
-    print_header('coder uninstall --wizard', 'remove agents or coder installation')
-    scope = choose('Was soll entfernt werden?', ['agent', 'coder'], 'agent')
+    print_header('coder uninstall --wizard', 'remove agents, config, secrets, workspace or coder installation')
+    scope = choose('Was soll entfernt werden?', ['agent', 'cleanup', 'coder'], 'agent')
 
     if scope == 'agent':
         names = list(cfg.get('agents', {}).keys())
         if not names:
             print('Keine konfigurierten Agenten gefunden.')
             return
-        agent_name = choose('Welchen Agent entfernen?', names, names[0])
-        remove_cli = False
-        if agent_name in ('claude', 'codex'):
-            remove_cli = ask_yes_no(f'CLI für {agent_name} ebenfalls global deinstallieren?', False)
-        cfg = _remove_agent_from_cfg(cfg, agent_name)
-        if agent_name == 'minimax':
-            _filter_secrets(['MINIMAX_'])
+        agent_name = choose('Welchen Agent entfernen/anpassen?', names, names[0])
+        options = [('config', 'Agent aus coder Config entfernen')]
+        defaults = ['config']
+        if agent_name in ('minimax', 'zai'):
+            options.append(('secrets', 'Provider-Secrets des Agents entfernen'))
         if agent_name == 'zai':
-            _filter_secrets(['ZAI_'])
+            options.append(('profile', 'z.ai Codex-Profil entfernen'))
+        if agent_name in ('claude', 'codex'):
+            options.append(('cli', 'Agent CLI global deinstallieren'))
+        selected = choose_many_with_arrows(
+            f'Welche Komponenten von {agent_name} sollen entfernt werden?',
+            options,
+            defaults,
+        )
+        if not selected:
+            print('Keine Komponenten ausgewählt. Abgebrochen.')
+            return
+
+        preview = [('Agent', agent_name)]
+        if 'config' in selected:
+            preview.append(('Config', 'Agent-Eintrag entfernen'))
+        if 'secrets' in selected:
+            preview.append(('Secrets', 'Provider-Secrets entfernen'))
+        if 'profile' in selected:
+            preview.append(('Codex-Profil', 'z.ai Profil entfernen'))
+        if 'cli' in selected:
+            preview.append(('CLI', 'global deinstallieren'))
+        if not _confirm_preview('Uninstall Preview', preview, destructive=True):
+            print('Abgebrochen.')
+            return
+
+        if 'config' in selected:
+            cfg = _remove_agent_from_cfg(cfg, agent_name)
+            save_cfg(cfg)
+        if 'secrets' in selected:
+            if agent_name == 'minimax':
+                _filter_secrets(['MINIMAX_'])
+            if agent_name == 'zai':
+                _filter_secrets(['ZAI_'])
+        if 'profile' in selected and agent_name == 'zai':
             _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
-        if remove_cli and shutil.which('npm'):
+        if 'cli' in selected and shutil.which('npm'):
             pkg = '@anthropic-ai/claude-code' if agent_name == 'claude' else '@openai/codex'
             run_with_loader(['npm', 'uninstall', '-g', pkg], f'{agent_name} CLI wird entfernt')
-        save_cfg(cfg)
-        print(f'Agent entfernt: {agent_name}')
+        print(f'Agent bearbeitet: {agent_name}')
         return
 
-    confirm = ask('Zur Bestätigung UNINSTALL eingeben', '')
-    if confirm != 'UNINSTALL':
+    workspace = Path(cfg.get('workspace', '')).expanduser()
+    last_root = Path(cfg.get('lastProjectRoot', '')).expanduser() if cfg.get('lastProjectRoot') else None
+    repo_root = _repo_root().resolve()
+
+    options = [
+        ('config', '~/.coder/config.json entfernen'),
+        ('secrets', '~/.coder/secrets.env entfernen'),
+        ('state', '~/.coder state/logs entfernen'),
+        ('workspace', f'Workspace löschen ({workspace})' if workspace else 'Workspace löschen'),
+        ('last_project', f'Letztes Projekt löschen ({last_root})' if last_root else 'Letztes Projekt löschen'),
+        ('profiles', 'z.ai Codex-Profil entfernen'),
+        ('cli', 'Claude/Codex CLIs global deinstallieren'),
+    ]
+    defaults = ['config', 'secrets', 'state', 'profiles']
+    if scope == 'coder':
+        defaults = [key for key, _ in options]
+    selected = choose_many_with_arrows(
+        'Welche Komponenten sollen entfernt werden?',
+        options,
+        defaults,
+    )
+    if not selected:
+        print('Keine Komponenten ausgewählt. Abgebrochen.')
+        return
+
+    preview = []
+    for key, label in options:
+        if key in selected:
+            preview.append(('Entfernen', label))
+    if not _confirm_preview('Uninstall Preview', preview, destructive=True):
+        print('Abgebrochen.')
+        return
+
+    confirm = ask('Zur Bestätigung REMOVE eingeben', '')
+    if confirm != 'REMOVE':
         print('Abgebrochen.')
         return
 
@@ -923,23 +1082,27 @@ def run_uninstall_wizard() -> None:
     except Exception:
         pass
 
-    remove_agents = ask_yes_no('Claude/Codex CLIs ebenfalls global entfernen?', False)
-    workspace = Path(cfg.get('workspace', '')).expanduser()
-    last_root = Path(cfg.get('lastProjectRoot', '')).expanduser() if cfg.get('lastProjectRoot') else None
-    repo_root = _repo_root().resolve()
-
-    shutil.rmtree(Path.home() / '.coder', ignore_errors=True)
-    _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
-    if remove_agents and shutil.which('npm'):
+    coder_home = Path.home() / '.coder'
+    if 'config' in selected:
+        (coder_home / 'config.json').unlink(missing_ok=True)
+    if 'secrets' in selected:
+        (coder_home / 'secrets.env').unlink(missing_ok=True)
+    if 'state' in selected:
+        for name in ['state.json', 'runs.log']:
+            (coder_home / name).unlink(missing_ok=True)
+    if 'profiles' in selected:
+        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+    if 'cli' in selected and shutil.which('npm'):
         pkgs = ['@anthropic-ai/claude-code', '@openai/codex']
         run_with_loader(['npm', 'uninstall', '-g', *pkgs], 'Agent-CLIs werden entfernt')
-
-    if workspace and workspace.exists() and workspace.resolve() != repo_root and ask_yes_no(f'Workspace löschen? {workspace}', False):
+    if 'workspace' in selected and workspace and workspace.exists() and workspace.resolve() != repo_root:
         shutil.rmtree(workspace, ignore_errors=True)
-    if last_root and last_root.exists() and last_root.resolve() not in (repo_root, workspace.resolve() if workspace.exists() else repo_root) and ask_yes_no(f'Letztes Projekt löschen? {last_root}', False):
-        shutil.rmtree(last_root, ignore_errors=True)
+    if 'last_project' in selected and last_root and last_root.exists():
+        ws_resolved = workspace.resolve() if workspace.exists() else None
+        if last_root.resolve() not in (repo_root, ws_resolved):
+            shutil.rmtree(last_root, ignore_errors=True)
 
-    print('Coder-Installation zurückgesetzt.')
+    print('Uninstall abgeschlossen.')
 
 
 def run_config_wizard(strict: bool = True) -> None:
@@ -950,10 +1113,13 @@ def run_config_wizard(strict: bool = True) -> None:
         run_wizard(strict=strict)
         return
 
+    before_cfg = json.loads(json.dumps(cfg))
     workspace = Path(ask('Workspace path', cfg.get('workspace', os.getcwd()))).expanduser()
     auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
     agents: dict = {}
+    secret_updates: list[str] = []
+    secret_removals: list[str] = []
     claude_enabled = ask_yes_no('Claude Agent aktiv halten/einrichten?', 'claude' in cfg.get('agents', {}))
     codex_enabled = ask_yes_no('Codex Agent aktiv halten/einrichten?', 'codex' in cfg.get('agents', {}))
     minimax_enabled = ask_yes_no('MiniMax Agent aktiv halten/einrichten?', 'minimax' in cfg.get('agents', {}))
@@ -983,16 +1149,17 @@ def run_config_wizard(strict: bool = True) -> None:
     if minimax_enabled:
         agents['minimax'] = {'yoloFlags': ''}
         print('\n--- MiniMax setup ---')
-        agents['minimax'].update(configure_minimax_provider())
+        agents['minimax'].update(configure_minimax_provider(persist=False))
+        secret_updates.append('MINIMAX_*')
     else:
-        _filter_secrets(['MINIMAX_'])
+        secret_removals.append('MINIMAX_*')
 
     if zai_enabled:
         print('\n--- z.ai setup ---')
-        agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+        agents['zai'] = configure_zai_provider(codex_cmd, auto_agents, persist=False)
+        secret_updates.append('ZAI_API_KEY')
     else:
-        _filter_secrets(['ZAI_'])
-        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+        secret_removals.append('ZAI_*')
 
     roles = _choose_roles(agents, cfg.get('roles', {}))
     coder = roles['coder']
@@ -1002,13 +1169,25 @@ def run_config_wizard(strict: bool = True) -> None:
     fallbacks = {'coder': fallback} if fallback != '-' else {}
 
     _set_agent_metadata(agents, claude_cmd, codex_cmd, 'zai' in agents)
-    cfg.update({
+    next_cfg = json.loads(json.dumps(cfg))
+    next_cfg.update({
         'workspace': str(workspace),
         'agents': agents,
         'roles': roles,
         'fallbacks': fallbacks,
     })
-    save_cfg(cfg)
+    preview_rows = _preview_config_changes(before_cfg, next_cfg, {'workspace', 'roles', 'claude', 'codex', 'minimax', 'zai'}, secret_updates, secret_removals)
+    if not _confirm_preview('Config Preview', preview_rows):
+        print('Abgebrochen.')
+        return
+
+    if 'minimax' not in agents:
+        _filter_secrets(['MINIMAX_'])
+    if 'zai' not in agents:
+        _filter_secrets(['ZAI_'])
+        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+    _apply_pending_provider_actions(agents)
+    save_cfg(next_cfg)
     brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
     print('\nSaved: ~/.coder/config.json')
     print('Boss brief:', brief)
@@ -1024,6 +1203,7 @@ def run_config_wizard(strict: bool = True) -> None:
 def run_wizard(strict: bool = True) -> None:
     cfg = load_cfg()
     print_header('coder setup --wizard', 'full onboarding with recovery + provider mode')
+    before_cfg = json.loads(json.dumps(cfg))
 
     edit_mode = False
     selected_sections: set[str] = set()
@@ -1079,6 +1259,8 @@ def run_wizard(strict: bool = True) -> None:
     claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', 'claude')
     codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', 'codex')
     agents = json.loads(json.dumps(cfg.get('agents', {}))) if cfg.get('agents') else {}
+    secret_updates: list[str] = []
+    secret_removals: list[str] = []
 
     if not edit_mode:
         agents = {}
@@ -1114,21 +1296,22 @@ def run_wizard(strict: bool = True) -> None:
         if minimax_enabled:
             agents['minimax'] = {'yoloFlags': ''}
             print('\n--- MiniMax setup ---')
-            agents['minimax'].update(configure_minimax_provider())
+            agents['minimax'].update(configure_minimax_provider(persist=False))
+            secret_updates.append('MINIMAX_*')
         else:
             agents.pop('minimax', None)
-            _filter_secrets(['MINIMAX_'])
+            secret_removals.append('MINIMAX_*')
 
     if 'zai' in selected_agent_sections:
         print('\n--- z.ai setup ---')
         prompt = 'z.ai als Fallback-Coder einrichten?' if not edit_mode else 'z.ai Agent aktiv halten/einrichten?'
         zai_enabled = ask_yes_no(prompt, bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})))
         if zai_enabled:
-            agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+            agents['zai'] = configure_zai_provider(codex_cmd, auto_agents, persist=False)
+            secret_updates.append('ZAI_API_KEY')
         else:
             agents.pop('zai', None)
-            _filter_secrets(['ZAI_'])
-            _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+            secret_removals.append('ZAI_*')
 
     if not selected_agent_sections and not agents:
         raise SystemExit('Keine Agenten konfiguriert. Bitte mindestens einen Agenten aktivieren.')
@@ -1181,8 +1364,21 @@ def run_wizard(strict: bool = True) -> None:
         fallback = cfg.get('fallbacks', {}).get('coder', '')
         valid_fallbacks = [n for n in ['zai'] if n in agents and n != roles.get('coder')]
         fallbacks = {'coder': fallback} if fallback in valid_fallbacks else {}
-    cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
-    save_cfg(cfg)
+    next_cfg = json.loads(json.dumps(cfg))
+    next_cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
+    preview_sections = set(selected_sections) if edit_mode else {'basics', 'workspace', 'claude', 'codex', 'minimax', 'zai', 'roles'}
+    preview_rows = _preview_config_changes(before_cfg, next_cfg, preview_sections, secret_updates, secret_removals)
+    if not _confirm_preview('Setup Preview', preview_rows):
+        print('Abgebrochen.')
+        return
+
+    if 'minimax' not in agents:
+        _filter_secrets(['MINIMAX_'])
+    if 'zai' not in agents:
+        _filter_secrets(['ZAI_'])
+        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+    _apply_pending_provider_actions(agents)
+    save_cfg(next_cfg)
 
     brief = write_boss_role_brief(workspace, roles['boss'], roles['coder'], roles['verifier'])
     print('\nSaved: ~/.coder/config.json')

@@ -70,6 +70,7 @@ coder setup --wizard --no-strict
 Konfiguriert:
 - Workspace
 - erkennt bestehende Setups und bietet selektive Bearbeitung per Mehrfachauswahl mit Pfeiltasten, Leertaste und Enter
+- zeigt vor dem Speichern eine konkrete Vorschau aller Änderungen, Secrets und Rollenanpassungen
 - Agent-Kommandos (Claude/Codex/MiniMax)
 - Claude-Modell (Standard: `claude-opus-4-6`)
 - optional Codex-Modell
@@ -119,15 +120,16 @@ coder config --wizard --no-strict
 - Logins und API-Keys neu eintragen
 - Modelle für `claude`, `codex`, `MiniMax` und `z.ai` ändern
 - Rollen und Fallback neu setzen
+- zeigt vor dem Schreiben eine Änderungsübersicht und verlangt Bestätigung
 - `z.ai` kann nach Einrichtung auch als Primär-Coder gewählt werden
 
 ### Uninstall
 ```bash
 coder uninstall --wizard
 ```
-- entfernt einzelne Agents aus der Config
-- bereinigt passende Secrets/Provider-Blöcke
-- kann optional globale Agent-CLIs entfernen
+- entfernt einzelne Agents selektiv aus Config, Secrets, Profilen oder CLI
+- kann getrennt Config, Secrets, State/Logs, Workspace und letztes Projekt entfernen
+- zeigt vor destruktiven Schritten eine Vorschau und verlangt eine explizite Bestätigung
 - kann die Coder-Installation komplett zurücksetzen
 
 ### Code / Run
@@ -163,9 +165,17 @@ coder doctor
 - Config vorhanden
 - Agent-Commands verfügbar
 - Rollen gültig
+- Provider-Modelle für `MiniMax` und `z.ai` erreichbar oder nicht
+- klare Provider-Ursachen wie Auth-Fehler, Modell nicht freigeschaltet, Base-URL-/Netzwerkproblem
 - lastProjectRoot vorhanden
 - Protokoll/Logs vorhanden
 - Boss-tmux-Session Status
+
+### Regressionstests
+```bash
+python3 -m unittest discover -s tests
+```
+- deckt Kern-Regressionen für Rollenregeln, Preview-Logik, Agent-Entfernung und Provider-Diagnose ab
 
 ---
 

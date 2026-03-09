@@ -1,0 +1,42 @@
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+from coder.orchestrator import classify_provider_issue, provider_probe, role_validation_error
+from coder.adapters import AgentSpec
+
+
+class OrchestratorHelpersTest(TestCase):
+    def test_role_validation_allows_zai_coder(self) -> None:
+        roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}
+        agents = {'claude': {}, 'zai': {}, 'minimax': {}}
+        self.assertIsNone(role_validation_error(roles, agents))
+
+    def test_role_validation_rejects_invalid_verifier(self) -> None:
+        roles = {'boss': 'claude', 'coder': 'codex', 'verifier': 'codex'}
+        agents = {'claude': {}, 'codex': {}}
+        self.assertEqual(role_validation_error(roles, agents), 'invalid role.verifier=codex')
+
+    def test_classify_provider_issue_handles_plan_restriction(self) -> None:
+        msg = 'Agent zai failed: http=429 Your current subscription plan does not yet include access to GLM-5'
+        self.assertEqual(classify_provider_issue(msg), 'model not included in current plan')
+
+    @patch('coder.orchestrator.run_agent', return_value='OK')
+    def test_provider_probe_success(self, run_agent_mock) -> None:
+        ok, detail = provider_probe(AgentSpec(name='zai', cmd='codex', model='glm-4.7'), Path('/tmp'))
+        self.assertTrue(ok)
+        self.assertEqual(detail, 'OK')
+        run_agent_mock.assert_called_once()
+
+    @patch('coder.orchestrator.run_agent', side_effect=RuntimeError('http=404 model not found'))
+    def test_provider_probe_wraps_errors(self, run_agent_mock) -> None:
+        ok, detail = provider_probe(AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.1'), Path('/tmp'))
+        self.assertFalse(ok)
+        self.assertIn('model or endpoint not found', detail)
+        run_agent_mock.assert_called_once()
+
+
+if __name__ == '__main__':
+    import unittest
+
+    unittest.main()

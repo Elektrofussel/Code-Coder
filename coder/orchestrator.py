@@ -654,6 +654,41 @@ def agent_status(which: str, tail: int = 120) -> None:
         print(l)
 
 
+def classify_provider_issue(detail: str) -> str:
+    low = detail.lower()
+    if 'missing minimax api key' in low or 'missing zai_api_key' in low:
+        return 'missing api key'
+    if '401' in low or 'unauthorized' in low or 'invalid api key' in low:
+        return 'authentication failed'
+    if '403' in low or 'forbidden' in low:
+        return 'access denied'
+    if '404' in low:
+        return 'model or endpoint not found'
+    if '429' in low and 'subscription' in low:
+        return 'model not included in current plan'
+    if '429' in low:
+        return 'rate limited or plan restricted'
+    if 'connection refused' in low or 'name or service not known' in low or 'temporary failure in name resolution' in low:
+        return 'network or base-url issue'
+    if 'timed out' in low or 'timeout' in low:
+        return 'timeout'
+    if 'not found' in low:
+        return 'resource not found'
+    return 'unknown provider error'
+
+
+def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
+    if agent.name not in ('minimax', 'zai'):
+        return True, 'n/a'
+    try:
+        out = run_agent(agent, 'Reply exactly: OK', workdir, timeout=60)
+        snippet = out.strip().replace('\n', ' ')[:160]
+        return True, snippet or 'OK'
+    except Exception as e:
+        detail = str(e)
+        return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
+
+
 
 def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> None:
     cfg = load_cfg()
@@ -697,6 +732,11 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> No
             issues.append(f'agent.{name}.cmd missing')
         if not a.get('oauthReady', False):
             issues.append(f'agent.{name}.oauthReady false')
+        if name in ('minimax', 'zai') and cmd:
+            ok, detail = provider_probe(agent_from_name(cfg, name), workspace if workspace.exists() else Path('/tmp'))
+            print(f'provider.{name}: {"OK" if ok else "FAIL"} | {detail}')
+            if not ok:
+                issues.append(f'provider.{name} {detail}')
 
     pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
