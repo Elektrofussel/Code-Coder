@@ -34,10 +34,11 @@ fi
 
 $SUDO chmod +x "$INSTALL_DIR/coder.sh"
 
-# best-effort runtime deps for TUI
+# best-effort runtime deps for TUI (silent)
 if [ "${EUID}" -eq 0 ]; then
-  apt-get update -qq || true
-  apt-get install -y -qq tmux python3-rich || true
+  export DEBIAN_FRONTEND=noninteractive
+  export APT_LISTCHANGES_FRONTEND=none
+  (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich) >/dev/null 2>&1 || true
 fi
 $SUDO ln -sf "$INSTALL_DIR/coder.sh" "$BIN_LINK"
 
