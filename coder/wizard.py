@@ -119,9 +119,15 @@ def run_with_loader(cmd: list[str], title: str) -> int:
     return rc
 
 
-def run_shell(cmd: str) -> tuple[int, str]:
-    p = subprocess.run(['bash', '-lc', cmd], capture_output=True, text=True)
-    return p.returncode, (p.stdout + '\n' + p.stderr).strip()
+def run_shell(cmd: str, timeout: int = 60) -> tuple[int, str]:
+    try:
+        p = subprocess.run(['bash', '-lc', cmd], capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + '\n' + p.stderr).strip()
+    except subprocess.TimeoutExpired as e:
+        stdout = e.stdout.decode(errors='ignore') if isinstance(e.stdout, bytes) else (e.stdout or '')
+        stderr = e.stderr.decode(errors='ignore') if isinstance(e.stderr, bytes) else (e.stderr or '')
+        out = (stdout + '\n' + stderr).strip()
+        return 124, (out + '\n[TIMEOUT]').strip()
 
 
 def ensure_system_basics(auto_install: bool = True) -> dict:
@@ -192,15 +198,16 @@ def default_probe(agent: str, cmd: str, model: str = '') -> str:
         model_flag = f" --model {model}" if model else ''
         return f"{cmd}{model_flag} -p 'Reply exactly: OK'"
     if agent == 'codex':
-        return f"tmp=$(mktemp -d); cd $tmp; git init -q; {cmd} exec 'Reply exactly: OK'"
+        return f"tmp=$(mktemp -d); cd $tmp; git init -q; timeout 25 {cmd} exec 'Reply exactly: OK'"
     return 'echo OK'
 
 
-def auth_probe(cmd: str) -> tuple[bool, str]:
-    rc, out = run_shell(cmd)
+def auth_probe(cmd: str, timeout: int = 45) -> tuple[bool, str]:
+    rc, out = run_shell(cmd, timeout=timeout)
     low = out.lower()
     bad = any(x in low for x in ['unauthorized', 'not logged', 'authentication', 'expired'])
-    return (rc == 0 and not bad and len(out.strip()) > 0), out[-1500:]
+    timeout_hit = rc == 124 or '[timeout]' in low
+    return (rc == 0 and not bad and len(out.strip()) > 0 and not timeout_hit), out[-1500:]
 
 
 def _upsert_managed_block(path: Path, block_name: str, content: str) -> None:
@@ -253,10 +260,14 @@ def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: st
 
     while True:
         login_ok, meta = interactive_login(name, login_cmd)
-        probe_ok, probe_out = auth_probe(probe_cmd)
+        probe_ok, probe_out = auth_probe(probe_cmd, timeout=45 if name == 'codex' else 60)
         st['authProbeLast'] = f"{meta}\n\n{probe_out}"
         if login_ok and probe_ok:
             st['oauthReady'] = True
+            return st
+        if login_ok and name == 'codex' and ('[TIMEOUT]' in probe_out or 'mcp startup' in probe_out.lower()):
+            st['oauthReady'] = True
+            st['authProbeLast'] = f"{meta}\n\nprobe soft-accepted after codex timeout/hang:\n{probe_out}"
             return st
         print(f"{name}: fehlgeschlagen (login={login_ok}, probe={probe_ok})")
         if ask_yes_no(f"{name}: erneut versuchen?", True):
