@@ -20,6 +20,7 @@ from coder.tui import (
     _run_bg,
     _save_git_cfg,
     _start_code_run,
+    _windowed_tail,
     build_layout,
 )
 
@@ -66,6 +67,20 @@ class TuiHelpersTest(unittest.TestCase):
             lines = _live_actor_lines(root, 'boss', 5)
 
         self.assertIn('Kein Live-Log fuer boss vorhanden.', lines[0])
+
+    def test_windowed_tail_supports_scrolling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'live.log'
+            path.write_text('\n'.join(f'line {idx}' for idx in range(1, 11)), encoding='utf-8')
+
+            latest = _windowed_tail(path, 4, 0)
+            older = _windowed_tail(path, 4, 3)
+
+        self.assertIn('line 10', '\n'.join(latest))
+        self.assertIn('line 7', '\n'.join(latest))
+        self.assertIn('line 7', '\n'.join(older))
+        self.assertIn('line 4', '\n'.join(older))
+        self.assertIn('neuere Zeilen danach', older[-1])
 
     @patch('coder.tui.save_cfg')
     @patch('coder.tui.load_cfg', return_value={})

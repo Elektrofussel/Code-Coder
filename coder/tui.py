@@ -38,6 +38,7 @@ def _load_ui_cfg() -> dict:
         d.setdefault('refresh', 1.0)
         d.setdefault('focus', 0)
         d.setdefault('liveFocus', 0)
+        d.setdefault('liveScroll', 0)
         d.setdefault('theme', 'dark')
         d.setdefault('view', 'human')
         d.setdefault('page', 'summary')
@@ -49,6 +50,7 @@ def _load_ui_cfg() -> dict:
             "refresh": 1.0,
             "focus": 0,
             "liveFocus": 0,
+            "liveScroll": 0,
             "theme": "dark",
             "view": "human",
             "page": "summary",
@@ -66,6 +68,26 @@ def _tail(path: Path, n: int = 20) -> list[str]:
     if not path.exists():
         return [f"(missing) {path}"]
     return path.read_text(encoding='utf-8', errors='ignore').splitlines()[-n:]
+
+
+def _windowed_tail(path: Path, n: int = 20, offset: int = 0) -> list[str]:
+    if not path.exists():
+        return [f"(missing) {path}"]
+    lines = path.read_text(encoding='utf-8', errors='ignore').splitlines()
+    if len(lines) <= n:
+        return lines
+    max_offset = max(0, len(lines) - n)
+    offset = max(0, min(offset, max_offset))
+    end = len(lines) - offset
+    start = max(0, end - n)
+    view = lines[start:end]
+    prefix = []
+    suffix = []
+    if start > 0:
+        prefix.append(f'... {start} aeltere Zeilen davor ...')
+    if end < len(lines):
+        suffix.append(f'... {len(lines) - end} neuere Zeilen danach ...')
+    return prefix + view + suffix
 
 
 def _run_bg(cmd: list[str], cwd: Path | None = None) -> tuple[str, int | None]:
@@ -326,9 +348,9 @@ def _live_log_path(project_root: Path, actor: str) -> Path:
     return mapping[actor]
 
 
-def _live_actor_lines(project_root: Path, actor: str, tail: int = 20) -> list[str]:
+def _live_actor_lines(project_root: Path, actor: str, tail: int = 20, scroll: int = 0) -> list[str]:
     path = _live_log_path(project_root, actor)
-    lines = _tail(path, tail)
+    lines = _windowed_tail(path, tail, scroll)
     if lines and lines[0].startswith('(missing)'):
         return [f'Kein Live-Log fuer {actor} vorhanden.', f'Pfad: {path}']
     return lines
@@ -416,14 +438,16 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     return Panel(txt, title='Project', border_style='bright_green')
 
 
-def _session_panel(page: str, view_mode: str, focus: int, live_focus: int, tail: int) -> Panel:
+def _session_panel(page: str, view_mode: str, focus: int, live_focus: int, tail: int, live_scroll: int) -> Panel:
     txt = Text()
     txt.append('UI Session\n', style='bold cyan')
     txt.append(f'Seite: {_page_label(page)}\n')
     if page == 'live':
         txt.append(f'Live-Fokus: {_live_focus_label(live_focus)}\n')
         txt.append(f'Tail: {tail} Zeilen\n')
+        txt.append(f'Scroll: {live_scroll} Zeilen zurueck\n')
         txt.append('[1] boss [2] coder [3] verifier [0] all\n', style='dim')
+        txt.append('[k] aelter [j] neuer [[] page-up []] page-down [f] follow\n', style='dim')
     else:
         txt.append(f'View: {view_mode}\n')
         txt.append(f'Panel-Fokus: {focus if focus else "all"}\n')
@@ -521,6 +545,7 @@ def _help_panel() -> Panel:
     txt.append('- p oder Tab: zwischen Kommandozentrale und Live-Monitor wechseln\n')
     txt.append('- Seite 1: 1 coder 2 verifier 3 protocol 0 all\n')
     txt.append('- Seite 2: 1 boss 2 coder 3 verifier 0 all\n')
+    txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- a attach  b boss start  x boss stop\n')
@@ -535,7 +560,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[p/tab]page [a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[p/tab]page [k/j/[/]/f]live-scroll [a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -863,6 +888,7 @@ def build_layout(
     view_mode: str = 'human',
     page: str = 'summary',
     live_focus: int = 0,
+    live_scroll: int = 0,
 ):
     cfg = load_cfg()
     st = get_state()
@@ -888,7 +914,7 @@ def build_layout(
     )
     meta = _meta_table(cfg, pr, st)
     project_panel = _project_status_panel(pr, cfg, st)
-    session_panel = _session_panel(page, view_mode, focus, live_focus, tail)
+    session_panel = _session_panel(page, view_mode, focus, live_focus, tail, live_scroll)
 
     top_group = Group(header, _health_line(cfg, last_action, last_rc), meta, project_panel, session_panel)
     if toast_msg:
@@ -909,9 +935,9 @@ def build_layout(
 
     right = Layout()
     if page == 'live':
-        boss_lines = _live_actor_lines(pr, 'boss', tail)
-        coder_lines = _live_actor_lines(pr, 'coder', tail)
-        verifier_lines = _live_actor_lines(pr, 'verifier', tail)
+        boss_lines = _live_actor_lines(pr, 'boss', tail, live_scroll)
+        coder_lines = _live_actor_lines(pr, 'coder', tail, live_scroll)
+        verifier_lines = _live_actor_lines(pr, 'verifier', tail, live_scroll)
         if live_focus == 1:
             right.split_column(Layout(_log_panel('Boss Live (focus)', boss_lines, 'cyan')))
         elif live_focus == 2:
@@ -1047,6 +1073,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     refresh = float(ui_cfg.get('refresh', refresh))
     focus = int(ui_cfg.get('focus', 0))
     live_focus = int(ui_cfg.get('liveFocus', 0))
+    live_scroll = int(ui_cfg.get('liveScroll', 0))
     theme = ui_cfg.get('theme', 'dark')
     view_mode = ui_cfg.get('view', 'human')
     page = ui_cfg.get('page', 'summary')
@@ -1065,7 +1092,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
 
     try:
         with Live(
-            build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme, view_mode, page, live_focus),
+            build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme, view_mode, page, live_focus, live_scroll),
             refresh_per_second=max(2, int(1 / max(refresh, 0.2))),
             screen=True,
         ) as live:
@@ -1083,6 +1110,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         view_mode,
                         page,
                         live_focus,
+                        live_scroll,
                     )
                 )
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
@@ -1124,6 +1152,28 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg = f'page {page}'
                     last_action='toggle page'; last_rc=0
                     toast_msg = f'Page switched to {page}'
+                    toast_ts = time.time()
+                elif ch == 'k' and page == 'live':
+                    live_scroll += max(1, tail // 4)
+                    status_msg = f'live scroll {live_scroll}'
+                    last_action='live scroll older'; last_rc=0
+                elif ch == 'j' and page == 'live':
+                    live_scroll = max(0, live_scroll - max(1, tail // 4))
+                    status_msg = f'live scroll {live_scroll}'
+                    last_action='live scroll newer'; last_rc=0
+                elif ch == '[' and page == 'live':
+                    live_scroll += max(1, tail)
+                    status_msg = f'live page older ({live_scroll})'
+                    last_action='live page older'; last_rc=0
+                elif ch == ']' and page == 'live':
+                    live_scroll = max(0, live_scroll - max(1, tail))
+                    status_msg = f'live page newer ({live_scroll})'
+                    last_action='live page newer'; last_rc=0
+                elif ch == 'f' and page == 'live':
+                    live_scroll = 0
+                    status_msg = 'live follow'
+                    last_action='live follow'; last_rc=0
+                    toast_msg = 'Live monitor follows latest output'
                     toast_ts = time.time()
                 elif ch == 't':
                     theme = 'light' if theme == 'dark' else 'dark'
@@ -1238,6 +1288,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 'refresh': refresh,
                 'focus': focus,
                 'liveFocus': live_focus,
+                'liveScroll': live_scroll,
                 'theme': theme,
                 'view': view_mode,
                 'page': page,
