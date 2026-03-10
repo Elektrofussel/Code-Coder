@@ -15,7 +15,7 @@
 - `coder --help` and subcommand help now include short built-in command explanations
 - Added `coder completion bash` plus best-effort Bash completion installation in installer/setup flows
 - Completion install now also writes a managed `~/.bashrc` hook so new interactive shells auto-load `coder` completion
-- Claude Boss/root execution now keeps permission-bypass flags, defaults to `bypassPermissions`, and appends a project-specific boss system prompt file
+- Claude Boss/root execution now uses the maximum root-compatible automation path: `acceptEdits` plus broad `allowedTools`, appends a project-specific boss system prompt file, and avoids `dangerously-skip-permissions` because current Claude Code blocks it under root
 
 ## v0.1.0
 - Initial release of Code-Coder

@@ -300,6 +300,10 @@ def ensure_boss_system_prompt(project_root: Path, roles: dict) -> Path:
     return path
 
 
+def default_claude_allowed_tools() -> str:
+    return 'Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS'
+
+
 def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None, role_key: str = '') -> AgentSpec:
     a = cfg['agents'][agent_name]
     model = a.get('model', '')
@@ -307,9 +311,14 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
         model = DEFAULT_CLAUDE_MODEL
     yolo_flags = a.get('yoloFlags', '')
     permission_mode = a.get('permissionMode', '')
+    allowed_tools = a.get('allowedTools', '')
+    setting_sources = a.get('settingSources', '')
     if agent_name == 'claude' and os.geteuid() == 0 and not yolo_flags and not permission_mode:
-        yolo_flags = '--dangerously-skip-permissions'
-        permission_mode = 'bypassPermissions'
+        permission_mode = 'acceptEdits'
+    if agent_name == 'claude' and os.geteuid() == 0 and not allowed_tools:
+        allowed_tools = default_claude_allowed_tools()
+    if agent_name == 'claude' and os.geteuid() == 0 and not setting_sources:
+        setting_sources = 'user'
     append_system_prompt_file = a.get('appendSystemPromptFile', '')
     if agent_name == 'claude' and role_key == 'boss' and project_root is not None:
         append_system_prompt_file = str(ensure_boss_system_prompt(project_root, cfg.get('roles', {})))
@@ -328,10 +337,12 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
         system_prompt=a.get('systemPrompt', ''),
         system_prompt_file=a.get('systemPromptFile', ''),
         output_format=a.get('outputFormat', ''),
-        setting_sources=a.get('settingSources', ''),
+        setting_sources=setting_sources,
         settings=a.get('settings', ''),
         include_partial_messages=bool(a.get('includePartialMessages', False)),
         allow_dangerously_skip_permissions=bool(a.get('allowDangerouslySkipPermissions', False)),
+        allowed_tools=allowed_tools,
+        tools=a.get('tools', ''),
     )
 
 

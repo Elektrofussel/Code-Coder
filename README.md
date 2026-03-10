@@ -416,9 +416,12 @@ Konfiguriert:
 - Optional: `z.ai` als Coder oder Fallback-Coder per API-Key
 
 Claude-Standard:
-- Automation Flags: `--dangerously-skip-permissions`
-- Permission Mode: `bypassPermissions`
+- Automation Flags: standardmäßig leer
+- Permission Mode unter `root`: `acceptEdits`
+- Allowed Tools unter `root`: `Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS`
+- Setting Sources unter `root`: `user`
 - der Boss nutzt zusätzlich eine projektbezogene Claude-System-Prompt-Datei (`.coder/BOSS_ROLE.md`)
+- Hinweis: aktuelles Claude Code blockiert `--dangerously-skip-permissions` bzw. `bypassPermissions` unter `root`; Code-Coder nutzt deshalb den maximalen root-kompatiblen Autonomiepfad
 
 Rollenregeln:
 - Boss: nur `claude` oder `codex`
@@ -733,8 +736,9 @@ Direkte Taste: `t` toggelt Theme.
 
 ## Setup Wizard Notes (latest)
 - Codex login default: `codex login --device-auth` (headless-safe)
-- Claude läuft jetzt standardmäßig mit `--dangerously-skip-permissions` plus `--permission-mode bypassPermissions`
+- Claude läuft unter `root` standardmäßig mit `--permission-mode acceptEdits`, `--allowedTools Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS` und `--setting-sources user`
 - der Boss hängt für Claude automatisch `.coder/BOSS_ROLE.md` als zusätzliche System-Prompt-Datei an
+- `--dangerously-skip-permissions` bzw. `bypassPermissions` werden unter `root` bewusst nicht verwendet, weil die aktuelle Claude-CLI sie selbst blockiert
 - MiniMax läuft im Wizard als **Claude-Provider-Modus** (kein eigener CLI-Login)
 - MiniMax Base URL Standard: `https://api.minimax.io/anthropic`
 - z.ai läuft im Wizard als **OpenAI-kompatibler HTTP-Provider** mit wählbarem GLM-Modell

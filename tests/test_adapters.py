@@ -8,7 +8,8 @@ from coder.adapters import AgentSpec, build_cmd, run_codex_agent
 
 
 class AdapterHelpersTest(TestCase):
-    def test_build_cmd_keeps_claude_bypass_flags_and_system_prompt_file(self) -> None:
+    @patch('coder.adapters.os.geteuid', return_value=0)
+    def test_build_cmd_makes_claude_root_compatible_and_keeps_system_prompt_file(self, geteuid_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             prompt_file = Path(tmp) / 'boss.txt'
             prompt_file.write_text('boss context', encoding='utf-8')
@@ -19,12 +20,18 @@ class AdapterHelpersTest(TestCase):
                 model='claude-opus-4-6',
                 permission_mode='bypassPermissions',
                 append_system_prompt_file=str(prompt_file),
+                allowed_tools='Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS',
+                setting_sources='user',
             )
             cmd = build_cmd(agent)
 
-        self.assertIn('--dangerously-skip-permissions', cmd)
+        self.assertNotIn('--dangerously-skip-permissions', cmd)
         self.assertIn('--permission-mode', cmd)
-        self.assertIn('bypassPermissions', cmd)
+        self.assertIn('acceptEdits', cmd)
+        self.assertIn('--allowedTools', cmd)
+        self.assertIn('Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS', cmd)
+        self.assertIn('--setting-sources', cmd)
+        self.assertIn('user', cmd)
         self.assertIn('--append-system-prompt-file', cmd)
         self.assertIn(str(prompt_file), cmd)
 

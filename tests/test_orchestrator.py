@@ -21,7 +21,7 @@ from coder.adapters import AgentSpec
 
 class OrchestratorHelpersTest(TestCase):
     @patch('coder.orchestrator.os.geteuid', return_value=0)
-    def test_agent_from_name_sets_root_claude_bypass_defaults_for_boss(self, geteuid_mock) -> None:
+    def test_agent_from_name_sets_root_claude_autonomy_defaults_for_boss(self, geteuid_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = {
@@ -33,8 +33,10 @@ class OrchestratorHelpersTest(TestCase):
             agent = agent_from_name(cfg, 'claude', project_root=root, role_key='boss')
             boss_file_exists = (root / '.coder' / 'BOSS_ROLE.md').exists()
 
-        self.assertEqual(agent.permission_mode, 'bypassPermissions')
-        self.assertIn('--dangerously-skip-permissions', agent.yolo_flags)
+        self.assertEqual(agent.permission_mode, 'acceptEdits')
+        self.assertEqual(agent.allowed_tools, 'Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS')
+        self.assertEqual(agent.setting_sources, 'user')
+        self.assertEqual(agent.yolo_flags, '')
         self.assertTrue(agent.append_system_prompt_file.endswith('BOSS_ROLE.md'))
         self.assertTrue(boss_file_exists)
 

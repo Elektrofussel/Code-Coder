@@ -665,11 +665,19 @@ def cfg_model(agent: str, fallback: str) -> str:
 
 
 def default_claude_flags() -> str:
-    return '--dangerously-skip-permissions'
+    return ''
 
 
 def default_claude_permission_mode() -> str:
-    return 'bypassPermissions'
+    return 'acceptEdits'
+
+
+def default_claude_allowed_tools() -> str:
+    return 'Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS'
+
+
+def default_claude_setting_sources() -> str:
+    return 'user'
 
 
 def _choice_default(options: list[str], preferred: str, fallback: str | None = None) -> str:
@@ -1388,9 +1396,18 @@ def run_config_wizard(strict: bool = True) -> None:
             CLAUDE_PERMISSION_MODES,
             cfg.get('agents', {}).get('claude', {}).get('permissionMode', default_claude_permission_mode()),
         )
+        claude_allowed_tools = ask('Claude allowed tools', cfg.get('agents', {}).get('claude', {}).get('allowedTools', default_claude_allowed_tools()))
+        claude_setting_sources = ask('Claude setting sources', cfg.get('agents', {}).get('claude', {}).get('settingSources', default_claude_setting_sources()))
         claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', agent_default_cmd('claude')))
         claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
-        agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo, 'permissionMode': claude_permission_mode}
+        agents['claude'] = {
+            'cmd': claude_cmd,
+            'model': claude_model,
+            'yoloFlags': claude_yolo,
+            'permissionMode': claude_permission_mode,
+            'allowedTools': claude_allowed_tools,
+            'settingSources': claude_setting_sources,
+        }
         agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
 
     if codex_enabled:
@@ -1488,7 +1505,7 @@ def run_wizard(strict: bool = True) -> None:
     # Detect root and warn/adjust defaults
     is_root = os.geteuid() == 0
     if is_root:
-        print("⚠️ Running as root - Claude wird standardmäßig vollautonom konfiguriert")
+        print("⚠️ Running as root - Claude wird mit root-kompatibler Vollautomation konfiguriert")
 
     run_basics = (not edit_mode) or ('basics' in selected_sections)
     run_workspace = (not edit_mode) or ('workspace' in selected_sections)
@@ -1529,9 +1546,18 @@ def run_wizard(strict: bool = True) -> None:
                 CLAUDE_PERMISSION_MODES,
                 cfg.get('agents', {}).get('claude', {}).get('permissionMode', default_claude_permission_mode()),
             )
+            claude_allowed_tools = ask('Claude allowed tools', cfg.get('agents', {}).get('claude', {}).get('allowedTools', default_claude_allowed_tools()))
+            claude_setting_sources = ask('Claude setting sources', cfg.get('agents', {}).get('claude', {}).get('settingSources', default_claude_setting_sources()))
             claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', agent_default_cmd('claude')))
             claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
-            agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo, 'permissionMode': claude_permission_mode}
+            agents['claude'] = {
+                'cmd': claude_cmd,
+                'model': claude_model,
+                'yoloFlags': claude_yolo,
+                'permissionMode': claude_permission_mode,
+                'allowedTools': claude_allowed_tools,
+                'settingSources': claude_setting_sources,
+            }
             agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
         else:
             agents.pop('claude', None)

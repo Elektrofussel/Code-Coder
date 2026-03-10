@@ -33,6 +33,8 @@ class AgentSpec:
     settings: str = ''
     include_partial_messages: bool = False
     allow_dangerously_skip_permissions: bool = False
+    allowed_tools: str = ''
+    tools: str = ''
 
 
 def is_available(cmd: str) -> bool:
@@ -56,6 +58,12 @@ def flag_list(flags: str) -> list[str]:
 def build_cmd(agent: AgentSpec) -> list[str]:
     flags = flag_list(agent.yolo_flags)
     model = agent.model or (DEFAULT_CLAUDE_MODEL if agent.name == 'claude' else '')
+    permission_mode = agent.permission_mode
+    if agent.name == 'claude' and os.geteuid() == 0:
+        if '--dangerously-skip-permissions' in flags:
+            flags = [f for f in flags if f != '--dangerously-skip-permissions']
+        if permission_mode == 'bypassPermissions':
+            permission_mode = 'acceptEdits'
     # Legacy Codex flag: map the old shorthand to real non-interactive write-capable flags.
     if agent.name in ('codex', 'zai') and '--yolo' in flags:
         expanded: list[str] = []
@@ -85,14 +93,18 @@ def build_cmd(agent: AgentSpec) -> list[str]:
         cmd.extend(['--profile', agent.profile])
     if model:
         cmd.extend(['--model', model])
-    if agent.permission_mode:
-        cmd.extend(['--permission-mode', agent.permission_mode])
-    if agent.allow_dangerously_skip_permissions:
+    if permission_mode:
+        cmd.extend(['--permission-mode', permission_mode])
+    if agent.allow_dangerously_skip_permissions and not (agent.name == 'claude' and os.geteuid() == 0):
         cmd.append('--allow-dangerously-skip-permissions')
     if agent.setting_sources:
         cmd.extend(['--setting-sources', agent.setting_sources])
     if agent.settings:
         cmd.extend(['--settings', agent.settings])
+    if agent.allowed_tools:
+        cmd.extend(['--allowedTools', agent.allowed_tools])
+    if agent.tools:
+        cmd.extend(['--tools', agent.tools])
     if agent.system_prompt:
         cmd.extend(['--system-prompt', agent.system_prompt])
     if agent.system_prompt_file and Path(agent.system_prompt_file).exists():
