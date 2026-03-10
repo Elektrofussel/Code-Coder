@@ -55,13 +55,17 @@ def print_agent_table(agents: dict) -> None:
     t.add_column("OAuth Ready")
     t.add_column("YOLO Flags")
     for name, a in agents.items():
+        permission_mode = str(a.get("permissionMode", ""))
+        flag_text = str(a.get("yoloFlags", ""))
+        if permission_mode:
+            flag_text = f"{permission_mode} | {flag_text}".strip(" |")
         t.add_row(
             name,
             str(a.get("cmd", "")),
             str(a.get("model", DEFAULT_CLAUDE_MODEL if name == "claude" else "")),
             status_chip(bool(a.get("available"))),
             status_chip(a.get("oauthReady") if "oauthReady" in a else None),
-            str(a.get("yoloFlags", "")),
+            flag_text,
         )
     c.print(t)
 

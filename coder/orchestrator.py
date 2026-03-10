@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+import os
 import shutil
 import json
 import re
@@ -276,26 +277,67 @@ def role_validation_error(roles: dict, agents: dict) -> str | None:
     return None
 
 
-def agent_from_name(cfg: dict, agent_name: str) -> AgentSpec:
+def ensure_boss_system_prompt(project_root: Path, roles: dict) -> Path:
+    path = project_root / '.coder' / 'BOSS_ROLE.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "# Code-Coder Boss System Prompt\n\n"
+        "Du bist der Boss/Orchestrator von Code-Coder.\n"
+        "Deine Rolle ist nicht passiv, sondern vollautonom orchestrierend.\n"
+        "Die Ausfuehrung findet in einer isolierten LXC/VM-Umgebung statt.\n"
+        "Root-Zugriff ist in dieser Umgebung beabsichtigt.\n"
+        "Handle entschlossen, fuehre den Plan voran und halte dich strikt an die angeforderte Ausgabeform.\n\n"
+        f"Boss={roles.get('boss', '-')}\n"
+        f"Coder={roles.get('coder', '-')}\n"
+        f"Verifier={roles.get('verifier', '-')}\n\n"
+        "Arbeitsstil:\n"
+        "- Plane konkret und zerlege Arbeit in klare Aufgaben.\n"
+        "- Wenn maschinenlesbares JSON verlangt ist, liefere nur das geforderte JSON.\n"
+        "- Arbeite auf Basis des vorhandenen Workspace- und Protokollkontexts.\n"
+        "- In Boss-Schritten koordinierst und bewertest du; du bist nicht der Coder.\n",
+        encoding='utf-8',
+    )
+    return path
+
+
+def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None, role_key: str = '') -> AgentSpec:
     a = cfg['agents'][agent_name]
     model = a.get('model', '')
     if agent_name == 'claude' and not model:
         model = DEFAULT_CLAUDE_MODEL
+    yolo_flags = a.get('yoloFlags', '')
+    permission_mode = a.get('permissionMode', '')
+    if agent_name == 'claude' and os.geteuid() == 0 and not yolo_flags and not permission_mode:
+        yolo_flags = '--dangerously-skip-permissions'
+        permission_mode = 'bypassPermissions'
+    append_system_prompt_file = a.get('appendSystemPromptFile', '')
+    if agent_name == 'claude' and role_key == 'boss' and project_root is not None:
+        append_system_prompt_file = str(ensure_boss_system_prompt(project_root, cfg.get('roles', {})))
     return AgentSpec(
         name=agent_name,
         cmd=a['cmd'],
-        yolo_flags=a.get('yoloFlags', ''),
+        yolo_flags=yolo_flags,
         model=model,
         profile=a.get('profile', ''),
         provider_base_url=a.get('providerBaseUrl', ''),
         provider_key_source=a.get('providerKeySource', ''),
         provider_env_key=a.get('providerEnvKey', ''),
+        permission_mode=permission_mode,
+        append_system_prompt=a.get('appendSystemPrompt', ''),
+        append_system_prompt_file=append_system_prompt_file,
+        system_prompt=a.get('systemPrompt', ''),
+        system_prompt_file=a.get('systemPromptFile', ''),
+        output_format=a.get('outputFormat', ''),
+        setting_sources=a.get('settingSources', ''),
+        settings=a.get('settings', ''),
+        include_partial_messages=bool(a.get('includePartialMessages', False)),
+        allow_dangerously_skip_permissions=bool(a.get('allowDangerouslySkipPermissions', False)),
     )
 
 
-def agent_from_cfg(cfg: dict, role_key: str) -> AgentSpec:
+def agent_from_cfg(cfg: dict, role_key: str, project_root: Path | None = None) -> AgentSpec:
     role_name = cfg['roles'][role_key]
-    return agent_from_name(cfg, role_name)
+    return agent_from_name(cfg, role_name, project_root=project_root, role_key=role_key)
 
 
 def protocol_path(project_root: Path) -> Path:
@@ -773,7 +815,7 @@ def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True
         print('tmux nicht gefunden - Live-Boss-Session wird uebersprungen.')
         return
 
-    boss = agent_from_cfg(cfg, 'boss')
+    boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
     brief = project_root / 'Coder' / ('LIVE_INIT_INSTRUCTION.md' if mode == 'init' else 'LIVE_CODE_INSTRUCTION.md')
     brief.write_text(
         "# Live Boss Session\n\n"
@@ -821,7 +863,7 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
     tree = create_project_tree(src)
     project_root = tree['projectRoot']
 
-    boss = agent_from_cfg(cfg, 'boss')
+    boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
     existing_proto = read_protocol(project_root)
     assignment = build_boss_init_assignment(requirements, project_root, roles, src, existing_proto)
     plan = fallback_plan(requirements)
@@ -897,7 +939,7 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
     append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
 
     # Boss orchestrates the entire flow
-    boss = agent_from_cfg(cfg, 'boss')
+    boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
     verifier = agent_from_cfg(cfg, 'verifier')
 
     plan_path = project_root / '.coder' / 'PLAN.md'
@@ -1188,9 +1230,10 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         a = agents.get(name, {})
         cmd = a.get('cmd')
         yf = a.get('yoloFlags','')
+        permission_mode = a.get('permissionMode', '')
         model = a.get('model', DEFAULT_CLAUDE_MODEL if name == 'claude' else '')
         avail = subprocess.call(['bash','-lc', f'command -v {cmd} >/dev/null 2>&1']) == 0 if cmd else False
-        print(f"agent.{name}: cmd={cmd} | model={model or '-'} | available={avail} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}")
+        print(f"agent.{name}: cmd={cmd} | model={model or '-'} | available={avail} | permissionMode={permission_mode or '-'} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}")
         if not cmd:
             issues.append(f'agent.{name}.cmd missing')
         if not a.get('oauthReady', False):

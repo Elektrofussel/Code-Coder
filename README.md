@@ -407,12 +407,18 @@ Konfiguriert:
 - zeigt vor dem Speichern eine konkrete Vorschau aller Änderungen, Secrets und Rollenanpassungen
 - Agent-Kommandos (Claude/Codex/MiniMax)
 - Claude-Modell (Standard: `claude-opus-4-6`)
+- Claude-Automationsflags und Permission-Mode
 - optional Codex-Modell
 - YOLO-Flags je Agent
 - Rollenverteilung mit Validierung
 - Modellwahl per Pfeiltasten für `MiniMax` und `z.ai`
 - Optional: Modelltest für `MiniMax` und `z.ai`
 - Optional: `z.ai` als Coder oder Fallback-Coder per API-Key
+
+Claude-Standard:
+- Automation Flags: `--dangerously-skip-permissions`
+- Permission Mode: `bypassPermissions`
+- der Boss nutzt zusätzlich eine projektbezogene Claude-System-Prompt-Datei (`.coder/BOSS_ROLE.md`)
 
 Rollenregeln:
 - Boss: nur `claude` oder `codex`
@@ -727,6 +733,8 @@ Direkte Taste: `t` toggelt Theme.
 
 ## Setup Wizard Notes (latest)
 - Codex login default: `codex login --device-auth` (headless-safe)
+- Claude läuft jetzt standardmäßig mit `--dangerously-skip-permissions` plus `--permission-mode bypassPermissions`
+- der Boss hängt für Claude automatisch `.coder/BOSS_ROLE.md` als zusätzliche System-Prompt-Datei an
 - MiniMax läuft im Wizard als **Claude-Provider-Modus** (kein eigener CLI-Login)
 - MiniMax Base URL Standard: `https://api.minimax.io/anthropic`
 - z.ai läuft im Wizard als **OpenAI-kompatibler HTTP-Provider** mit wählbarem GLM-Modell

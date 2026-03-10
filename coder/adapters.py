@@ -23,6 +23,16 @@ class AgentSpec:
     provider_base_url: str = ''
     provider_key_source: str = ''
     provider_env_key: str = ''
+    permission_mode: str = ''
+    append_system_prompt: str = ''
+    append_system_prompt_file: str = ''
+    system_prompt: str = ''
+    system_prompt_file: str = ''
+    output_format: str = ''
+    setting_sources: str = ''
+    settings: str = ''
+    include_partial_messages: bool = False
+    allow_dangerously_skip_permissions: bool = False
 
 
 def is_available(cmd: str) -> bool:
@@ -70,15 +80,31 @@ def build_cmd(agent: AgentSpec) -> list[str]:
                 flags = ['--dangerously-bypass-approvals-and-sandbox'] + filtered
         except Exception:
             pass
-    # Claude Code blocks --dangerously-skip-permissions when running as root
-    if os.geteuid() == 0 and agent.name == 'claude' and '--dangerously-skip-permissions' in flags:
-        flags = [f for f in flags if f != '--dangerously-skip-permissions']
-        print(f"[adapter] root detected: removed --dangerously-skip-permissions from {agent.name}")
     cmd = [agent.cmd]
     if agent.profile:
         cmd.extend(['--profile', agent.profile])
     if model:
         cmd.extend(['--model', model])
+    if agent.permission_mode:
+        cmd.extend(['--permission-mode', agent.permission_mode])
+    if agent.allow_dangerously_skip_permissions:
+        cmd.append('--allow-dangerously-skip-permissions')
+    if agent.setting_sources:
+        cmd.extend(['--setting-sources', agent.setting_sources])
+    if agent.settings:
+        cmd.extend(['--settings', agent.settings])
+    if agent.system_prompt:
+        cmd.extend(['--system-prompt', agent.system_prompt])
+    if agent.system_prompt_file and Path(agent.system_prompt_file).exists():
+        cmd.extend(['--system-prompt-file', agent.system_prompt_file])
+    if agent.append_system_prompt:
+        cmd.extend(['--append-system-prompt', agent.append_system_prompt])
+    if agent.append_system_prompt_file and Path(agent.append_system_prompt_file).exists():
+        cmd.extend(['--append-system-prompt-file', agent.append_system_prompt_file])
+    if agent.output_format:
+        cmd.extend(['--output-format', agent.output_format])
+    if agent.include_partial_messages:
+        cmd.append('--include-partial-messages')
     return cmd + flags
 
 

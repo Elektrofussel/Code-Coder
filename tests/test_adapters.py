@@ -4,10 +4,30 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, run_codex_agent
+from coder.adapters import AgentSpec, build_cmd, run_codex_agent
 
 
 class AdapterHelpersTest(TestCase):
+    def test_build_cmd_keeps_claude_bypass_flags_and_system_prompt_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt_file = Path(tmp) / 'boss.txt'
+            prompt_file.write_text('boss context', encoding='utf-8')
+            agent = AgentSpec(
+                name='claude',
+                cmd='claude',
+                yolo_flags='--dangerously-skip-permissions',
+                model='claude-opus-4-6',
+                permission_mode='bypassPermissions',
+                append_system_prompt_file=str(prompt_file),
+            )
+            cmd = build_cmd(agent)
+
+        self.assertIn('--dangerously-skip-permissions', cmd)
+        self.assertIn('--permission-mode', cmd)
+        self.assertIn('bypassPermissions', cmd)
+        self.assertIn('--append-system-prompt-file', cmd)
+        self.assertIn(str(prompt_file), cmd)
+
     @patch('coder.adapters.build_cmd', return_value=['codex'])
     @patch('coder.adapters.build_env', return_value={})
     @patch('coder.adapters.subprocess.run')

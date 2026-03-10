@@ -23,6 +23,7 @@ CODEX_CFG = Path.home() / '.codex' / 'config.toml'
 ZAI_PROFILE = 'zai'
 SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 BASHRC_FILE = Path.home() / '.bashrc'
+CLAUDE_PERMISSION_MODES = ['bypassPermissions', 'default', 'acceptEdits', 'dontAsk', 'plan', 'auto']
 
 
 def has_whiptail() -> bool:
@@ -647,6 +648,10 @@ def write_boss_role_brief(workspace: Path, boss: str, coder: str, verifier: str)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
         f"# Boss Role\n\nBoss={boss}\nCoder={coder}\nVerifier={verifier}\n\n"
+        "Du bist der Boss/Orchestrator von Code-Coder.\n"
+        "Du arbeitest vollautonom und koordinierst den gesamten Ablauf.\n"
+        "Diese Umgebung ist eine isolierte LXC/VM-Umgebung; Root-Zugriff ist hier beabsichtigt.\n"
+        "Plane konkret, dispatch klar, bewerte strikt und halte dich an das geforderte Ausgabeformat.\n"
         "MiniMax is configured as additional Claude provider (not standalone CLI).\n"
         "Maintain append-only Projekt-Plan.md.\n",
         encoding='utf-8'
@@ -657,6 +662,14 @@ def write_boss_role_brief(workspace: Path, boss: str, coder: str, verifier: str)
 def cfg_model(agent: str, fallback: str) -> str:
     cfg = load_cfg()
     return cfg.get('agents', {}).get(agent, {}).get('model', fallback)
+
+
+def default_claude_flags() -> str:
+    return '--dangerously-skip-permissions'
+
+
+def default_claude_permission_mode() -> str:
+    return 'bypassPermissions'
 
 
 def _choice_default(options: list[str], preferred: str, fallback: str | None = None) -> str:
@@ -978,8 +991,13 @@ def _ordered_agent_names(names: set[str]) -> list[str]:
 def _agent_summary(name: str, data: dict) -> str:
     model = data.get('model', DEFAULT_CLAUDE_MODEL if name == 'claude' else '')
     cmd = data.get('cmd', '-')
+    extras = []
     if model:
-        return f'cmd={cmd}, model={model}'
+        extras.append(f'model={model}')
+    if name == 'claude' and data.get('permissionMode'):
+        extras.append(f"permission={data.get('permissionMode')}")
+    if extras:
+        return f"cmd={cmd}, {', '.join(extras)}"
     return f'cmd={cmd}'
 
 
@@ -1364,10 +1382,15 @@ def run_config_wizard(strict: bool = True) -> None:
     if claude_enabled:
         claude_cmd = ask('Claude command', claude_cmd)
         claude_model = ask('Claude model', cfg_model('claude', DEFAULT_CLAUDE_MODEL))
-        claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', ''))
+        claude_yolo = ask('Claude automation flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_flags()))
+        claude_permission_mode = choose(
+            'Claude permission mode',
+            CLAUDE_PERMISSION_MODES,
+            cfg.get('agents', {}).get('claude', {}).get('permissionMode', default_claude_permission_mode()),
+        )
         claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', agent_default_cmd('claude')))
         claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
-        agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo}
+        agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo, 'permissionMode': claude_permission_mode}
         agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
 
     if codex_enabled:
@@ -1465,7 +1488,7 @@ def run_wizard(strict: bool = True) -> None:
     # Detect root and warn/adjust defaults
     is_root = os.geteuid() == 0
     if is_root:
-        print("⚠️ Running as root - will auto-adjust YOLO flags for Claude")
+        print("⚠️ Running as root - Claude wird standardmäßig vollautonom konfiguriert")
 
     run_basics = (not edit_mode) or ('basics' in selected_sections)
     run_workspace = (not edit_mode) or ('workspace' in selected_sections)
@@ -1485,7 +1508,7 @@ def run_wizard(strict: bool = True) -> None:
     if selected_agent_sections:
         auto_agents = ask_yes_no('Fehlende Agent-CLIs automatisch installieren?', True)
 
-    default_claude_yolo = '' if is_root else '--dangerously-skip-permissions'
+    default_claude_yolo = default_claude_flags()
     claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', agent_default_cmd('claude'))
     codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', agent_default_cmd('codex'))
     agents = json.loads(json.dumps(cfg.get('agents', {}))) if cfg.get('agents') else {}
@@ -1500,10 +1523,15 @@ def run_wizard(strict: bool = True) -> None:
         if claude_enabled:
             claude_cmd = ask('Claude command', claude_cmd)
             claude_model = ask('Claude model', cfg.get('agents', {}).get('claude', {}).get('model', DEFAULT_CLAUDE_MODEL))
-            claude_yolo = ask('Claude YOLO flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
+            claude_yolo = ask('Claude automation flags', cfg.get('agents', {}).get('claude', {}).get('yoloFlags', default_claude_yolo))
+            claude_permission_mode = choose(
+                'Claude permission mode',
+                CLAUDE_PERMISSION_MODES,
+                cfg.get('agents', {}).get('claude', {}).get('permissionMode', default_claude_permission_mode()),
+            )
             claude_login = ask('Claude login command', cfg.get('agents', {}).get('claude', {}).get('loginCmd', agent_default_cmd('claude')))
             claude_probe = ask('Claude probe command', cfg.get('agents', {}).get('claude', {}).get('authProbeCmd', default_probe('claude', claude_cmd, claude_model)))
-            agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo}
+            agents['claude'] = {'cmd': claude_cmd, 'model': claude_model, 'yoloFlags': claude_yolo, 'permissionMode': claude_permission_mode}
             agents['claude'].update(configure_claude_or_codex('claude', claude_cmd, claude_login, claude_probe, auto_agents))
         else:
             agents.pop('claude', None)

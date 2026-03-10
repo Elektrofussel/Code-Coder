@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from coder.orchestrator import (
+    agent_from_name,
     bash_completion_script,
     build_parser,
     classify_provider_issue,
@@ -19,6 +20,24 @@ from coder.adapters import AgentSpec
 
 
 class OrchestratorHelpersTest(TestCase):
+    @patch('coder.orchestrator.os.geteuid', return_value=0)
+    def test_agent_from_name_sets_root_claude_bypass_defaults_for_boss(self, geteuid_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                },
+            }
+            agent = agent_from_name(cfg, 'claude', project_root=root, role_key='boss')
+            boss_file_exists = (root / '.coder' / 'BOSS_ROLE.md').exists()
+
+        self.assertEqual(agent.permission_mode, 'bypassPermissions')
+        self.assertIn('--dangerously-skip-permissions', agent.yolo_flags)
+        self.assertTrue(agent.append_system_prompt_file.endswith('BOSS_ROLE.md'))
+        self.assertTrue(boss_file_exists)
+
     def test_bash_completion_script_lists_core_commands(self) -> None:
         script = bash_completion_script()
         self.assertIn('complete -F _coder_completion coder', script)
