@@ -129,18 +129,18 @@ def _help_panel() -> Panel:
     txt.append('Quick Keys\n', style='bold cyan')
     txt.append('q quit  r refresh  h help\n')
     txt.append('1 coder 2 verifier 3 protocol 0 all\n')
-    txt.append('a attach hint  b boss start  x stop boss\n')
+    txt.append('g setup  i init  w code-run\n')
+    txt.append('c config  u update  n uninstall\n')
+    txt.append('a attach  b boss start  x stop boss\n')
     txt.append('d doctor  s status  t toggle theme\n')
-    txt.append(': command palette\n', style='dim')
+    txt.append(': command palette  (setup, init, code 2, config, update, uninstall, doctor, status, attach, boss, stop)\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
 
 
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
-    line.append('[1]coder [2]verifier [3]protocol [0]all', style='bold')
-    line.append('   [a]attach-hint [b]boss-start [x]stop ', style='dim')
-    line.append(' [d]doctor [s]status [t]theme ', style='dim')
-    line.append(' [h]help [:]palette [r]refresh [q]quit', style='bold')
+    line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall', style='bold')
+    line.append('\n[a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -191,6 +191,100 @@ def _tmux_missing() -> tuple[str, int]:
     return ('tmux nicht gefunden', 1)
 
 
+def _repo_root() -> Path:
+    preferred = Path('/opt/code-coder')
+    if preferred.exists():
+        return preferred
+    return Path(__file__).resolve().parents[1]
+
+
+def _current_project_root() -> Path:
+    cfg = load_cfg()
+    return Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+
+
+def _current_project_file() -> str:
+    cfg = load_cfg()
+    return str(cfg.get('lastProjectFile', 'Projekt.md'))
+
+
+def _pause_live(live, fd: int, old) -> None:
+    live.stop()
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _resume_live(live, fd: int) -> None:
+    tty.setcbreak(fd)
+    live.start()
+
+
+def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
+    try:
+        input(f'\n{prompt}')
+    except EOFError:
+        pass
+
+
+def _prompt_line(live, fd: int, old, prompt: str, default: str = '') -> str:
+    _pause_live(live, fd, old)
+    try:
+        suffix = f' [{default}]' if default else ''
+        value = input(f'{prompt}{suffix}: ').strip()
+        return value or default
+    finally:
+        _resume_live(live, fd)
+
+
+def _run_interactive(live, fd: int, old, cmd: list[str], cwd: Path | None = None, title: str = '', pause_after: bool = True) -> tuple[str, int]:
+    _pause_live(live, fd, old)
+    rc = 1
+    try:
+        if title:
+            print(f'\n== {title} ==\n')
+        rc = subprocess.call(cmd, cwd=str(cwd) if cwd else None)
+        if pause_after:
+            _wait_return()
+        return (f'finished rc={rc}: {" ".join(cmd)}', rc)
+    except Exception as e:
+        print(f'failed: {e}')
+        if pause_after:
+            _wait_return()
+        return (f'failed: {e}', 1)
+    finally:
+        _resume_live(live, fd)
+
+
+def _actions_panel() -> Panel:
+    txt = Text()
+    txt.append('Project Actions\n', style='bold cyan')
+    txt.append('[g] setup wizard  [i] init wizard  [w] code run\n')
+    txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
+    txt.append('[b] boss start    [a] boss attach   [x] boss stop\n')
+    txt.append('[d] doctor        [s] status        [:] palette', style='dim')
+    return Panel(txt, title='Actions', border_style='bright_blue')
+
+
+def _parse_palette_command(cmd: str) -> tuple[str, str]:
+    parts = cmd.strip().split(None, 1)
+    if not parts:
+        return ('cancel', '')
+    head = parts[0].lower()
+    tail = parts[1].strip() if len(parts) > 1 else ''
+    aliases = {
+        '?': 'help',
+        'run': 'code',
+    }
+    return (aliases.get(head, head), tail)
+
+
+def _start_code_run(max_loops: int) -> tuple[str, int | None]:
+    loops = max(1, max_loops)
+    return _run_bg(
+        ['python3', '-m', 'coder.orchestrator', 'code', '--no-live', '--max-loops', str(loops)],
+        cwd=_repo_root(),
+    )
+
+
 def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show_help: bool = False,
                  last_action: str = '', last_rc: int | None = None, toast_msg: str = '', theme: str = 'dark'):
     cfg = load_cfg()
@@ -204,7 +298,7 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
     layout.split_column(
         Layout(name='top', size=10 if compact else 8),
         Layout(name='middle', ratio=2),
-        Layout(name='bottom', size=3),
+        Layout(name='bottom', size=4),
     )
     if compact:
         layout['middle'].split_column(Layout(name='left', size=15), Layout(name='right', ratio=2))
@@ -219,9 +313,9 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
         top_group = Group(header, Text(f'🔔 {toast_msg}', style='bold yellow'), _health_line(cfg, last_action, last_rc), meta)
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
-    left_group = Group(_boss_box(pr), _agent_table(cfg))
+    left_group = Group(_boss_box(pr), _actions_panel(), _agent_table(cfg))
     if show_help:
-        left_group = Group(_boss_box(pr), _help_panel(), _agent_table(cfg))
+        left_group = Group(_boss_box(pr), _actions_panel(), _help_panel(), _agent_table(cfg))
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
     coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
@@ -257,46 +351,64 @@ def _palette_readline(prompt: str = ':') -> str:
         tty.setcbreak(fd)
 
 
-def _exec_palette(cmd: str, project_root: Path) -> tuple[str, int | None, dict]:
-    c = cmd.strip().lower()
-    if not c:
+def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str, int | None, dict]:
+    action, arg = _parse_palette_command(cmd)
+    if action == 'cancel':
         return ('palette cancelled', None, {})
-    if c in ('help', '?'):
-        return ('commands: doctor,status,attach,boss,stop,focus...,tail N,refresh S,theme dark|light', None, {})
-    if c.startswith('tail '):
+    if action == 'help':
+        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,focus...,tail N,refresh S,theme dark|light', None, {})
+    if action == 'tail':
         try:
-            return (f'tail set', None, {'tail': max(5, int(c.split()[1]))})
+            return ('tail set', None, {'tail': max(5, int(arg))})
         except Exception:
             return ('invalid tail value', 1, {})
-    if c.startswith('refresh '):
+    if action == 'refresh':
         try:
-            return (f'refresh set', None, {'refresh': max(0.2, float(c.split()[1]))})
+            return ('refresh set', None, {'refresh': max(0.2, float(arg))})
         except Exception:
             return ('invalid refresh value', 1, {})
-    if c.startswith('theme '):
-        t = c.split()[1]
-        if t in ('dark', 'light'):
-            return (f'theme {t}', 0, {'theme': t})
+    if action == 'theme':
+        if arg in ('dark', 'light'):
+            return (f'theme {arg}', 0, {'theme': arg})
         return ('invalid theme', 1, {})
-    if c == 'doctor':
-        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
-        return (m, rc, {})
-    if c == 'status':
-        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
-        return (m, rc, {})
-    if c == 'attach':
-        return ('Bitte TUI mit q verlassen und `coder attach` in derselben Shell ausführen.', 0, {})
-    if c == 'boss':
-        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
-        return (m, rc, {})
-    if c == 'stop':
+    if action == 'focus':
+        return (f'focus:{arg}', None, {})
+    if action == 'setup':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'setup', '--wizard'], cwd=_repo_root(), title='Setup Wizard'), {})
+    if action == 'init':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'init', '--wizard'], cwd=_repo_root(), title='Init Wizard'), {})
+    if action == 'config':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'config', '--wizard'], cwd=_repo_root(), title='Config Wizard'), {})
+    if action == 'update':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'update', '--wizard'], cwd=_repo_root(), title='Update Wizard'), {})
+    if action == 'uninstall':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'uninstall', '--wizard'], cwd=_repo_root(), title='Uninstall Wizard'), {})
+    if action == 'doctor':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=_repo_root(), title='Doctor'), {})
+    if action == 'status':
+        return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root(), title='Status'), {})
+    if action == 'attach':
         if shutil.which('tmux') is None:
-            return _tmux_missing()
+            return (*_tmux_missing(), {})
+        return (*_run_interactive(live, fd, old, ['tmux', 'attach', '-t', 'coder-boss'], pause_after=False, title='Boss Attach'), {})
+    if action == 'boss':
+        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach'], cwd=_repo_root())
+        return (m, rc, {})
+    if action == 'stop':
+        if shutil.which('tmux') is None:
+            return (*_tmux_missing(), {})
         rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
         return (f'boss stop rc={rc}', rc, {})
-    if c.startswith('focus '):
-        return (f'focus:{c.split(" ",1)[1].strip()}', None, {})
-    return (f'unknown command: {c}', 1, {})
+    if action == 'code':
+        loops = 1
+        if arg:
+            try:
+                loops = int(arg)
+            except Exception:
+                return ('invalid code loop count', 1, {})
+        m, rc = _start_code_run(loops)
+        return (m, rc, {})
+    return (f'unknown command: {action}', 1, {})
 
 
 def run_tui(tail: int = 20, refresh: float = 1.0):
@@ -317,9 +429,6 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     last_rc: int | None = None
     toast_msg = ''
     toast_ts = 0.0
-
-    cfg = load_cfg()
-    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
     try:
         with Live(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
@@ -351,13 +460,41 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     theme = 'light' if theme == 'dark' else 'dark'
                     status_msg = f'theme {theme}'; last_action='toggle theme'; last_rc=0
                     toast_msg = f'Theme switched to {theme}'; toast_ts = time.time()
+                elif ch == 'g':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'setup', '--wizard'], cwd=_repo_root(), title='Setup Wizard')
+                    last_action='setup wizard'; last_rc=rc
+                elif ch == 'i':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'init', '--wizard'], cwd=_repo_root(), title='Init Wizard')
+                    last_action='init wizard'; last_rc=rc
+                elif ch == 'c':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'config', '--wizard'], cwd=_repo_root(), title='Config Wizard')
+                    last_action='config wizard'; last_rc=rc
+                elif ch == 'u':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'update', '--wizard'], cwd=_repo_root(), title='Update Wizard')
+                    last_action='update wizard'; last_rc=rc
+                elif ch == 'n':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'uninstall', '--wizard'], cwd=_repo_root(), title='Uninstall Wizard')
+                    last_action='uninstall wizard'; last_rc=rc
+                elif ch == 'w':
+                    raw = _prompt_line(live, fd, old, 'Max loops fuer coder code', '1')
+                    try:
+                        loops = max(1, int(raw))
+                    except Exception:
+                        status_msg = 'ungueltige loop-Anzahl'
+                        last_action='code run'; last_rc=1
+                        continue
+                    status_msg, rc = _start_code_run(loops)
+                    last_action='code run'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Code run requested (loops={loops})'; toast_ts = time.time()
                 elif ch == 'a':
-                    status_msg = 'Bitte TUI mit q verlassen und dann `coder attach` ausführen.'
-                    last_action='attach hint'; last_rc=0
-                    toast_msg = 'Use coder attach outside the TUI'; toast_ts = time.time()
+                    if shutil.which('tmux') is None:
+                        status_msg, rc = _tmux_missing()
+                    else:
+                        status_msg, rc = _run_interactive(live, fd, old, ['tmux', 'attach', '-t', 'coder-boss'], pause_after=False, title='Boss Attach')
+                    last_action='attach'; last_rc=rc
                 elif ch == 'b':
                     boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach']
-                    status_msg, rc = _run_bg(boss_cmd, cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
+                    status_msg, rc = _run_bg(boss_cmd, cwd=_repo_root())
                     last_action='boss start'; last_rc=0 if rc is None else rc
                     toast_msg = 'Boss session start requested'; toast_ts = time.time()
                 elif ch == 'x':
@@ -368,17 +505,16 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         status_msg = f'boss stop rc={rc}'
                     last_action='stop boss'; last_rc=rc
                 elif ch == 'd':
-                    status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
-                    last_action='doctor'; last_rc=0 if rc is None else rc
-                    toast_msg = 'Doctor command triggered'; toast_ts = time.time()
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=_repo_root(), title='Doctor')
+                    last_action='doctor'; last_rc=rc
                 elif ch == 's':
-                    status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
-                    last_action='status'; last_rc=0 if rc is None else rc
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root(), title='Status')
+                    last_action='status'; last_rc=rc
                 elif ch == ':':
-                    cmd = _palette_readline(':')
+                    cmd = _prompt_line(live, fd, old, 'Palette', '')
                     if cmd:
                         history.append(cmd)
-                    out, rc, updates = _exec_palette(cmd, pr)
+                    out, rc, updates = _exec_palette(cmd, live, fd, old, _current_project_root())
                     if out.startswith('focus:'):
                         m = out.split(':', 1)[1].strip()
                         if m == 'coder': focus = 1
