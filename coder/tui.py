@@ -129,7 +129,7 @@ def _help_panel() -> Panel:
     txt.append('Quick Keys\n', style='bold cyan')
     txt.append('q quit  r refresh  h help\n')
     txt.append('1 coder 2 verifier 3 protocol 0 all\n')
-    txt.append('a attach  b boss start  x stop boss\n')
+    txt.append('a attach hint  b boss start  x stop boss\n')
     txt.append('d doctor  s status  t toggle theme\n')
     txt.append(': command palette\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
@@ -138,7 +138,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[1]coder [2]verifier [3]protocol [0]all', style='bold')
-    line.append('   [a]attach [b]boss-start [x]stop ', style='dim')
+    line.append('   [a]attach-hint [b]boss-start [x]stop ', style='dim')
     line.append(' [d]doctor [s]status [t]theme ', style='dim')
     line.append(' [h]help [:]palette [r]refresh [q]quit', style='bold')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
@@ -285,10 +285,7 @@ def _exec_palette(cmd: str, project_root: Path) -> tuple[str, int | None, dict]:
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'status'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
         return (m, rc, {})
     if c == 'attach':
-        if shutil.which('tmux') is None:
-            return _tmux_missing()
-        m, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
-        return (m, rc, {})
+        return ('Bitte TUI mit q verlassen und `coder attach` in derselben Shell ausführen.', 0, {})
     if c == 'boss':
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
         return (m, rc, {})
@@ -355,11 +352,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg = f'theme {theme}'; last_action='toggle theme'; last_rc=0
                     toast_msg = f'Theme switched to {theme}'; toast_ts = time.time()
                 elif ch == 'a':
-                    if shutil.which('tmux') is None:
-                        status_msg, rc = _tmux_missing()
-                    else:
-                        status_msg, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
-                    last_action='attach'; last_rc=0 if rc is None else rc
+                    status_msg = 'Bitte TUI mit q verlassen und dann `coder attach` ausführen.'
+                    last_action='attach hint'; last_rc=0
+                    toast_msg = 'Use coder attach outside the TUI'; toast_ts = time.time()
                 elif ch == 'b':
                     boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach']
                     status_msg, rc = _run_bg(boss_cmd, cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
