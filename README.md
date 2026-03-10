@@ -720,12 +720,17 @@ Shortcuts in TUI:
 - `w` = startet den kompletten `coder code`-Lauf im Hintergrund
 - `b` = startet nur die Boss-tmux-Session, ohne Coding-Loop
 - `a` = an die laufende Boss-tmux-Session anhängen
-- `x` = Boss-tmux-Session beenden
+- `x` = stoppt den aktuellen Code-Lauf und beendet die Boss-tmux-Session
 
 Inhalte der drei Seiten:
 - `Summary`: lesbare Zusammenfassungen von Coder, Verifier und Protokoll
 - `Live Monitor`: Boss-, Coder- und Verifier-Live-Logs mit Scroll- und Suchfunktion
 - `Review / Diff`: geänderte Dateien, Git-Diff/History und aktuelle `.coder`-Artefakte
+
+Run-Artefakte:
+- jeder neue `coder code`-Lauf schreibt in einen eigenen Run unter `.coder/runs/<runId>/`
+- die Top-Level-Dateien `Projekt-Plan.md` und `.coder/*_live.log` zeigen standardmäßig nur den aktuellen Run
+- alte Runs bleiben unter `.coder/runs/` archiviert
 
 Watchdog in der TUI:
 - zeigt aktive Agenten

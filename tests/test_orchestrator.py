@@ -13,13 +13,18 @@ from coder.orchestrator import (
     doctor_exit_code,
     doctor_suggestions,
     import_config_bundle,
+    load_current_run,
     normalize_review_result,
+    prepare_run_workspace,
     provider_probe,
+    reconcile_runtime_state,
     run_verifier_with_retry,
     role_validation_error,
+    stop_active_run,
     extract_json,
     watchdog_snapshot,
     workspace_snapshot_text,
+    append_protocol,
 )
 from coder.adapters import AgentSpec
 
@@ -205,6 +210,89 @@ line 2",
         self.assertIn('README.md', snapshot)
         self.assertNotIn('__pycache__', snapshot)
         self.assertNotIn('\x00', snapshot)
+
+    @patch('coder.orchestrator.os.getpid', return_value=4242)
+    def test_prepare_run_workspace_archives_legacy_runtime_and_sets_current_run(self, getpid_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+            (root / 'Projekt-Plan.md').write_text('old protocol', encoding='utf-8')
+            (coder_dir / 'coder_live.log').write_text('old coder log', encoding='utf-8')
+            (coder_dir / 'boss_dispatch_3.json').write_text('{"status":"old"}', encoding='utf-8')
+
+            meta = prepare_run_workspace(root, {'boss': 'claude'}, 2)
+
+            archived = list((coder_dir / 'runs').glob('legacy-*'))
+            current = load_current_run(root)
+            coder_log_text = (coder_dir / 'coder_live.log').read_text(encoding='utf-8')
+
+            self.assertTrue(archived)
+            self.assertEqual(meta['pid'], 4242)
+            self.assertEqual(current['runId'], meta['runId'])
+            self.assertFalse((root / 'Projekt-Plan.md').exists())
+            self.assertEqual(coder_log_text, '')
+
+    def test_append_protocol_mirrors_into_current_run_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prepare_run_workspace(root, {'boss': 'claude'}, 1)
+            append_protocol(root, 'system', 'run-start', 'loops=1')
+            run_meta = load_current_run(root)
+            mirrored = root / '.coder' / 'runs' / run_meta['runId'] / 'Projekt-Plan.md'
+            self.assertTrue(mirrored.exists())
+            self.assertIn('run-start', mirrored.read_text(encoding='utf-8'))
+
+    @patch('coder.orchestrator.cleanup_orphan_agent_processes', return_value=[111, 222])
+    @patch('coder.orchestrator._mark_watchdog_terminal')
+    @patch('coder.orchestrator.set_state')
+    @patch('coder.orchestrator._pid_alive', return_value=False)
+    def test_reconcile_runtime_state_resets_missing_run_pid(
+        self,
+        pid_alive_mock,
+        set_state_mock,
+        mark_watchdog_mock,
+        cleanup_mock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('coder.orchestrator.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'roles': {'boss': 'claude'}}), patch(
+                'coder.orchestrator.load_cfg',
+                return_value={'workspace': str(root), 'roles': {'boss': 'claude'}},
+            ), patch('coder.orchestrator.load_current_run', return_value={'pid': 999}):
+                state = reconcile_runtime_state({'workspace': str(root), 'roles': {'boss': 'claude'}}, repair=True)
+
+        self.assertEqual(state['status'], 'idle')
+        self.assertTrue(state['staleRuntime'])
+        set_state_mock.assert_called_once()
+        cleanup_mock.assert_called_once()
+
+    @patch('coder.orchestrator.has_tmux', return_value=False)
+    @patch('coder.orchestrator._mark_watchdog_terminal')
+    @patch('coder.orchestrator.set_state')
+    @patch('coder.orchestrator.cleanup_orphan_agent_processes', return_value=[333])
+    @patch('coder.orchestrator._terminate_pids', return_value=[444])
+    @patch('coder.orchestrator._pid_alive', return_value=True)
+    @patch('coder.orchestrator.get_state', return_value={'status': 'running', 'projectRoot': '/tmp/demo', 'roles': {'boss': 'claude'}, 'runPid': 777})
+    @patch('coder.orchestrator.load_cfg', return_value={'workspace': '/tmp/demo', 'roles': {'boss': 'claude'}})
+    def test_stop_active_run_sets_idle_state(
+        self,
+        load_cfg_mock,
+        get_state_mock,
+        pid_alive_mock,
+        terminate_mock,
+        cleanup_mock,
+        set_state_mock,
+        mark_watchdog_mock,
+        has_tmux_mock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('coder.orchestrator._collect_descendants', return_value={777, 778}):
+                result = stop_active_run(root, stop_boss=True)
+
+        self.assertEqual(result['killedPids'], [333, 444])
+        set_state_mock.assert_called_once()
 
     @patch('coder.orchestrator.get_state', return_value={'status': 'idle'})
     @patch('coder.orchestrator.load_cfg', return_value={'roles': {'boss': 'claude'}})

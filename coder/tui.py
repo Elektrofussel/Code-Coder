@@ -110,6 +110,7 @@ def _run_bg(cmd: list[str], cwd: Path | None = None) -> tuple[str, int | None]:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
         return (f"started pid={p.pid}: {' '.join(cmd)}", None)
     except Exception as e:
@@ -268,9 +269,15 @@ def _artifact_lines(project_root: Path, limit: int = 14) -> list[str]:
     coder_dir = project_root / '.coder'
     if not coder_dir.exists():
         return ['Kein .coder-Verzeichnis vorhanden.']
-    paths = sorted(coder_dir.glob('*'), key=lambda p: p.stat().st_mtime, reverse=True)
+    paths = [
+        path for path in sorted(coder_dir.glob('*'), key=lambda p: p.stat().st_mtime, reverse=True)
+        if path.is_file() and path.name != 'current_run.json'
+    ]
     rows: list[str] = []
-    for path in paths[:limit]:
+    meta = _json_file(coder_dir / 'current_run.json') or {}
+    if meta.get('runId'):
+        rows.append(f"Current run: {meta['runId']}")
+    for path in paths[: max(0, limit - len(rows))]:
         rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
     return rows or ['Keine Artefakte gefunden.']
 
@@ -726,7 +733,7 @@ def _boss_box(project_root: Path) -> Panel:
     txt = Text()
     txt.append('Session: ', style='bold')
     txt.append('RUNNING\n' if tmux_running else 'STOPPED\n', style='green' if tmux_running else 'red')
-    txt.append('attach: [a]  start: [b]  stop: [x]\n', style='dim')
+    txt.append('attach: [a]  start: [b]  stop run/boss: [x]\n', style='dim')
     txt.append(f'project: {project_root}\n', style='dim')
     return Panel(txt, title='Boss', border_style='cyan')
 
@@ -761,7 +768,8 @@ def _help_panel() -> Panel:
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- w startet den kompletten Boss->Coder->Verifier-Lauf im Hintergrund\n')
     txt.append('- b startet nur die Boss-tmux-Session, ohne Code-Loop\n')
-    txt.append('- a attach  b boss start  x boss stop\n')
+    txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session\n')
+    txt.append('- a attach  b boss start  x stop run/boss\n')
     txt.append('- d doctor  s status  G git menu\n')
     txt.append('- : palette, z.B. `code 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
@@ -773,7 +781,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -817,6 +825,8 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     t.add_row('Verifier', str(roles.get('verifier', '-')))
     if fallback != '-':
         t.add_row('Fallback', str(fallback))
+    if state.get('runId'):
+        t.add_row('Run', str(state.get('runId')))
     return t
 
 
@@ -833,7 +843,21 @@ def _repo_root() -> Path:
 
 def _current_project_root() -> Path:
     cfg = load_cfg()
-    return Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    try:
+        from .orchestrator import reconcile_runtime_state
+        state = reconcile_runtime_state(cfg, repair=True)
+    except Exception:
+        state = get_state()
+    return Path(state.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+
+
+def _runtime_state(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_cfg()
+    try:
+        from .orchestrator import reconcile_runtime_state
+        return reconcile_runtime_state(cfg, repair=True)
+    except Exception:
+        return get_state()
 
 
 def _pause_live(live, fd: int, old) -> None:
@@ -1118,7 +1142,7 @@ def _actions_panel() -> Panel:
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
-    txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] boss stop\n')
+    txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
     txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
     txt.append('git: setup / status / pull / commit / push / branch / history', style='dim')
@@ -1182,8 +1206,8 @@ def build_layout(
     live_search_scope: str = 'all',
 ):
     cfg = load_cfg()
-    st = get_state()
-    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    st = _runtime_state(cfg)
+    pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     sty = _theme_styles(theme)
     width, height = _viewport()
     compact = width < 140 or height < 34
@@ -1354,10 +1378,9 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach'], cwd=_repo_root())
         return (m, rc, {})
     if action == 'stop':
-        if shutil.which('tmux') is None:
-            return (*_tmux_missing(), {})
-        rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
-        return (f'boss stop rc={rc}', rc, {})
+        rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'stop'], cwd=_repo_root())
+        line = out.splitlines()[-1] if out.strip() else 'stop requested'
+        return (line, rc, {})
     if action == 'git':
         sub = arg.lower()
         if not sub:
@@ -1628,12 +1651,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     last_action='boss start'; last_rc=0 if rc is None else rc
                     toast_msg = 'Boss session start requested'; toast_ts = time.time()
                 elif ch == 'x':
-                    if shutil.which('tmux') is None:
-                        status_msg, rc = _tmux_missing()
-                    else:
-                        rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
-                        status_msg = f'boss stop rc={rc}'
-                    last_action='stop boss'; last_rc=rc
+                    rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'stop'], cwd=_repo_root())
+                    status_msg = out.splitlines()[-1] if out.strip() else 'stop requested'
+                    last_action='stop runtime'; last_rc=rc
+                    toast_msg = 'Runtime stop requested'; toast_ts = time.time()
                 elif ch == 'd':
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=_repo_root(), title='Doctor')
                     last_action='doctor'; last_rc=rc

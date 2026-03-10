@@ -1,6 +1,7 @@
 from __future__ import annotations
 import argparse
 import os
+import signal
 import shutil
 import json
 import re
@@ -17,6 +18,8 @@ BOSS_SESSION = 'coder-boss'
 CODER_HOME = Path.home() / '.coder'
 SECRETS_FILE = CODER_HOME / 'secrets.env'
 WATCHDOG_FILE = 'agent_watchdog.json'
+CURRENT_RUN_FILE = 'current_run.json'
+RUNS_DIR = 'runs'
 WATCHDOG_GRACE_SECONDS = 30
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
@@ -179,7 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_boss.add_argument('--no-attach', action='store_true', help='Starte die Boss-Session nur im Hintergrund, ohne tmux-Attach.')
     sub.add_parser('attach', help='Haengt sich an eine laufende Boss-tmux-Session an.', description='Haengt sich an eine laufende Boss-tmux-Session an.')
-    sub.add_parser('stop', help='Beendet die laufende Boss-tmux-Session.', description='Beendet die laufende Boss-tmux-Session.')
+    sub.add_parser('stop', help='Stoppt den aktuellen Code-Lauf und die Boss-tmux-Session.', description='Stoppt den aktuellen Code-Lauf, bereinigt Orphan-Agenten und beendet optional die Boss-tmux-Session.')
     sub.add_parser('status', help='Zeigt den gespeicherten Session- und Projektstatus an.', description='Zeigt den gespeicherten Session- und Projektstatus an.')
     sub.add_parser('version', help='Zeigt den aktuell installierten Commit an.', description='Zeigt den aktuell installierten Commit an.')
 
@@ -370,8 +373,10 @@ def protocol_path(project_root: Path) -> Path:
 
 def append_protocol(project_root: Path, agent: str, action: str, details: str) -> None:
     p = protocol_path(project_root)
+    block = f"\n## [{ts()}] {agent} | {action}\n{details.strip()}\n"
     with p.open('a', encoding='utf-8') as f:
-        f.write(f"\n## [{ts()}] {agent} | {action}\n{details.strip()}\n")
+        f.write(block)
+    _write_current_run_copy(project_root, 'Projekt-Plan.md', block, append=True)
 
 
 def read_protocol(project_root: Path) -> str:
@@ -436,8 +441,10 @@ def compact_agent_output(parsed: dict | None, raw: str, limit: int = 1800) -> st
 def append_agent_log(project_root: Path, log_file: str, section: str, content: str) -> None:
     path = project_root / '.coder' / log_file
     path.parent.mkdir(parents=True, exist_ok=True)
+    block = f"\n[{ts()}] {section}\n{content.strip()}\n"
     with path.open('a', encoding='utf-8') as f:
-        f.write(f"\n[{ts()}] {section}\n{content.strip()}\n")
+        f.write(block)
+    _write_current_run_copy(project_root, f'.coder/{log_file}', block, append=True)
 
 
 def write_loop_artifacts(project_root: Path, stem: str, loop: int, raw: str, parsed: dict | None, aliases: tuple[str, ...] = ()) -> None:
@@ -445,9 +452,13 @@ def write_loop_artifacts(project_root: Path, stem: str, loop: int, raw: str, par
     coder_dir.mkdir(parents=True, exist_ok=True)
     names = (stem,) + aliases
     for name in names:
-        (coder_dir / f'{name}_{loop}.md').write_text(raw, encoding='utf-8')
+        raw_path = coder_dir / f'{name}_{loop}.md'
+        raw_path.write_text(raw, encoding='utf-8')
+        _write_current_run_copy(project_root, f'.coder/{name}_{loop}.md', raw)
         if parsed:
-            (coder_dir / f'{name}_{loop}.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
+            text = json.dumps(parsed, ensure_ascii=False, indent=2)
+            (coder_dir / f'{name}_{loop}.json').write_text(text, encoding='utf-8')
+            _write_current_run_copy(project_root, f'.coder/{name}_{loop}.json', text)
 
 
 def loop_state_path(project_root: Path) -> Path:
@@ -468,6 +479,342 @@ def save_loop_state(project_root: Path, state: dict) -> None:
     path = loop_state_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+    _write_current_run_copy(project_root, '.coder/loop_state.json', json.dumps(state, ensure_ascii=False, indent=2) + '\n')
+
+
+def current_run_path(project_root: Path) -> Path:
+    return project_root / '.coder' / CURRENT_RUN_FILE
+
+
+def load_current_run(project_root: Path) -> dict:
+    path = current_run_path(project_root)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_current_run(project_root: Path, data: dict) -> None:
+    path = current_run_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def current_run_dir(project_root: Path) -> Path | None:
+    run_id = str(load_current_run(project_root).get('runId') or '').strip()
+    if not run_id:
+        return None
+    return project_root / '.coder' / RUNS_DIR / run_id
+
+
+def _write_current_run_copy(project_root: Path, relative: str, content: str, append: bool = False) -> None:
+    run_dir = current_run_dir(project_root)
+    if run_dir is None:
+        return
+    target = run_dir / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = 'a' if append else 'w'
+    with target.open(mode, encoding='utf-8') as f:
+        f.write(content)
+
+
+def _runtime_glob_paths(project_root: Path) -> list[Path]:
+    coder_dir = project_root / '.coder'
+    patterns = [
+        '*_handoff_*.md',
+        'boss_dispatch_*.json',
+        'boss_dispatch_*.md',
+        'coder_loop_*.json',
+        'coder_loop_*.md',
+        'verifier_loop_*.json',
+        'verifier_loop_*.md',
+        'boss_review_*.json',
+        'boss_review_*.md',
+        'boss_loop_*.json',
+        'boss_loop_*.md',
+    ]
+    paths: list[Path] = []
+    for pattern in patterns:
+        paths.extend(sorted(coder_dir.glob(pattern)))
+    return paths
+
+
+def _runtime_root_paths(project_root: Path) -> list[Path]:
+    return [
+        project_root / 'Projekt-Plan.md',
+        project_root / '.coder' / 'boss_live.log',
+        project_root / '.coder' / 'coder_live.log',
+        project_root / '.coder' / 'verifier_live.log',
+        project_root / '.coder' / 'loop_state.json',
+        project_root / '.coder' / WATCHDOG_FILE,
+    ]
+
+
+def _archive_runtime_paths(project_root: Path, run_id: str) -> None:
+    prev = load_current_run(project_root)
+    prev_dir = current_run_dir(project_root) if prev else None
+    if prev_dir is not None and prev_dir.exists():
+        return
+    paths = [path for path in _runtime_root_paths(project_root) if path.exists()]
+    paths.extend(path for path in _runtime_glob_paths(project_root) if path.exists())
+    if not paths:
+        return
+    archive_dir = project_root / '.coder' / RUNS_DIR / f'legacy-{run_id}'
+    for path in paths:
+        rel = path.relative_to(project_root)
+        target = archive_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(target))
+
+
+def _reset_runtime_files(project_root: Path) -> None:
+    for path in _runtime_root_paths(project_root):
+        try:
+            if path.exists():
+                path.unlink()
+        except IsADirectoryError:
+            shutil.rmtree(path, ignore_errors=True)
+    for path in _runtime_glob_paths(project_root):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def prepare_run_workspace(project_root: Path, roles: dict, max_loops: int) -> dict:
+    run_id = datetime.now().strftime('%Y%m%dT%H%M%S')
+    _archive_runtime_paths(project_root, run_id)
+    _reset_runtime_files(project_root)
+    coder_dir = project_root / '.coder'
+    coder_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = project_root / '.coder' / RUNS_DIR / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        'runId': run_id,
+        'startedAt': ts(),
+        'pid': os.getpid(),
+        'projectRoot': str(project_root),
+        'roles': roles,
+        'status': 'running',
+        'maxLoops': int(max_loops),
+    }
+    save_current_run(project_root, meta)
+    for name in ('boss_live.log', 'coder_live.log', 'verifier_live.log'):
+        (coder_dir / name).touch()
+        _write_current_run_copy(project_root, f'.coder/{name}', '')
+    save_loop_state(project_root, {'last_loop': 0, 'pending_items': [], 'history': []})
+    return meta
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _read_proc_cmdline(pid: int) -> str:
+    try:
+        raw = Path(f'/proc/{pid}/cmdline').read_bytes()
+    except Exception:
+        return ''
+    return raw.replace(b'\x00', b' ').decode('utf-8', errors='ignore').strip()
+
+
+def _read_proc_cwd(pid: int) -> str:
+    try:
+        return os.readlink(f'/proc/{pid}/cwd')
+    except Exception:
+        return ''
+
+
+def _read_proc_ppid(pid: int) -> int:
+    try:
+        raw = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8', errors='ignore').split()
+        return int(raw[3])
+    except Exception:
+        return 0
+
+
+def _collect_descendants(root_pid: int) -> set[int]:
+    parents: dict[int, list[int]] = {}
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        ppid = _read_proc_ppid(pid)
+        parents.setdefault(ppid, []).append(pid)
+    seen: set[int] = set()
+    pending = [root_pid]
+    while pending:
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        pending.extend(parents.get(pid, []))
+    return seen
+
+
+def _is_agent_process(cmdline: str) -> bool:
+    markers = (
+        'python3 -m coder.orchestrator code',
+        'python3 -m coder.orchestrator run',
+        'claude --model',
+        '/usr/bin/codex',
+        '@openai/codex',
+    )
+    return any(marker in cmdline for marker in markers)
+
+
+def _candidate_agent_pids(project_root: Path) -> list[int]:
+    project_str = str(project_root)
+    pids: list[int] = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        cmdline = _read_proc_cmdline(pid)
+        if not cmdline or not _is_agent_process(cmdline):
+            continue
+        cwd = _read_proc_cwd(pid)
+        if cwd == project_str or project_str in cmdline:
+            pids.append(pid)
+    return sorted(set(pids))
+
+
+def _terminate_pids(pids: set[int], force_after: float = 2.0) -> list[int]:
+    targets = sorted(pid for pid in pids if pid > 1 and pid != os.getpid())
+    if not targets:
+        return []
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except Exception:
+            pass
+    deadline = time.time() + force_after
+    alive = {pid for pid in targets if _pid_alive(pid)}
+    while alive and time.time() < deadline:
+        time.sleep(0.1)
+        alive = {pid for pid in alive if _pid_alive(pid)}
+    for pid in sorted(alive):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except Exception:
+            pass
+    time.sleep(0.05)
+    return targets
+
+
+def cleanup_orphan_agent_processes(project_root: Path, keep: set[int] | None = None) -> list[int]:
+    keep = keep or set()
+    stale = {pid for pid in _candidate_agent_pids(project_root) if pid not in keep}
+    return _terminate_pids(stale)
+
+
+def _mark_watchdog_terminal(project_root: Path, status: str, detail: str) -> None:
+    data = load_watchdog(project_root)
+    now = ts()
+    changed = False
+    for actor, raw in (data.get('actors') or {}).items():
+        if str(raw.get('status', '')) in ('running', 'recovering'):
+            raw['status'] = status
+            raw['updatedAt'] = now
+            raw['heartbeatAt'] = now
+            raw['detail'] = detail[:500]
+            changed = True
+    if changed:
+        data['updatedAt'] = now
+        data['lastRecovery'] = f'[{now}] system: {detail[:120]}'
+        save_watchdog(project_root, data)
+
+
+def reconcile_runtime_state(cfg: dict | None = None, repair: bool = True) -> dict:
+    cfg = cfg or load_cfg()
+    state = get_state()
+    if str(state.get('status', 'idle')) != 'running':
+        return state
+    project_root = Path(
+        state.get('projectRoot')
+        or cfg.get('lastProjectRoot')
+        or cfg.get('workspace', '/root')
+    ).expanduser().resolve()
+    run_meta = load_current_run(project_root) if project_root.exists() else {}
+    run_pid = int(state.get('runPid') or run_meta.get('pid') or 0)
+    if run_pid and _pid_alive(run_pid):
+        return state
+    reason = f'run pid {run_pid} is not alive' if run_pid else 'run pid missing'
+    killed: list[int] = []
+    if repair and project_root.exists():
+        killed = cleanup_orphan_agent_processes(project_root)
+        _mark_watchdog_terminal(project_root, 'stale', f'Stale runtime bereinigt: {reason}')
+    corrected = dict(state)
+    corrected['status'] = 'idle'
+    corrected['finished'] = ts()
+    corrected['projectRoot'] = str(project_root)
+    corrected['roles'] = state.get('roles') or cfg.get('roles', {})
+    corrected['staleRuntime'] = True
+    corrected['staleReason'] = reason
+    corrected.pop('runPid', None)
+    if killed:
+        corrected['recoveredPids'] = killed[:20]
+    if repair:
+        set_state(corrected)
+        if run_meta:
+            run_meta['status'] = 'stale'
+            run_meta['finishedAt'] = corrected['finished']
+            run_meta['staleReason'] = reason
+            save_current_run(project_root, run_meta)
+    return corrected
+
+
+def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) -> dict:
+    cfg = load_cfg()
+    state = get_state()
+    project_root = project_root or Path(
+        state.get('projectRoot')
+        or cfg.get('lastProjectRoot')
+        or cfg.get('workspace', '/root')
+    ).expanduser().resolve()
+    run_meta = load_current_run(project_root) if project_root.exists() else {}
+    keep: set[int] = set()
+    target_pids: set[int] = set()
+    run_pid = int(state.get('runPid') or run_meta.get('pid') or 0)
+    if run_pid and _pid_alive(run_pid):
+        target_pids |= _collect_descendants(run_pid)
+    killed = _terminate_pids(target_pids)
+    killed += cleanup_orphan_agent_processes(project_root, keep=keep) if project_root.exists() else []
+    if stop_boss and has_tmux():
+        subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
+    roles = state.get('roles') or cfg.get('roles', {})
+    finished_at = ts()
+    set_state({
+        'status': 'idle',
+        'finished': finished_at,
+        'projectRoot': str(project_root),
+        'roles': roles,
+        'stopped': True,
+        'stoppedPids': sorted(set(killed))[:20],
+    })
+    if project_root.exists():
+        _mark_watchdog_terminal(project_root, 'stopped', 'Lauf manuell gestoppt')
+    if run_meta:
+        run_meta['status'] = 'stopped'
+        run_meta['finishedAt'] = finished_at
+        run_meta['stoppedPids'] = sorted(set(killed))[:20]
+        save_current_run(project_root, run_meta)
+    return {'projectRoot': str(project_root), 'killedPids': sorted(set(killed))}
 
 
 def watchdog_path(project_root: Path) -> Path:
@@ -493,7 +840,9 @@ def save_watchdog(project_root: Path, data: dict) -> None:
     path = watchdog_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     data['history'] = (data.get('history') or [])[-30:]
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding='utf-8')
+    _write_current_run_copy(project_root, f'.coder/{WATCHDOG_FILE}', text + '\n')
 
 
 def _parse_ts(value: str) -> datetime | None:
@@ -646,6 +995,7 @@ def write_handoff(project_root: Path, agent_name: str, loop: int, content: str) 
     path = handoff_path(project_root, agent_name, loop)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding='utf-8')
+    _write_current_run_copy(project_root, str(path.relative_to(project_root)), content)
 
 
 def pending_items_text(items: list[str]) -> str:
@@ -1176,6 +1526,18 @@ def boss_stop() -> None:
     subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
 
 
+def stop() -> None:
+    cfg = load_cfg()
+    project_root = Path(
+        get_state().get('projectRoot')
+        or cfg.get('lastProjectRoot')
+        or cfg.get('workspace', '/root')
+    ).expanduser().resolve()
+    result = stop_active_run(project_root, stop_boss=True)
+    killed = ', '.join(str(pid) for pid in result.get('killedPids', [])) or '-'
+    print(f"Lauf gestoppt | project={result.get('projectRoot')} | pids={killed}")
+
+
 def init_project(project_file: str, no_agents: bool = False, live: bool = True) -> None:
     cfg = load_cfg()
     if not cfg:
@@ -1279,7 +1641,16 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
             save_cfg(cfg)
 
     roles = cfg['roles']
-    set_state({'status': 'running', 'started': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    reconcile_runtime_state(cfg, repair=True)
+    run_meta = prepare_run_workspace(project_root, roles, max_loops)
+    set_state({
+        'status': 'running',
+        'started': run_meta['startedAt'],
+        'projectRoot': str(project_root),
+        'roles': roles,
+        'runId': run_meta['runId'],
+        'runPid': run_meta['pid'],
+    })
     log(f"run started | root={project_root}")
     append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
 
@@ -1434,7 +1805,17 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 append_protocol(project_root, 'boss', f'loop-{i}-blocked', review_json.get('decision') or review_json.get('summary') or 'Boss meldet Blocker')
                 break
 
-    set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    finished_at = ts()
+    set_state({
+        'status': 'idle',
+        'finished': finished_at,
+        'projectRoot': str(project_root),
+        'roles': roles,
+        'runId': run_meta['runId'],
+    })
+    run_meta['status'] = 'finished'
+    run_meta['finishedAt'] = finished_at
+    save_current_run(project_root, run_meta)
     for actor in {roles.get('boss'), roles.get('coder'), roles.get('verifier')}:
         if actor:
             watchdog_end(project_root, actor, 'run-finished', 'idle', detail='Run abgeschlossen')
@@ -1444,7 +1825,7 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
 
 
 def status() -> None:
-    st = get_state()
+    st = reconcile_runtime_state(load_cfg(), repair=True)
     print_header('coder status')
     items=[(k, str(v)) for k,v in st.items()]
     print_kv('Session State', items if items else [('state','empty')])
@@ -1574,6 +1955,11 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         issues.append('config missing (~/.coder/config.json)')
         print('FAIL: config missing (~/.coder/config.json). Run: coder setup --wizard')
         return doctor_exit_code(issues, warnings)
+
+    runtime_state = reconcile_runtime_state(cfg, repair=fix)
+    print(f"runtime.status: {runtime_state.get('status', 'idle')}")
+    if runtime_state.get('staleRuntime'):
+        warnings.append(f"stale runtime recovered: {runtime_state.get('staleReason', '-')}")
 
     workspace = Path(cfg.get('workspace','')).expanduser()
     print(f"workspace: {workspace} | {'OK' if workspace.exists() else 'MISSING'}")
@@ -1792,7 +2178,7 @@ def main() -> None:
     if a.cmd == 'attach':
         boss_attach(); return
     if a.cmd == 'stop':
-        boss_stop(); return
+        stop(); return
     if a.cmd == 'status':
         status(); return
     if a.cmd == 'version':

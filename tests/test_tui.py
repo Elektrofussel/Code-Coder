@@ -44,6 +44,7 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('started pid=1234', msg)
         kwargs = popen_mock.call_args.kwargs
         self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
+        self.assertTrue(kwargs['start_new_session'])
 
     def test_parse_palette_command_supports_aliases_and_args(self) -> None:
         self.assertEqual(_parse_palette_command('run 2'), ('code', '2'))
@@ -177,8 +178,8 @@ class TuiHelpersTest(unittest.TestCase):
         yes_mock.assert_called_once()
 
     @patch('coder.tui._viewport', return_value=(180, 48))
-    @patch('coder.tui.get_state', return_value={'status': 'running'})
-    def test_build_layout_live_page_renders_live_monitors(self, get_state_mock, viewport_mock) -> None:
+    @patch('coder.tui._runtime_state', return_value={'status': 'running'})
+    def test_build_layout_live_page_renders_live_monitors(self, runtime_state_mock, viewport_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             coder_dir = root / '.coder'
@@ -210,10 +211,10 @@ class TuiHelpersTest(unittest.TestCase):
     @patch('coder.tui._git_diff_lines', return_value=['README.md | 3 ++'])
     @patch('coder.tui._changed_file_lines', return_value=['README.md'])
     @patch('coder.tui._viewport', return_value=(180, 48))
-    @patch('coder.tui.get_state', return_value={'status': 'running'})
+    @patch('coder.tui._runtime_state', return_value={'status': 'running'})
     def test_build_layout_review_page_renders_review_panels(
         self,
-        get_state_mock,
+        runtime_state_mock,
         viewport_mock,
         changed_mock,
         diff_mock,
