@@ -17,7 +17,9 @@ from coder.orchestrator import (
     provider_probe,
     run_verifier_with_retry,
     role_validation_error,
+    extract_json,
     watchdog_snapshot,
+    workspace_snapshot_text,
 )
 from coder.adapters import AgentSpec
 
@@ -77,6 +79,30 @@ class OrchestratorHelpersTest(TestCase):
         roles = {'boss': 'claude', 'coder': 'codex', 'verifier': 'codex'}
         agents = {'claude': {}, 'codex': {}}
         self.assertEqual(role_validation_error(roles, agents), 'invalid role.verifier=codex')
+
+    def test_extract_json_repairs_multiline_string_values(self) -> None:
+        text = """Now I have a clear picture.
+
+```json
+{
+  "loop": 1,
+  "status": "dispatch",
+  "coder_prompt": "line 1
+line 2",
+  "done_when": ["ok"]
+}
+```
+"""
+        parsed = extract_json(text)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed['status'], 'dispatch')
+        self.assertEqual(parsed['coder_prompt'], 'line 1\nline 2')
+
+    def test_extract_json_handles_prose_before_object(self) -> None:
+        text = 'Reasoning first.\n\n{"loop":1,"status":"done","summary":"ok"}'
+        parsed = extract_json(text)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed['status'], 'done')
 
     def test_classify_provider_issue_handles_plan_restriction(self) -> None:
         msg = 'Agent zai failed: http=429 Your current subscription plan does not yet include access to GLM-5'
@@ -165,6 +191,20 @@ class OrchestratorHelpersTest(TestCase):
 
         self.assertEqual(snap['activeActors'], ['coder'])
         self.assertEqual(snap['stuckActors'], ['coder'])
+
+    def test_workspace_snapshot_skips_binary_cache_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / 'coder' / '__pycache__'
+            cache.mkdir(parents=True)
+            (root / 'README.md').write_text('Hallo', encoding='utf-8')
+            (cache / 'module.cpython-311.pyc').write_bytes(b'\x00\x01binary')
+
+            snapshot = workspace_snapshot_text(root, limit=10, preview_bytes=40)
+
+        self.assertIn('README.md', snapshot)
+        self.assertNotIn('__pycache__', snapshot)
+        self.assertNotIn('\x00', snapshot)
 
     @patch('coder.orchestrator.get_state', return_value={'status': 'idle'})
     @patch('coder.orchestrator.load_cfg', return_value={'roles': {'boss': 'claude'}})

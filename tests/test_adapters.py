@@ -4,10 +4,13 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, build_cmd, run_agent, run_codex_agent
+from coder.adapters import AgentSpec, _sanitize_prompt, build_cmd, run_agent, run_codex_agent
 
 
 class AdapterHelpersTest(TestCase):
+    def test_sanitize_prompt_removes_null_bytes(self) -> None:
+        self.assertEqual(_sanitize_prompt('abc\x00def'), 'abcdef')
+
     @patch('coder.adapters.os.geteuid', return_value=0)
     def test_build_cmd_makes_claude_root_compatible_and_keeps_system_prompt_file(self, geteuid_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -77,9 +80,11 @@ class AdapterHelpersTest(TestCase):
             root = Path(tmp)
             agent = AgentSpec(name='claude', cmd='claude')
             with self.assertRaises(RuntimeError):
-                run_agent(agent, 'prompt', root, timeout=1)
+                run_agent(agent, 'pro\x00mpt', root, timeout=1)
 
         self.assertEqual(run_mock.call_count, 2)
+        first_cmd = run_mock.call_args_list[0].args[0]
+        self.assertEqual(first_cmd[-1], 'prompt')
 
 
 if __name__ == '__main__':

@@ -717,6 +717,10 @@ Shortcuts in TUI:
 - `v` = auf der Summary-Seite Human/Raw umschalten
 - `G` = Git / Gitea Menü
 - `h` = Hilfe-Seite
+- `w` = startet den kompletten `coder code`-Lauf im Hintergrund
+- `b` = startet nur die Boss-tmux-Session, ohne Coding-Loop
+- `a` = an die laufende Boss-tmux-Session anhängen
+- `x` = Boss-tmux-Session beenden
 
 Inhalte der drei Seiten:
 - `Summary`: lesbare Zusammenfassungen von Coder, Verifier und Protokoll

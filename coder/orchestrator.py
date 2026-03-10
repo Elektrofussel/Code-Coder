@@ -386,9 +386,27 @@ def protocol_excerpt(project_root: Path, limit: int = 8000) -> str:
     return text[-limit:]
 
 
+def _is_previewable_text_file(path: Path, sample_bytes: int = 4096) -> bool:
+    try:
+        data = path.read_bytes()[:sample_bytes]
+    except Exception:
+        return False
+    if b'\x00' in data:
+        return False
+    try:
+        data.decode('utf-8')
+        return True
+    except UnicodeDecodeError:
+        try:
+            data.decode('utf-8', errors='ignore')
+            return True
+        except Exception:
+            return False
+
+
 def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: int = 160) -> str:
     rows: list[str] = []
-    skip_roots = {'.coder', 'Coder', 'Verifier', '.git', '.claude', '.codex'}
+    skip_roots = {'.coder', 'Coder', 'Verifier', '.git', '.claude', '.codex', '__pycache__', '.pytest_cache', '.mypy_cache'}
     for path in sorted(project_root.rglob('*')):
         try:
             rel = path.relative_to(project_root)
@@ -396,7 +414,11 @@ def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: 
             continue
         if not rel.parts:
             continue
-        if rel.parts[0] in skip_roots or not path.is_file():
+        if any(part in skip_roots for part in rel.parts) or not path.is_file():
+            continue
+        if path.suffix in {'.pyc', '.pyo', '.so', '.o', '.a', '.bin'}:
+            continue
+        if not _is_previewable_text_file(path):
             continue
         snippet = path.read_text(encoding='utf-8', errors='ignore')[:preview_bytes].replace('\n', '\\n')
         rows.append(f'- {rel} | {snippet}')
@@ -689,23 +711,104 @@ def coder_fallback_name(cfg: dict) -> str | None:
     return fallback
 
 
+def _extract_balanced_object(text: str) -> str | None:
+    depth = 0
+    in_string = False
+    escape = False
+    start: int | None = None
+    for idx, ch in enumerate(text):
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == '\\':
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == '{':
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == '}':
+            if depth == 0:
+                continue
+            depth -= 1
+            if depth == 0 and start is not None:
+                return text[start : idx + 1]
+    return None
+
+
+def _repair_jsonish(text: str) -> str:
+    out: list[str] = []
+    in_string = False
+    escape = False
+    for ch in text:
+        if in_string:
+            if escape:
+                out.append(ch)
+                escape = False
+                continue
+            if ch == '\\':
+                out.append(ch)
+                escape = True
+                continue
+            if ch == '"':
+                out.append(ch)
+                in_string = False
+                continue
+            if ch == '\n':
+                out.append('\\n')
+                continue
+            if ch == '\r':
+                out.append('\\r')
+                continue
+            if ch == '\t':
+                out.append('\\t')
+                continue
+            if ch == '\x00':
+                continue
+            out.append(ch)
+            continue
+        if ch == '"':
+            in_string = True
+        out.append(ch)
+    return ''.join(out)
+
+
 def extract_json(text: str) -> dict | None:
-    m = re.search(r"```json\n(.*?)```", text, flags=re.S | re.I)
-    candidate = m.group(1).strip() if m else text.strip()
-    if not candidate:
-        return None
-    # try direct
-    try:
-        return json.loads(candidate)
-    except Exception:
-        pass
-    # try first object region
-    m2 = re.search(r"\{.*\}", candidate, flags=re.S)
-    if m2:
-        try:
-            return json.loads(m2.group(0))
-        except Exception:
-            return None
+    candidates: list[str] = []
+    fenced = re.search(r"```json\s*(.*?)```", text, flags=re.S | re.I)
+    if fenced and fenced.group(1).strip():
+        candidates.append(fenced.group(1).strip())
+    stripped = text.strip()
+    if stripped:
+        candidates.append(stripped)
+    balanced = _extract_balanced_object(stripped)
+    if balanced:
+        candidates.append(balanced)
+    seen: set[str] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        variants = [candidate]
+        candidate_balanced = _extract_balanced_object(candidate)
+        if candidate_balanced and candidate_balanced not in variants:
+            variants.append(candidate_balanced)
+        repaired = _repair_jsonish(candidate)
+        if repaired not in variants:
+            variants.append(repaired)
+        if candidate_balanced:
+            repaired_balanced = _repair_jsonish(candidate_balanced)
+            if repaired_balanced not in variants:
+                variants.append(repaired_balanced)
+        for variant in variants:
+            try:
+                return json.loads(variant)
+            except Exception:
+                continue
     return None
 
 

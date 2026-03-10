@@ -162,7 +162,12 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
     return env
 
 
+def _sanitize_prompt(prompt: str) -> str:
+    return prompt.replace('\x00', '')
+
+
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
+    prompt = _sanitize_prompt(prompt)
     if agent.name == 'zai':
         return run_zai_agent(agent, prompt, timeout)
     if agent.name == 'codex':
@@ -249,6 +254,7 @@ def _synthesize_codex_result(changes: list[str], reason: str) -> str:
 
 
 def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
+    prompt = _sanitize_prompt(prompt)
     prefix = build_cmd(agent)
     env = build_env(agent)
     last_err = None
@@ -320,6 +326,7 @@ def _extract_openai_content(payload: dict) -> str:
 
 
 def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
+    prompt = _sanitize_prompt(prompt)
     env = build_env(agent)
     api_key = env.get(agent.provider_env_key or 'ZAI_API_KEY', '')
     if not api_key:
