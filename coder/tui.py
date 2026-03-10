@@ -37,12 +37,23 @@ def _load_ui_cfg() -> dict:
         d.setdefault('tail', 20)
         d.setdefault('refresh', 1.0)
         d.setdefault('focus', 0)
+        d.setdefault('liveFocus', 0)
         d.setdefault('theme', 'dark')
         d.setdefault('view', 'human')
+        d.setdefault('page', 'summary')
         d.setdefault('history', [])
         return d
     except Exception:
-        return {"tail": 20, "refresh": 1.0, "focus": 0, "theme": "dark", "view": "human", "history": []}
+        return {
+            "tail": 20,
+            "refresh": 1.0,
+            "focus": 0,
+            "liveFocus": 0,
+            "theme": "dark",
+            "view": "human",
+            "page": "summary",
+            "history": [],
+        }
 
 
 def _save_ui_cfg(cfg: dict) -> None:
@@ -306,6 +317,32 @@ def _humanize_protocol(project_root: Path) -> list[str]:
     return rows
 
 
+def _live_log_path(project_root: Path, actor: str) -> Path:
+    mapping = {
+        'boss': project_root / '.coder' / 'boss_live.log',
+        'coder': project_root / '.coder' / 'coder_live.log',
+        'verifier': project_root / '.coder' / 'verifier_live.log',
+    }
+    return mapping[actor]
+
+
+def _live_actor_lines(project_root: Path, actor: str, tail: int = 20) -> list[str]:
+    path = _live_log_path(project_root, actor)
+    lines = _tail(path, tail)
+    if lines and lines[0].startswith('(missing)'):
+        return [f'Kein Live-Log fuer {actor} vorhanden.', f'Pfad: {path}']
+    return lines
+
+
+def _page_label(page: str) -> str:
+    return 'Live Monitor' if page == 'live' else 'Control Center'
+
+
+def _live_focus_label(live_focus: int) -> str:
+    labels = {0: 'all', 1: 'boss', 2: 'coder', 3: 'verifier'}
+    return labels.get(live_focus, 'all')
+
+
 def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
     loop_state = _json_file(project_root / '.coder' / 'loop_state.json') or {'last_loop': 0, 'pending_items': [], 'history': []}
     dispatch_loop, dispatch = _latest_artifact_json(project_root, 'boss_dispatch')
@@ -377,6 +414,22 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     if snap['decision']:
         txt.append(f"Letzte Entscheidung: {snap['decision']}\n", style='dim')
     return Panel(txt, title='Project', border_style='bright_green')
+
+
+def _session_panel(page: str, view_mode: str, focus: int, live_focus: int, tail: int) -> Panel:
+    txt = Text()
+    txt.append('UI Session\n', style='bold cyan')
+    txt.append(f'Seite: {_page_label(page)}\n')
+    if page == 'live':
+        txt.append(f'Live-Fokus: {_live_focus_label(live_focus)}\n')
+        txt.append(f'Tail: {tail} Zeilen\n')
+        txt.append('[1] boss [2] coder [3] verifier [0] all\n', style='dim')
+    else:
+        txt.append(f'View: {view_mode}\n')
+        txt.append(f'Panel-Fokus: {focus if focus else "all"}\n')
+        txt.append('[1] coder [2] verifier [3] protocol [0] all\n', style='dim')
+    txt.append('[p] / [Tab] Seite wechseln', style='dim')
+    return Panel(txt, title='Session', border_style='bright_cyan')
 
 
 def _git_panel(project_root: Path) -> Panel:
@@ -456,14 +509,18 @@ def _help_panel() -> Panel:
     txt.append('TUI Hilfe\n', style='bold cyan')
     txt.append('Panels\n', style='bold')
     txt.append('- Project: aktueller Zustand, aktive Rolle, Loop, Ziel, offene Punkte\n')
+    txt.append('- Session: aktuelle TUI-Seite, Fokus und Navigationsmodus\n')
     txt.append('- Boss: Status der tmux-Boss-Session\n')
     txt.append('- Actions: wichtigste Projektbefehle direkt aus der TUI\n')
     txt.append('- Git: Repo-Status und Gitea-Steuerung\n')
-    txt.append('- Coder / Verifier / Protocol: standardmaessig als lesbare Human-View\n')
-    txt.append('- [v] schaltet zwischen Human-View und Raw-View um\n\n')
+    txt.append('- Seite 1: Coder / Verifier / Protocol als lesbare Human-View\n')
+    txt.append('- Seite 2: Boss / Coder / Verifier als Live-Monitor\n')
+    txt.append('- [v] schaltet auf Seite 1 zwischen Human-View und Raw-View um\n\n')
     txt.append('Steuerung\n', style='bold')
     txt.append('- q quit  r refresh  h help  t theme  v human/raw\n')
-    txt.append('- 1 coder 2 verifier 3 protocol 0 all\n')
+    txt.append('- p oder Tab: zwischen Kommandozentrale und Live-Monitor wechseln\n')
+    txt.append('- Seite 1: 1 coder 2 verifier 3 protocol 0 all\n')
+    txt.append('- Seite 2: 1 boss 2 coder 3 verifier 0 all\n')
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- a attach  b boss start  x boss stop\n')
@@ -478,7 +535,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[p/tab]page [a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -769,7 +826,7 @@ def _actions_panel() -> Panel:
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start    [a] boss attach   [x] boss stop\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
-    txt.append('[v] human/raw     [:] palette', style='dim')
+    txt.append('[p/tab] page      [v] human/raw     [:] palette', style='dim')
     return Panel(txt, title='Actions', border_style='bright_blue')
 
 
@@ -794,9 +851,19 @@ def _start_code_run(max_loops: int) -> tuple[str, int | None]:
     )
 
 
-def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show_help: bool = False,
-                 last_action: str = '', last_rc: int | None = None, toast_msg: str = '', theme: str = 'dark',
-                 view_mode: str = 'human'):
+def build_layout(
+    tail: int = 20,
+    focus: int = 0,
+    status_msg: str = "ready",
+    show_help: bool = False,
+    last_action: str = '',
+    last_rc: int | None = None,
+    toast_msg: str = '',
+    theme: str = 'dark',
+    view_mode: str = 'human',
+    page: str = 'summary',
+    live_focus: int = 0,
+):
     cfg = load_cfg()
     st = get_state()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
@@ -806,7 +873,7 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
 
     layout = Layout()
     layout.split_column(
-        Layout(name='top', size=13 if compact else 11),
+        Layout(name='top', size=20 if compact else 17),
         Layout(name='middle', ratio=2),
         Layout(name='bottom', size=4),
     )
@@ -815,13 +882,24 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
     else:
         layout['middle'].split_row(Layout(name='left', size=max(46, min(60, width // 3))), Layout(name='right'))
 
-    header = Text(' CODER TERMINAL UI ', style='bold black on cyan' if theme == 'dark' else 'bold black on bright_white')
+    header = Text(
+        f' CODER TERMINAL UI | {_page_label(page)} ',
+        style='bold black on cyan' if theme == 'dark' else 'bold black on bright_white',
+    )
     meta = _meta_table(cfg, pr, st)
     project_panel = _project_status_panel(pr, cfg, st)
+    session_panel = _session_panel(page, view_mode, focus, live_focus, tail)
 
-    top_group = Group(header, _health_line(cfg, last_action, last_rc), meta, project_panel)
+    top_group = Group(header, _health_line(cfg, last_action, last_rc), meta, project_panel, session_panel)
     if toast_msg:
-        top_group = Group(header, Text(f'🔔 {toast_msg}', style='bold yellow'), _health_line(cfg, last_action, last_rc), meta, project_panel)
+        top_group = Group(
+            header,
+            Text(f'🔔 {toast_msg}', style='bold yellow'),
+            _health_line(cfg, last_action, last_rc),
+            meta,
+            project_panel,
+            session_panel,
+        )
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
     left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _agent_table(cfg))
@@ -829,37 +907,54 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
         left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _help_panel(), _agent_table(cfg))
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
-    if view_mode == 'raw':
-        coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
-        verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
-        proto_lines = _tail(pr / 'Projekt-Plan.md', tail)
-        coder_title = 'Coder log (raw)'
-        verifier_title = 'Verifier log (raw)'
-        protocol_title = 'Protocol (raw)'
-    else:
-        coder_lines = _humanize_coder(pr)
-        verifier_lines = _humanize_verifier(pr)
-        proto_lines = _humanize_protocol(pr)
-        coder_title = 'Coder Summary'
-        verifier_title = 'Verifier Summary'
-        protocol_title = 'Protocol Summary'
-
     right = Layout()
-    if focus == 1:
-        right.split_column(Layout(_log_panel(f'{coder_title} (focus)', coder_lines, 'yellow')))
-    elif focus == 2:
-        right.split_column(Layout(_log_panel(f'{verifier_title} (focus)', verifier_lines, 'magenta')))
-    elif focus == 3:
-        right.split_column(Layout(_log_panel(f'{protocol_title} (focus)', proto_lines, 'blue')))
+    if page == 'live':
+        boss_lines = _live_actor_lines(pr, 'boss', tail)
+        coder_lines = _live_actor_lines(pr, 'coder', tail)
+        verifier_lines = _live_actor_lines(pr, 'verifier', tail)
+        if live_focus == 1:
+            right.split_column(Layout(_log_panel('Boss Live (focus)', boss_lines, 'cyan')))
+        elif live_focus == 2:
+            right.split_column(Layout(_log_panel('Coder Live (focus)', coder_lines, 'yellow')))
+        elif live_focus == 3:
+            right.split_column(Layout(_log_panel('Verifier Live (focus)', verifier_lines, 'magenta')))
+        else:
+            right.split_column(
+                Layout(_log_panel('Boss Live', boss_lines, 'cyan'), ratio=1),
+                Layout(_log_panel('Coder Live', coder_lines, 'yellow'), ratio=1),
+                Layout(_log_panel('Verifier Live', verifier_lines, 'magenta'), ratio=1),
+            )
     else:
-        right.split_column(
-            Layout(_log_panel(coder_title, coder_lines, 'yellow'), ratio=1),
-            Layout(_log_panel(verifier_title, verifier_lines, 'magenta'), ratio=1),
-            Layout(_log_panel(protocol_title, proto_lines, 'blue'), ratio=1),
-        )
+        if view_mode == 'raw':
+            coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
+            verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
+            proto_lines = _tail(pr / 'Projekt-Plan.md', tail)
+            coder_title = 'Coder log (raw)'
+            verifier_title = 'Verifier log (raw)'
+            protocol_title = 'Protocol (raw)'
+        else:
+            coder_lines = _humanize_coder(pr)
+            verifier_lines = _humanize_verifier(pr)
+            proto_lines = _humanize_protocol(pr)
+            coder_title = 'Coder Summary'
+            verifier_title = 'Verifier Summary'
+            protocol_title = 'Protocol Summary'
+
+        if focus == 1:
+            right.split_column(Layout(_log_panel(f'{coder_title} (focus)', coder_lines, 'yellow')))
+        elif focus == 2:
+            right.split_column(Layout(_log_panel(f'{verifier_title} (focus)', verifier_lines, 'magenta')))
+        elif focus == 3:
+            right.split_column(Layout(_log_panel(f'{protocol_title} (focus)', proto_lines, 'blue')))
+        else:
+            right.split_column(
+                Layout(_log_panel(coder_title, coder_lines, 'yellow'), ratio=1),
+                Layout(_log_panel(verifier_title, verifier_lines, 'magenta'), ratio=1),
+                Layout(_log_panel(protocol_title, proto_lines, 'blue'), ratio=1),
+            )
     layout['right'].update(right)
 
-    layout['bottom'].update(_footer(f'{status_msg} | view={view_mode}', theme))
+    layout['bottom'].update(_footer(f'{status_msg} | page={page} | view={view_mode}', theme))
     return layout
 
 
@@ -868,7 +963,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push,focus...,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push,page summary|live,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -887,6 +982,10 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         if arg in ('human', 'raw'):
             return (f'view {arg}', 0, {'view': arg})
         return ('invalid view mode', 1, {})
+    if action == 'page':
+        if arg in ('summary', 'live'):
+            return (f'page {arg}', 0, {'page': arg})
+        return ('invalid page', 1, {})
     if action == 'focus':
         return (f'focus:{arg}', None, {})
     if action == 'setup':
@@ -947,8 +1046,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     tail = int(ui_cfg.get('tail', tail))
     refresh = float(ui_cfg.get('refresh', refresh))
     focus = int(ui_cfg.get('focus', 0))
+    live_focus = int(ui_cfg.get('liveFocus', 0))
     theme = ui_cfg.get('theme', 'dark')
     view_mode = ui_cfg.get('view', 'human')
+    page = ui_cfg.get('page', 'summary')
     history = ui_cfg.get('history', [])
 
     fd = sys.stdin.fileno()
@@ -963,9 +1064,27 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     toast_ts = 0.0
 
     try:
-        with Live(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme, view_mode), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
+        with Live(
+            build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme, view_mode, page, live_focus),
+            refresh_per_second=max(2, int(1 / max(refresh, 0.2))),
+            screen=True,
+        ) as live:
             while True:
-                live.update(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, _toast(toast_msg, toast_ts), theme, view_mode))
+                live.update(
+                    build_layout(
+                        tail,
+                        focus,
+                        status_msg,
+                        show_help,
+                        last_action,
+                        last_rc,
+                        _toast(toast_msg, toast_ts),
+                        theme,
+                        view_mode,
+                        page,
+                        live_focus,
+                    )
+                )
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
                 if not r:
                     continue
@@ -975,19 +1094,37 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 if ch == 'q':
                     break
                 elif ch == '1':
-                    focus = 1; status_msg = 'focus coder'; last_action='focus coder'; last_rc=0
+                    if page == 'live':
+                        live_focus = 1; status_msg = 'focus boss live'; last_action='focus boss live'; last_rc=0
+                    else:
+                        focus = 1; status_msg = 'focus coder'; last_action='focus coder'; last_rc=0
                 elif ch == '2':
-                    focus = 2; status_msg = 'focus verifier'; last_action='focus verifier'; last_rc=0
+                    if page == 'live':
+                        live_focus = 2; status_msg = 'focus coder live'; last_action='focus coder live'; last_rc=0
+                    else:
+                        focus = 2; status_msg = 'focus verifier'; last_action='focus verifier'; last_rc=0
                 elif ch == '3':
-                    focus = 3; status_msg = 'focus protocol'; last_action='focus protocol'; last_rc=0
+                    if page == 'live':
+                        live_focus = 3; status_msg = 'focus verifier live'; last_action='focus verifier live'; last_rc=0
+                    else:
+                        focus = 3; status_msg = 'focus protocol'; last_action='focus protocol'; last_rc=0
                 elif ch == '0':
-                    focus = 0; status_msg = 'focus all'; last_action='focus all'; last_rc=0
+                    if page == 'live':
+                        live_focus = 0; status_msg = 'focus all live'; last_action='focus all live'; last_rc=0
+                    else:
+                        focus = 0; status_msg = 'focus all'; last_action='focus all'; last_rc=0
                 elif ch == 'r':
                     status_msg = 'refreshed'; last_action='refresh'; last_rc=0
                 elif ch == 'h':
                     show_help = not show_help
                     status_msg = 'help ' + ('shown' if show_help else 'hidden')
                     last_action='toggle help'; last_rc=0
+                elif ch in ('p', '\t'):
+                    page = 'live' if page == 'summary' else 'summary'
+                    status_msg = f'page {page}'
+                    last_action='toggle page'; last_rc=0
+                    toast_msg = f'Page switched to {page}'
+                    toast_ts = time.time()
                 elif ch == 't':
                     theme = 'light' if theme == 'dark' else 'dark'
                     status_msg = f'theme {theme}'; last_action='toggle theme'; last_rc=0
@@ -1058,15 +1195,34 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     out, rc, updates = _exec_palette(cmd, live, fd, old, _current_project_root())
                     if out.startswith('focus:'):
                         m = out.split(':', 1)[1].strip()
-                        if m == 'coder': focus = 1
-                        elif m == 'verifier': focus = 2
-                        elif m == 'protocol': focus = 3
-                        elif m == 'all': focus = 0
+                        if m == 'boss':
+                            page = 'live'; live_focus = 1
+                        elif m == 'coder':
+                            if page == 'live':
+                                live_focus = 2
+                            else:
+                                focus = 1
+                        elif m == 'verifier':
+                            if page == 'live':
+                                live_focus = 3
+                            else:
+                                focus = 2
+                        elif m == 'protocol':
+                            page = 'summary'; focus = 3
+                        elif m == 'all':
+                            if page == 'live':
+                                live_focus = 0
+                            else:
+                                focus = 0
                         status_msg = f'focus {m}'; last_action=f'focus {m}'; last_rc=0
                     else:
                         status_msg = out; last_action=f'palette: {cmd}'; last_rc=0 if rc is None else rc
                     if 'tail' in updates: tail = updates['tail']
                     if 'refresh' in updates: refresh = updates['refresh']
+                    if 'page' in updates:
+                        page = updates['page']
+                        toast_msg = f'Page switched to {page}'
+                        toast_ts = time.time()
                     if 'theme' in updates:
                         theme = updates['theme']
                         toast_msg = f'Theme switched to {theme}'
@@ -1076,6 +1232,17 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         toast_msg = f'View switched to {view_mode}'
                         toast_ts = time.time()
 
-        _save_ui_cfg({'tail': tail, 'refresh': refresh, 'focus': focus, 'theme': theme, 'view': view_mode, 'history': history})
+        _save_ui_cfg(
+            {
+                'tail': tail,
+                'refresh': refresh,
+                'focus': focus,
+                'liveFocus': live_focus,
+                'theme': theme,
+                'view': view_mode,
+                'page': page,
+                'history': history,
+            }
+        )
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)

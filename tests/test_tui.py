@@ -1,11 +1,15 @@
 import unittest
 import subprocess
 import tempfile
+import io
 from pathlib import Path
 from unittest.mock import patch
 
+from rich.console import Console
+
 from coder.tui import (
     _build_auth_url,
+    _live_actor_lines,
     _humanize_coder,
     _humanize_protocol,
     _humanize_verifier,
@@ -16,6 +20,7 @@ from coder.tui import (
     _run_bg,
     _save_git_cfg,
     _start_code_run,
+    build_layout,
 )
 
 
@@ -54,6 +59,13 @@ class TuiHelpersTest(unittest.TestCase):
 
     def test_mask_token_hides_secret(self) -> None:
         self.assertEqual(_mask_token('token=secret-token', 'secret-token'), 'token=***')
+
+    def test_live_actor_lines_show_missing_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lines = _live_actor_lines(root, 'boss', 5)
+
+        self.assertIn('Kein Live-Log fuer boss vorhanden.', lines[0])
 
     @patch('coder.tui.save_cfg')
     @patch('coder.tui.load_cfg', return_value={})
@@ -112,6 +124,36 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('README erstellt', ' '.join(coder_lines))
         self.assertIn('accepted', ' '.join(verifier_lines))
         self.assertIn('Loop ok', ' '.join(protocol_lines))
+
+    @patch('coder.tui._viewport', return_value=(180, 48))
+    @patch('coder.tui.get_state', return_value={'status': 'running'})
+    def test_build_layout_live_page_renders_live_monitors(self, get_state_mock, viewport_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+            (coder_dir / 'boss_live.log').write_text('boss line 1\nboss line 2\n', encoding='utf-8')
+            (coder_dir / 'coder_live.log').write_text('coder line 1\n', encoding='utf-8')
+            (coder_dir / 'verifier_live.log').write_text('verifier line 1\n', encoding='utf-8')
+
+            cfg = {
+                'lastProjectRoot': str(root),
+                'workspace': str(root),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'claude': {}, 'codex': {}, 'minimax': {}},
+            }
+
+            with patch('coder.tui.load_cfg', return_value=cfg):
+                layout = build_layout(page='live', live_focus=0, tail=10)
+
+            console = Console(record=True, width=160, file=io.StringIO())
+            console.print(layout)
+            rendered = console.export_text()
+
+        self.assertIn('Live Monitor', rendered)
+        self.assertIn('Boss Live', rendered)
+        self.assertIn('Coder Live', rendered)
+        self.assertIn('Verifier Live', rendered)
 
 
 if __name__ == '__main__':
