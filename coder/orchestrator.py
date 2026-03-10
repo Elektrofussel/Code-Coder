@@ -21,7 +21,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'uninstall': ['--wizard', '-h', '--help'],
     'update': ['--wizard', '-h', '--help'],
     'config': ['--wizard', '--no-strict', '-h', '--help'],
-    'boss': ['-h', '--help'],
+    'boss': ['--no-attach', '-h', '--help'],
     'attach': ['-h', '--help'],
     'stop': ['-h', '--help'],
     'status': ['-h', '--help'],
@@ -164,7 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
     s_config.add_argument('--wizard', action='store_true', help='Starte den interaktiven Config-Wizard.')
     s_config.add_argument('--no-strict', action='store_true', help='Erlaube partielles Speichern ohne alle Pflicht-Agenten.')
 
-    sub.add_parser('boss', help='Startet oder oeffnet die persistente Boss-tmux-Session.', description='Startet oder oeffnet die persistente Boss-tmux-Session.')
+    s_boss = sub.add_parser(
+        'boss',
+        help='Startet oder oeffnet die persistente Boss-tmux-Session.',
+        description='Startet oder oeffnet die persistente Boss-tmux-Session.',
+    )
+    s_boss.add_argument('--no-attach', action='store_true', help='Starte die Boss-Session nur im Hintergrund, ohne tmux-Attach.')
     sub.add_parser('attach', help='Haengt sich an eine laufende Boss-tmux-Session an.', description='Haengt sich an eine laufende Boss-tmux-Session an.')
     sub.add_parser('stop', help='Beendet die laufende Boss-tmux-Session.', description='Beendet die laufende Boss-tmux-Session.')
     sub.add_parser('status', help='Zeigt den gespeicherten Session- und Projektstatus an.', description='Zeigt den gespeicherten Session- und Projektstatus an.')
@@ -1414,7 +1419,7 @@ def main() -> None:
     if a.cmd == 'code':
         run(a.project_file or a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'boss':
-        cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=True); return
+        cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
     if a.cmd == 'attach':
         boss_attach(); return
     if a.cmd == 'stop':

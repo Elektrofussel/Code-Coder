@@ -57,6 +57,10 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(args.cmd, 'completion')
         self.assertEqual(args.shell, 'bash')
 
+        boss_args = parser.parse_args(['boss', '--no-attach'])
+        self.assertEqual(boss_args.cmd, 'boss')
+        self.assertTrue(boss_args.no_attach)
+
         setup_help = parser._subparsers._group_actions[0].choices['setup'].format_help()
         self.assertIn('interaktiv ein', setup_help)
         self.assertIn('--wizard', setup_help)

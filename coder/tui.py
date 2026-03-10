@@ -54,7 +54,13 @@ def _tail(path: Path, n: int = 20) -> list[str]:
 
 def _run_bg(cmd: list[str], cwd: Path | None = None) -> tuple[str, int | None]:
     try:
-        p = subprocess.Popen(cmd, cwd=str(cwd) if cwd else None, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p = subprocess.Popen(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         return (f"started pid={p.pid}: {' '.join(cmd)}", None)
     except Exception as e:
         return (f"failed: {e}", 1)
@@ -123,7 +129,7 @@ def _help_panel() -> Panel:
     txt.append('Quick Keys\n', style='bold cyan')
     txt.append('q quit  r refresh  h help\n')
     txt.append('1 coder 2 verifier 3 protocol 0 all\n')
-    txt.append('a attach  b boss  x stop boss\n')
+    txt.append('a attach  b boss start  x stop boss\n')
     txt.append('d doctor  s status  t toggle theme\n')
     txt.append(': command palette\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
@@ -132,7 +138,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[1]coder [2]verifier [3]protocol [0]all', style='bold')
-    line.append('   [a]attach [b]boss [x]stop ', style='dim')
+    line.append('   [a]attach [b]boss-start [x]stop ', style='dim')
     line.append(' [d]doctor [s]status [t]theme ', style='dim')
     line.append(' [h]help [:]palette [r]refresh [q]quit', style='bold')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
@@ -284,7 +290,7 @@ def _exec_palette(cmd: str, project_root: Path) -> tuple[str, int | None, dict]:
         m, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
         return (m, rc, {})
     if c == 'boss':
-        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
+        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach'], cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else project_root)
         return (m, rc, {})
     if c == 'stop':
         if shutil.which('tmux') is None:
@@ -355,10 +361,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         status_msg, rc = _run_bg(['tmux', 'attach', '-t', 'coder-boss'])
                     last_action='attach'; last_rc=0 if rc is None else rc
                 elif ch == 'b':
-                    boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss']
+                    boss_cmd = ['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach']
                     status_msg, rc = _run_bg(boss_cmd, cwd=Path('/opt/code-coder') if Path('/opt/code-coder').exists() else pr)
-                    last_action='boss'; last_rc=0 if rc is None else rc
-                    toast_msg = 'Boss launch requested'; toast_ts = time.time()
+                    last_action='boss start'; last_rc=0 if rc is None else rc
+                    toast_msg = 'Boss session start requested'; toast_ts = time.time()
                 elif ch == 'x':
                     if shutil.which('tmux') is None:
                         status_msg, rc = _tmux_missing()
