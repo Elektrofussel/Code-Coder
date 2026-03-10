@@ -2,16 +2,19 @@ from __future__ import annotations
 import os
 import sys
 import json
+import getpass
 import select
 import termios
 import tty
 import subprocess
 import time
 import shutil
+import re
 from pathlib import Path
 from datetime import datetime
+from urllib.parse import quote, urlsplit, urlunsplit
 
-from .config import load_cfg, get_state
+from .config import get_state, load_cfg, save_cfg
 
 try:
     from rich.console import Group
@@ -25,6 +28,7 @@ except Exception as e:
     raise SystemExit(f"Rich TUI unavailable: {e}")
 
 UI_CFG = Path.home() / '.coder' / 'ui.json'
+SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 
 
 def _load_ui_cfg() -> dict:
@@ -34,10 +38,11 @@ def _load_ui_cfg() -> dict:
         d.setdefault('refresh', 1.0)
         d.setdefault('focus', 0)
         d.setdefault('theme', 'dark')
+        d.setdefault('view', 'human')
         d.setdefault('history', [])
         return d
     except Exception:
-        return {"tail": 20, "refresh": 1.0, "focus": 0, "theme": "dark", "history": []}
+        return {"tail": 20, "refresh": 1.0, "focus": 0, "theme": "dark", "view": "human", "history": []}
 
 
 def _save_ui_cfg(cfg: dict) -> None:
@@ -64,6 +69,328 @@ def _run_bg(cmd: list[str], cwd: Path | None = None) -> tuple[str, int | None]:
         return (f"started pid={p.pid}: {' '.join(cmd)}", None)
     except Exception as e:
         return (f"failed: {e}", 1)
+
+
+def _run_capture(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
+    try:
+        p = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return p.returncode, (p.stdout + '\n' + p.stderr).strip()
+    except Exception as e:
+        return 1, str(e)
+
+
+def _load_secrets() -> dict[str, str]:
+    data: dict[str, str] = {}
+    if not SECRETS_FILE.exists():
+        return data
+    for line in SECRETS_FILE.read_text(encoding='utf-8', errors='ignore').splitlines():
+        if not line or '=' not in line or line.lstrip().startswith('#'):
+            continue
+        key, value = line.split('=', 1)
+        data[key.strip()] = value.strip()
+    return data
+
+
+def _save_secret(key: str, value: str) -> None:
+    secrets = _load_secrets()
+    if value:
+        secrets[key] = value
+    elif key in secrets:
+        secrets.pop(key, None)
+    SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f'{name}={val}' for name, val in sorted(secrets.items())]
+    SECRETS_FILE.write_text('\n'.join(lines) + ('\n' if lines else ''), encoding='utf-8')
+    os.chmod(SECRETS_FILE, 0o600)
+
+
+def _git_cfg(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_cfg()
+    data = cfg.get('git', {})
+    return {
+        'repoUrl': str(data.get('repoUrl', '')),
+        'branch': str(data.get('branch', 'main')),
+        'remoteName': str(data.get('remoteName', 'origin')),
+    }
+
+
+def _save_git_cfg(repo_url: str, branch: str, remote_name: str = 'origin') -> None:
+    cfg = load_cfg()
+    cfg['git'] = {
+        'repoUrl': repo_url,
+        'branch': branch,
+        'remoteName': remote_name,
+    }
+    save_cfg(cfg)
+
+
+def _is_git_repo(project_root: Path) -> bool:
+    rc, out = _run_capture(['git', 'rev-parse', '--is-inside-work-tree'], cwd=project_root)
+    return rc == 0 and out.splitlines()[-1:].count('true') == 1
+
+
+def _current_git_branch(project_root: Path) -> str:
+    rc, out = _run_capture(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], cwd=project_root)
+    if rc == 0 and out.strip():
+        return out.splitlines()[-1].strip()
+    return 'main'
+
+
+def _git_remote_url(project_root: Path, remote_name: str = 'origin') -> str:
+    rc, out = _run_capture(['git', 'remote', 'get-url', remote_name], cwd=project_root)
+    if rc == 0 and out.strip():
+        return out.splitlines()[-1].strip()
+    return ''
+
+
+def _build_auth_url(repo_url: str, token: str) -> str:
+    if not repo_url or not token:
+        return repo_url
+    parts = urlsplit(repo_url)
+    if parts.scheme not in ('http', 'https') or not parts.netloc:
+        return repo_url
+    netloc = parts.netloc.split('@', 1)[-1]
+    auth_netloc = f'oauth2:{quote(token, safe="")}@{netloc}'
+    return urlunsplit((parts.scheme, auth_netloc, parts.path, parts.query, parts.fragment))
+
+
+def _mask_token(text: str, token: str) -> str:
+    if not token:
+        return text
+    return text.replace(token, '***')
+
+
+def _git_status_snapshot(project_root: Path) -> dict:
+    cfg = load_cfg()
+    git_cfg = _git_cfg(cfg)
+    inside = _is_git_repo(project_root)
+    branch = _current_git_branch(project_root) if inside else '-'
+    remote = git_cfg.get('repoUrl') or (_git_remote_url(project_root, git_cfg.get('remoteName', 'origin')) if inside else '')
+    rc, out = _run_capture(['git', 'status', '--short'], cwd=project_root) if inside else (1, '')
+    changes = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+    return {
+        'inside': inside,
+        'branch': branch,
+        'remote': remote or '-',
+        'dirty': bool(changes),
+        'changes': changes,
+    }
+
+
+def _json_file(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        return None
+
+
+def _latest_artifact_json(project_root: Path, stem: str) -> tuple[int, dict | None]:
+    coder_dir = project_root / '.coder'
+    pattern = re.compile(rf'^{re.escape(stem)}_(\d+)\.json$')
+    latest_loop = 0
+    latest_data: dict | None = None
+    if not coder_dir.exists():
+        return 0, None
+    for path in coder_dir.iterdir():
+        match = pattern.match(path.name)
+        if not match:
+            continue
+        loop = int(match.group(1))
+        if loop >= latest_loop:
+            latest_loop = loop
+            latest_data = _json_file(path)
+    return latest_loop, latest_data
+
+
+def _extract_json_block(text: str) -> dict | None:
+    raw = text.strip()
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        pass
+    match = re.search(r'\{.*\}', raw, flags=re.S)
+    if not match:
+        return None
+    try:
+        return json.loads(match.group(0))
+    except Exception:
+        return None
+
+
+def _compact_text(value: str, limit: int = 220) -> str:
+    text = ' '.join(value.split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + '...'
+
+
+def _short_list(title: str, items: list[str], limit: int = 4) -> list[str]:
+    rows = [title]
+    if not items:
+        rows.append('- keine')
+        return rows
+    for item in items[:limit]:
+        rows.append(f'- {_compact_text(str(item), 140)}')
+    if len(items) > limit:
+        rows.append(f'- ... +{len(items) - limit} weitere')
+    return rows
+
+
+def _latest_protocol_entries(project_root: Path, limit: int = 4) -> list[tuple[str, str, str]]:
+    proto = project_root / 'Projekt-Plan.md'
+    if not proto.exists():
+        return []
+    text = proto.read_text(encoding='utf-8', errors='ignore')
+    pattern = re.compile(r'^## \[(.*?)\]\s+([^|]+)\|\s*(.+)$', flags=re.M)
+    matches = list(pattern.finditer(text))
+    entries: list[tuple[str, str, str]] = []
+    for idx, match in enumerate(matches):
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body = text[start:end].strip()
+        actor = match.group(2).strip()
+        action = match.group(3).strip()
+        payload = _extract_json_block(body)
+        if payload:
+            summary = payload.get('summary') or payload.get('decision') or payload.get('goal') or json.dumps(payload, ensure_ascii=False)
+        else:
+            first_lines = [line.strip() for line in body.splitlines() if line.strip()]
+            summary = first_lines[0] if first_lines else ''
+        entries.append((actor, action, _compact_text(summary, 160)))
+    return entries[-limit:]
+
+
+def _humanize_coder(project_root: Path) -> list[str]:
+    loop, data = _latest_artifact_json(project_root, 'coder_loop')
+    if not data:
+        return _tail(project_root / '.coder' / 'coder_live.log', 12)
+    rows = [f'Loop {loop} | Status: {data.get("status", "-")}']
+    if data.get('summary'):
+        rows.append(_compact_text(str(data.get('summary')), 180))
+    rows.extend(_short_list('Aenderungen', [str(x) for x in data.get('changes', [])], limit=5))
+    rows.extend(_short_list('Tests', [str(x) for x in data.get('tests', [])], limit=3))
+    notes = str(data.get('notes') or '').strip()
+    if notes:
+        rows.append(f'Hinweis: {_compact_text(notes, 180)}')
+    return rows
+
+
+def _humanize_verifier(project_root: Path) -> list[str]:
+    loop, data = _latest_artifact_json(project_root, 'verifier_loop')
+    if not data:
+        return _tail(project_root / '.coder' / 'verifier_live.log', 12)
+    rows = [f'Loop {loop} | Status: {data.get("status", "-")} | Risiko: {data.get("risk_level", "-")}']
+    if data.get('summary'):
+        rows.append(_compact_text(str(data.get('summary')), 180))
+    rows.extend(_short_list('Pflicht-Fixes', [str(x) for x in data.get('must_fix', [])], limit=4))
+    rows.extend(_short_list('Findings', [str(x) for x in data.get('findings', [])], limit=4))
+    return rows
+
+
+def _humanize_protocol(project_root: Path) -> list[str]:
+    entries = _latest_protocol_entries(project_root, limit=5)
+    if not entries:
+        return _tail(project_root / 'Projekt-Plan.md', 12)
+    rows: list[str] = []
+    for actor, action, summary in entries:
+        rows.append(f'{actor} | {action}')
+        if summary:
+            rows.append(f'  {_compact_text(summary, 160)}')
+    return rows
+
+
+def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
+    loop_state = _json_file(project_root / '.coder' / 'loop_state.json') or {'last_loop': 0, 'pending_items': [], 'history': []}
+    dispatch_loop, dispatch = _latest_artifact_json(project_root, 'boss_dispatch')
+    coder_loop, coder = _latest_artifact_json(project_root, 'coder_loop')
+    verifier_loop, verifier = _latest_artifact_json(project_root, 'verifier_loop')
+    review_loop, review = _latest_artifact_json(project_root, 'boss_review')
+    latest_loop = max(dispatch_loop, coder_loop, verifier_loop, review_loop, int(loop_state.get('last_loop', 0) or 0))
+    roles = cfg.get('roles', {})
+    status = str(state.get('status', 'idle'))
+    review_status = str((review or {}).get('status', '')).lower()
+    verifier_status = str((verifier or {}).get('status', '')).lower()
+    coder_status = str((coder or {}).get('status', '')).lower()
+    project_state = status
+    activity = 'wartet'
+    active_role = '-'
+    if review_status == 'done':
+        project_state = 'done'
+        activity = 'Projekt abgeschlossen'
+    elif review_status == 'blocked' or verifier_status == 'blocked' or coder_status == 'blocked':
+        project_state = 'blocked'
+        activity = 'Blocker erkannt'
+    elif status == 'running':
+        project_state = 'running'
+        if dispatch_loop > coder_loop:
+            active_role = roles.get('coder', '-')
+            activity = f'{active_role} arbeitet an Loop {dispatch_loop}'
+        elif coder_loop > verifier_loop:
+            active_role = roles.get('verifier', '-')
+            activity = f'{active_role} prueft Loop {coder_loop}'
+        elif verifier_loop > review_loop:
+            active_role = roles.get('boss', '-')
+            activity = f'{active_role} bewertet Loop {verifier_loop}'
+        else:
+            active_role = roles.get('boss', '-')
+            next_loop = latest_loop + 1 if latest_loop else 1
+            activity = f'{active_role} plant Loop {next_loop}'
+    elif latest_loop:
+        if review_status == 'continue':
+            project_state = 'idle'
+            activity = 'bereit fuer naechsten Loop'
+        elif review_status:
+            project_state = review_status
+            activity = str((review or {}).get('decision') or (review or {}).get('summary') or review_status)
+    goal = str((dispatch or {}).get('goal') or (review or {}).get('next_goal') or '')
+    decision = str((review or {}).get('decision') or (review or {}).get('summary') or '')
+    pending = [str(x) for x in loop_state.get('pending_items', []) if str(x).strip()]
+    return {
+        'state': project_state,
+        'activity': _compact_text(activity, 160),
+        'active_role': active_role,
+        'loop': latest_loop,
+        'goal': _compact_text(goal, 160),
+        'decision': _compact_text(decision, 160),
+        'pending': pending,
+    }
+
+
+def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
+    snap = _pipeline_snapshot(project_root, cfg, state)
+    txt = Text()
+    txt.append('Projektstatus\n', style='bold cyan')
+    txt.append(f"State: {snap['state']}\n", style='green' if snap['state'] in ('done', 'idle') else ('red' if snap['state'] == 'blocked' else 'yellow'))
+    txt.append(f"Aktiv: {snap['activity']}\n")
+    txt.append(f"Loop: {snap['loop'] or '-'}\n")
+    txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
+    txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
+    if snap['goal']:
+        txt.append(f"Ziel: {snap['goal']}\n", style='dim')
+    if snap['decision']:
+        txt.append(f"Letzte Entscheidung: {snap['decision']}\n", style='dim')
+    return Panel(txt, title='Project', border_style='bright_green')
+
+
+def _git_panel(project_root: Path) -> Panel:
+    snap = _git_status_snapshot(project_root)
+    txt = Text()
+    txt.append('Git / Gitea\n', style='bold cyan')
+    txt.append(f"Repo: {'ja' if snap['inside'] else 'nein'}\n")
+    txt.append(f"Branch: {snap['branch']}\n")
+    txt.append(f"Remote: {_compact_text(snap['remote'], 52)}\n")
+    txt.append(f"Status: {'dirty' if snap['dirty'] else 'clean'}\n")
+    if snap['changes']:
+        txt.append(f"Geaenderte Dateien: {len(snap['changes'])}\n", style='yellow')
+    txt.append('[G] git menu', style='dim')
+    return Panel(txt, title='Git', border_style='bright_magenta')
 
 
 def _agent_table(cfg: dict) -> Table:
@@ -126,21 +453,32 @@ def _log_panel(title: str, lines: list[str], color: str) -> Panel:
 
 def _help_panel() -> Panel:
     txt = Text()
-    txt.append('Quick Keys\n', style='bold cyan')
-    txt.append('q quit  r refresh  h help\n')
-    txt.append('1 coder 2 verifier 3 protocol 0 all\n')
-    txt.append('g setup  i init  w code-run\n')
-    txt.append('c config  u update  n uninstall\n')
-    txt.append('a attach  b boss start  x stop boss\n')
-    txt.append('d doctor  s status  t toggle theme\n')
-    txt.append(': command palette  (setup, init, code 2, config, update, uninstall, doctor, status, attach, boss, stop)\n', style='dim')
+    txt.append('TUI Hilfe\n', style='bold cyan')
+    txt.append('Panels\n', style='bold')
+    txt.append('- Project: aktueller Zustand, aktive Rolle, Loop, Ziel, offene Punkte\n')
+    txt.append('- Boss: Status der tmux-Boss-Session\n')
+    txt.append('- Actions: wichtigste Projektbefehle direkt aus der TUI\n')
+    txt.append('- Git: Repo-Status und Gitea-Steuerung\n')
+    txt.append('- Coder / Verifier / Protocol: standardmaessig als lesbare Human-View\n')
+    txt.append('- [v] schaltet zwischen Human-View und Raw-View um\n\n')
+    txt.append('Steuerung\n', style='bold')
+    txt.append('- q quit  r refresh  h help  t theme  v human/raw\n')
+    txt.append('- 1 coder 2 verifier 3 protocol 0 all\n')
+    txt.append('- g setup  i init  w code-run\n')
+    txt.append('- c config  u update  n uninstall\n')
+    txt.append('- a attach  b boss start  x boss stop\n')
+    txt.append('- d doctor  s status  G git menu\n')
+    txt.append('- : palette, z.B. `code 2`, `git setup`, `git pull`\n\n', style='dim')
+    txt.append('Git / Gitea\n', style='bold')
+    txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit und Push\n')
+    txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
 
 
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
-    line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall', style='bold')
-    line.append('\n[a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [:]palette [q]quit', style='dim')
+    line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
+    line.append('\n[a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -203,11 +541,6 @@ def _current_project_root() -> Path:
     return Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
 
-def _current_project_file() -> str:
-    cfg = load_cfg()
-    return str(cfg.get('lastProjectFile', 'Projekt.md'))
-
-
 def _pause_live(live, fd: int, old) -> None:
     live.stop()
     termios.tcsetattr(fd, termios.TCSADRAIN, old)
@@ -254,13 +587,189 @@ def _run_interactive(live, fd: int, old, cmd: list[str], cwd: Path | None = None
         _resume_live(live, fd)
 
 
+def _prompt_secret(prompt: str, default_empty: bool = True) -> str:
+    try:
+        value = getpass.getpass(f'{prompt}: ').strip()
+    except Exception:
+        value = input(f'{prompt}: ').strip()
+    if not value and default_empty:
+        return ''
+    return value
+
+
+def _yes(prompt: str, default: bool = True) -> bool:
+    suffix = 'Y/n' if default else 'y/N'
+    value = input(f'{prompt} [{suffix}]: ').strip().lower()
+    if not value:
+        return default
+    return value in ('y', 'yes', 'j', 'ja')
+
+
+def _git_setup_action(project_root: Path) -> tuple[str, int]:
+    cfg = load_cfg()
+    git_cfg = _git_cfg(cfg)
+    current_remote = git_cfg.get('repoUrl') or (_git_remote_url(project_root, git_cfg.get('remoteName', 'origin')) if _is_git_repo(project_root) else '')
+    repo_url = input(f'Repo URL [{current_remote}]: ').strip() or current_remote
+    if not repo_url:
+        return ('keine Repo-URL angegeben', 1)
+    branch_default = git_cfg.get('branch') or (_current_git_branch(project_root) if _is_git_repo(project_root) else 'main')
+    branch = input(f'Branch [{branch_default}]: ').strip() or branch_default
+    token = _prompt_secret('Gitea Auth Token (leer = vorhandenen behalten)')
+
+    if not _is_git_repo(project_root):
+        if not _yes(f'Kein Git-Repo in {project_root}. git init ausfuehren?', True):
+            return ('git setup abgebrochen', 1)
+        rc, out = _run_capture(['git', 'init', '-q'], cwd=project_root)
+        if rc != 0:
+            print(out)
+            return ('git init fehlgeschlagen', rc)
+
+    remote_name = git_cfg.get('remoteName', 'origin')
+    existing_remote = _git_remote_url(project_root, remote_name)
+    if existing_remote:
+        rc, out = _run_capture(['git', 'remote', 'set-url', remote_name, repo_url], cwd=project_root)
+    else:
+        rc, out = _run_capture(['git', 'remote', 'add', remote_name, repo_url], cwd=project_root)
+    if rc != 0:
+        print(out)
+        return ('git remote konnte nicht gesetzt werden', rc)
+
+    _save_git_cfg(repo_url, branch, remote_name)
+    if token:
+        _save_secret('GITEA_AUTH_TOKEN', token)
+    print(f'Repo URL: {repo_url}')
+    print(f'Branch: {branch}')
+    print(f'Remote: {remote_name}')
+    print('Gitea-Token gespeichert.' if token else 'Vorhandener Gitea-Token bleibt unveraendert.')
+    return ('git/gitea setup gespeichert', 0)
+
+
+def _git_status_action(project_root: Path) -> tuple[str, int]:
+    snap = _git_status_snapshot(project_root)
+    print(f"Repo vorhanden: {'ja' if snap['inside'] else 'nein'}")
+    print(f"Branch: {snap['branch']}")
+    print(f"Remote: {snap['remote']}")
+    print(f"Status: {'dirty' if snap['dirty'] else 'clean'}")
+    if snap['changes']:
+        print('\nGeaenderte Dateien:')
+        for line in snap['changes'][:20]:
+            print(line)
+        if len(snap['changes']) > 20:
+            print(f'... +{len(snap["changes"]) - 20} weitere')
+    return ('git status angezeigt', 0)
+
+
+def _git_pull_action(project_root: Path) -> tuple[str, int]:
+    cfg = load_cfg()
+    git_cfg = _git_cfg(cfg)
+    if not _is_git_repo(project_root):
+        return ('kein Git-Repo im Projekt', 1)
+    repo_url = git_cfg.get('repoUrl') or _git_remote_url(project_root, git_cfg.get('remoteName', 'origin'))
+    branch = git_cfg.get('branch') or _current_git_branch(project_root)
+    token = _load_secrets().get('GITEA_AUTH_TOKEN', '')
+    source = _build_auth_url(repo_url, token) if repo_url and token else (git_cfg.get('remoteName', 'origin') if repo_url else '')
+    if not source:
+        return ('kein Remote konfiguriert', 1)
+    rc, out = _run_capture(['git', 'pull', source, branch], cwd=project_root)
+    print(_mask_token(out, token))
+    return ('git pull abgeschlossen' if rc == 0 else 'git pull fehlgeschlagen', rc)
+
+
+def _git_commit_action(project_root: Path) -> tuple[str, int]:
+    if not _is_git_repo(project_root):
+        return ('kein Git-Repo im Projekt', 1)
+    rc, out = _run_capture(['git', 'status', '--short'], cwd=project_root)
+    changes = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+    if not changes:
+        print('Nichts zu committen.')
+        return ('nichts zu committen', 0)
+    message = input('Commit Message: ').strip()
+    if not message:
+        return ('commit abgebrochen', 1)
+    rc_add, out_add = _run_capture(['git', 'add', '-A'], cwd=project_root)
+    if rc_add != 0:
+        print(out_add)
+        return ('git add fehlgeschlagen', rc_add)
+    rc_commit, out_commit = _run_capture(['git', 'commit', '-m', message], cwd=project_root)
+    print(out_commit)
+    return ('git commit abgeschlossen' if rc_commit == 0 else 'git commit fehlgeschlagen', rc_commit)
+
+
+def _git_push_action(project_root: Path) -> tuple[str, int]:
+    cfg = load_cfg()
+    git_cfg = _git_cfg(cfg)
+    if not _is_git_repo(project_root):
+        return ('kein Git-Repo im Projekt', 1)
+    repo_url = git_cfg.get('repoUrl') or _git_remote_url(project_root, git_cfg.get('remoteName', 'origin'))
+    branch = git_cfg.get('branch') or _current_git_branch(project_root)
+    token = _load_secrets().get('GITEA_AUTH_TOKEN', '')
+    target = _build_auth_url(repo_url, token) if repo_url and token else git_cfg.get('remoteName', 'origin')
+    if not target:
+        return ('kein Remote konfiguriert', 1)
+    rc, out = _run_capture(['git', 'push', target, f'HEAD:{branch}'], cwd=project_root)
+    print(_mask_token(out, token))
+    return ('git push abgeschlossen' if rc == 0 else 'git push fehlgeschlagen', rc)
+
+
+def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
+    _pause_live(live, fd, old)
+    try:
+        print('\n== Git / Gitea Menu ==\n')
+        print('1. Repo URL + Token einrichten')
+        print('2. Git Status')
+        print('3. Pull')
+        print('4. Commit')
+        print('5. Push')
+        choice = input('\nAuswahl [1-5, Enter=abbrechen]: ').strip()
+        if not choice:
+            return ('git menu abgebrochen', 0)
+        if choice == '1':
+            msg, rc = _git_setup_action(project_root)
+        elif choice == '2':
+            msg, rc = _git_status_action(project_root)
+        elif choice == '3':
+            msg, rc = _git_pull_action(project_root)
+        elif choice == '4':
+            msg, rc = _git_commit_action(project_root)
+        elif choice == '5':
+            msg, rc = _git_push_action(project_root)
+        else:
+            msg, rc = ('ungueltige Git-Menue-Auswahl', 1)
+        _wait_return()
+        return (msg, rc)
+    finally:
+        _resume_live(live, fd)
+
+
+def _run_git_action(live, fd: int, old, project_root: Path, action: str) -> tuple[str, int]:
+    _pause_live(live, fd, old)
+    try:
+        if action == 'setup':
+            msg, rc = _git_setup_action(project_root)
+        elif action == 'status':
+            msg, rc = _git_status_action(project_root)
+        elif action == 'pull':
+            msg, rc = _git_pull_action(project_root)
+        elif action == 'commit':
+            msg, rc = _git_commit_action(project_root)
+        elif action == 'push':
+            msg, rc = _git_push_action(project_root)
+        else:
+            msg, rc = ('unknown git action', 1)
+        _wait_return()
+        return (msg, rc)
+    finally:
+        _resume_live(live, fd)
+
+
 def _actions_panel() -> Panel:
     txt = Text()
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start    [a] boss attach   [x] boss stop\n')
-    txt.append('[d] doctor        [s] status        [:] palette', style='dim')
+    txt.append('[d] doctor        [s] status        [G] git menu\n')
+    txt.append('[v] human/raw     [:] palette', style='dim')
     return Panel(txt, title='Actions', border_style='bright_blue')
 
 
@@ -286,7 +795,8 @@ def _start_code_run(max_loops: int) -> tuple[str, int | None]:
 
 
 def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show_help: bool = False,
-                 last_action: str = '', last_rc: int | None = None, toast_msg: str = '', theme: str = 'dark'):
+                 last_action: str = '', last_rc: int | None = None, toast_msg: str = '', theme: str = 'dark',
+                 view_mode: str = 'human'):
     cfg = load_cfg()
     st = get_state()
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
@@ -296,59 +806,61 @@ def build_layout(tail: int = 20, focus: int = 0, status_msg: str = "ready", show
 
     layout = Layout()
     layout.split_column(
-        Layout(name='top', size=10 if compact else 8),
+        Layout(name='top', size=13 if compact else 11),
         Layout(name='middle', ratio=2),
         Layout(name='bottom', size=4),
     )
     if compact:
-        layout['middle'].split_column(Layout(name='left', size=15), Layout(name='right', ratio=2))
+        layout['middle'].split_column(Layout(name='left', size=23), Layout(name='right', ratio=2))
     else:
-        layout['middle'].split_row(Layout(name='left', size=max(42, min(54, width // 3))), Layout(name='right'))
+        layout['middle'].split_row(Layout(name='left', size=max(46, min(60, width // 3))), Layout(name='right'))
 
     header = Text(' CODER TERMINAL UI ', style='bold black on cyan' if theme == 'dark' else 'bold black on bright_white')
     meta = _meta_table(cfg, pr, st)
+    project_panel = _project_status_panel(pr, cfg, st)
 
-    top_group = Group(header, _health_line(cfg, last_action, last_rc), meta)
+    top_group = Group(header, _health_line(cfg, last_action, last_rc), meta, project_panel)
     if toast_msg:
-        top_group = Group(header, Text(f'🔔 {toast_msg}', style='bold yellow'), _health_line(cfg, last_action, last_rc), meta)
+        top_group = Group(header, Text(f'🔔 {toast_msg}', style='bold yellow'), _health_line(cfg, last_action, last_rc), meta, project_panel)
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
-    left_group = Group(_boss_box(pr), _actions_panel(), _agent_table(cfg))
+    left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _agent_table(cfg))
     if show_help:
-        left_group = Group(_boss_box(pr), _actions_panel(), _help_panel(), _agent_table(cfg))
+        left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _help_panel(), _agent_table(cfg))
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
-    coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
-    verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
-    proto_lines = _tail(pr / 'Projekt-Plan.md', tail)
+    if view_mode == 'raw':
+        coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
+        verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
+        proto_lines = _tail(pr / 'Projekt-Plan.md', tail)
+        coder_title = 'Coder log (raw)'
+        verifier_title = 'Verifier log (raw)'
+        protocol_title = 'Protocol (raw)'
+    else:
+        coder_lines = _humanize_coder(pr)
+        verifier_lines = _humanize_verifier(pr)
+        proto_lines = _humanize_protocol(pr)
+        coder_title = 'Coder Summary'
+        verifier_title = 'Verifier Summary'
+        protocol_title = 'Protocol Summary'
 
     right = Layout()
     if focus == 1:
-        right.split_column(Layout(_log_panel('Coder log (focus)', coder_lines, 'yellow')))
+        right.split_column(Layout(_log_panel(f'{coder_title} (focus)', coder_lines, 'yellow')))
     elif focus == 2:
-        right.split_column(Layout(_log_panel('Verifier log (focus)', verifier_lines, 'magenta')))
+        right.split_column(Layout(_log_panel(f'{verifier_title} (focus)', verifier_lines, 'magenta')))
     elif focus == 3:
-        right.split_column(Layout(_log_panel('Protocol (focus)', proto_lines, 'blue')))
+        right.split_column(Layout(_log_panel(f'{protocol_title} (focus)', proto_lines, 'blue')))
     else:
         right.split_column(
-            Layout(_log_panel('Coder log', coder_lines, 'yellow'), ratio=1),
-            Layout(_log_panel('Verifier log', verifier_lines, 'magenta'), ratio=1),
-            Layout(_log_panel('Protocol', proto_lines, 'blue'), ratio=1),
+            Layout(_log_panel(coder_title, coder_lines, 'yellow'), ratio=1),
+            Layout(_log_panel(verifier_title, verifier_lines, 'magenta'), ratio=1),
+            Layout(_log_panel(protocol_title, proto_lines, 'blue'), ratio=1),
         )
     layout['right'].update(right)
 
-    layout['bottom'].update(_footer(status_msg, theme))
+    layout['bottom'].update(_footer(f'{status_msg} | view={view_mode}', theme))
     return layout
-
-
-def _palette_readline(prompt: str = ':') -> str:
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    termios.tcsetattr(fd, termios.TCSADRAIN, old)
-    try:
-        return input(prompt).strip()
-    finally:
-        tty.setcbreak(fd)
 
 
 def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str, int | None, dict]:
@@ -356,7 +868,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,focus...,tail N,refresh S,theme dark|light', None, {})
+        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push,focus...,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -371,6 +883,10 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         if arg in ('dark', 'light'):
             return (f'theme {arg}', 0, {'theme': arg})
         return ('invalid theme', 1, {})
+    if action == 'view':
+        if arg in ('human', 'raw'):
+            return (f'view {arg}', 0, {'view': arg})
+        return ('invalid view mode', 1, {})
     if action == 'focus':
         return (f'focus:{arg}', None, {})
     if action == 'setup':
@@ -399,6 +915,21 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
             return (*_tmux_missing(), {})
         rc = subprocess.call(['tmux', 'kill-session', '-t', 'coder-boss'])
         return (f'boss stop rc={rc}', rc, {})
+    if action == 'git':
+        sub = arg.lower()
+        if not sub:
+            return (*_git_menu(live, fd, old, project_root), {})
+        if sub == 'setup':
+            return (*_run_git_action(live, fd, old, project_root, 'setup'), {})
+        if sub == 'status':
+            return (*_run_git_action(live, fd, old, project_root, 'status'), {})
+        if sub == 'pull':
+            return (*_run_git_action(live, fd, old, project_root, 'pull'), {})
+        if sub == 'commit':
+            return (*_run_git_action(live, fd, old, project_root, 'commit'), {})
+        if sub == 'push':
+            return (*_run_git_action(live, fd, old, project_root, 'push'), {})
+        return ('unknown git action', 1, {})
     if action == 'code':
         loops = 1
         if arg:
@@ -417,6 +948,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     refresh = float(ui_cfg.get('refresh', refresh))
     focus = int(ui_cfg.get('focus', 0))
     theme = ui_cfg.get('theme', 'dark')
+    view_mode = ui_cfg.get('view', 'human')
     history = ui_cfg.get('history', [])
 
     fd = sys.stdin.fileno()
@@ -431,9 +963,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     toast_ts = 0.0
 
     try:
-        with Live(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
+        with Live(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme, view_mode), refresh_per_second=max(2, int(1 / max(refresh, 0.2))), screen=True) as live:
             while True:
-                live.update(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, _toast(toast_msg, toast_ts), theme))
+                live.update(build_layout(tail, focus, status_msg, show_help, last_action, last_rc, _toast(toast_msg, toast_ts), theme, view_mode))
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
                 if not r:
                     continue
@@ -460,6 +992,12 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     theme = 'light' if theme == 'dark' else 'dark'
                     status_msg = f'theme {theme}'; last_action='toggle theme'; last_rc=0
                     toast_msg = f'Theme switched to {theme}'; toast_ts = time.time()
+                elif ch == 'v':
+                    view_mode = 'raw' if view_mode == 'human' else 'human'
+                    status_msg = f'view {view_mode}'
+                    last_action='toggle view'; last_rc=0
+                    toast_msg = f'View switched to {view_mode}'
+                    toast_ts = time.time()
                 elif ch == 'g':
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'setup', '--wizard'], cwd=_repo_root(), title='Setup Wizard')
                     last_action='setup wizard'; last_rc=rc
@@ -510,6 +1048,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 elif ch == 's':
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root(), title='Status')
                     last_action='status'; last_rc=rc
+                elif ch == 'G':
+                    status_msg, rc = _git_menu(live, fd, old, _current_project_root())
+                    last_action='git menu'; last_rc=rc
                 elif ch == ':':
                     cmd = _prompt_line(live, fd, old, 'Palette', '')
                     if cmd:
@@ -530,7 +1071,11 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         theme = updates['theme']
                         toast_msg = f'Theme switched to {theme}'
                         toast_ts = time.time()
+                    if 'view' in updates:
+                        view_mode = updates['view']
+                        toast_msg = f'View switched to {view_mode}'
+                        toast_ts = time.time()
 
-        _save_ui_cfg({'tail': tail, 'refresh': refresh, 'focus': focus, 'theme': theme, 'history': history})
+        _save_ui_cfg({'tail': tail, 'refresh': refresh, 'focus': focus, 'theme': theme, 'view': view_mode, 'history': history})
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
