@@ -62,6 +62,321 @@ coder code --no-live
 
 ---
 
+## Von Konzept zu Code
+
+Dieser Abschnitt beschreibt den typischen Haupt-Workflow von Code-Coder:
+Du schreibst zuerst ein Konzept für dein Projekt, legst es als Datei ab und lässt danach Boss, Coder und Verifier daraus Schritt für Schritt ein funktionales Programm bauen.
+
+### Grundidee
+
+Code-Coder ist kein einzelner "Schreib mir alles sofort"-Prompt, sondern ein Orchestrator.
+Das bedeutet:
+- ein Agent plant
+- ein Agent implementiert
+- ein Agent prüft
+- der Planer entscheidet danach, ob weitergearbeitet werden muss
+
+Dadurch wird nicht nur Code erzeugt, sondern auch kontrolliert, ob der Code wirklich im Workspace angekommen ist und ob das Arbeitspaket vollständig umgesetzt wurde.
+
+### Die Rollen einfach erklärt
+
+- `Boss`: der Projektmanager. Er liest dein Konzept, zerlegt es in Arbeitspakete und gibt dem Coder klare Aufgaben.
+- `Coder`: der Umsetzungs-Agent. Er erstellt oder ändert die eigentlichen Projektdateien.
+- `Verifier`: der Prüf-Agent. Er kontrolliert, ob der Code korrekt, vollständig und sinnvoll umgesetzt wurde.
+- `Fallback-Coder`: ein Ersatz-Coder. Er springt ein, wenn der primäre Coder ausfällt oder unbrauchbare Ergebnisse liefert.
+
+Empfohlene Standard-Konfiguration:
+- Boss = `claude`
+- Coder = `codex`
+- Verifier = `minimax`
+- Optionaler Fallback-Coder = `zai`
+
+### Wichtige Begriffe
+
+- `Workspace`: der echte Projektordner, in dem der Code entsteht.
+- `Projekt.md`: deine Konzept- oder Anforderungsdatei. Sie beschreibt, was gebaut werden soll.
+- `Loop`: ein kompletter Arbeitszyklus aus Boss → Coder → Verifier → Boss.
+- `Live-Session`: eine laufende Boss-Sitzung in `tmux`, an die du dich wieder anhängen kannst.
+- `Strict Mode`: Setup-Modus, bei dem Pflicht-Agenten vollständig eingerichtet sein müssen.
+- `Provider`: ein externer API-Anbieter wie `MiniMax` oder `z.ai`.
+- `Modell`: das konkret verwendete KI-Modell, z.B. `claude-opus-4-6`, `MiniMax-M2.1` oder `glm-4.7`.
+- `Artefakte`: gespeicherte Zwischenstände wie JSON-Dateien, Logs oder Handoffs in `.coder/`.
+
+### 1. Das Konzept richtig vorbereiten
+
+Der wichtigste Input für Code-Coder ist deine `Projekt.md`.
+Je klarer diese Datei ist, desto besser werden Plan, Umsetzung und Verifikation.
+
+Empfehlung für den Inhalt:
+- Ziel des Projekts
+- Was das Programm tun soll
+- Welche Kernfunktionen unbedingt enthalten sein müssen
+- Für wen das Programm gedacht ist
+- Welche Technik oder Sprache gewünscht ist
+- Welche Dateien oder Module du erwartest
+- Was als "fertig" gelten soll
+- Was ausdrücklich nicht gebaut werden soll
+
+Ein gutes Minimalbeispiel:
+
+```md
+# Projekt
+
+Baue eine kleine lokale ToDo-Web-App mit Python und Flask.
+
+## Ziel
+Die App soll Aufgaben anlegen, abhaken und löschen können.
+
+## Anforderungen
+- Startbar mit `python app.py`
+- Daten lokal in SQLite speichern
+- einfache HTML-Oberfläche
+- Aufgaben haben Titel und Status
+
+## Struktur
+- `app.py`
+- `templates/`
+- `static/`
+- `requirements.txt`
+
+## Definition of Done
+- App startet lokal ohne Fehler
+- Aufgaben können erstellt, erledigt und gelöscht werden
+- Daten bleiben nach Neustart erhalten
+```
+
+### 2. Projektordner anlegen
+
+Lege für jedes neue Projekt einen eigenen Ordner an und speichere dort deine `Projekt.md`.
+
+Beispiel:
+
+```bash
+mkdir -p ~/projekte/todo-app
+cd ~/projekte/todo-app
+nano Projekt.md
+```
+
+Wichtig:
+- Das Verzeichnis deiner `Projekt.md` wird später automatisch der Workspace.
+- Du musst also nicht separat einen Projektordner im Coder anlegen.
+- Wenn du in einem leeren Ordner startest, arbeitet Code-Coder genau dort.
+
+### 3. Coder einmal global einrichten
+
+Wenn das noch nicht geschehen ist:
+
+```bash
+coder setup --wizard
+```
+
+Dabei richtest du die Agenten, Modelle, Rollen und optional Fallbacks ein.
+Wenn du später etwas ändern willst:
+
+```bash
+coder config --wizard
+```
+
+Typische Änderungen:
+- anderes Modell wählen
+- API-Key neu setzen
+- `z.ai` als Fallback aktivieren
+- Rollen neu verteilen
+
+### 4. Projekt initialisieren
+
+Sobald die `Projekt.md` steht, initialisierst du das Projekt:
+
+```bash
+coder init Projekt.md
+```
+
+Oder ohne Live-Session:
+
+```bash
+coder init Projekt.md --no-live
+```
+
+Was dabei passiert:
+- der Boss liest dein Konzept
+- der Projektordner wird als Workspace verwendet
+- ein erster Plan wird erzeugt
+- Steuerdateien und Protokolle werden angelegt
+- der weitere Ablauf für Coder und Verifier wird vorbereitet
+
+Wichtige erzeugte Dateien:
+- `Projekt-Plan.md`
+- `Coder/AGENTS.md`
+- `Coder/BOSS_ASSIGNMENT.md`
+- `Coder/BOSS_PLAN.md`
+- `.coder/PLAN.md`
+- `.coder/boss_init.json`
+
+`init` ist also der Schritt, in dem aus deiner Idee ein strukturierter Arbeitskontext für die Agenten wird.
+
+### 5. Den eigentlichen Coding-Lauf starten
+
+Danach startet der eigentliche Arbeitsprozess:
+
+```bash
+coder code
+```
+
+Oder mit begrenzter Loop-Zahl:
+
+```bash
+coder code --max-loops 3
+```
+
+Ohne Live-Session:
+
+```bash
+coder code --no-live
+```
+
+Was in einem Loop passiert:
+1. Der Boss wählt das nächste konkrete Arbeitspaket.
+2. Der Coder setzt dieses Arbeitspaket im Workspace um.
+3. Der Verifier prüft die realen Dateien und den Coder-Output.
+4. Der Boss entscheidet, ob das Paket akzeptiert ist oder weiter nachgebessert werden muss.
+
+Das wiederholt sich, bis:
+- das Projekt fertig ist
+- ein Blocker auftritt
+- oder die maximale Loop-Zahl erreicht ist
+
+### 6. Was du währenddessen beobachten solltest
+
+Die wichtigste Datei ist:
+- `Projekt-Plan.md`
+
+Dort landet das append-only Protokoll des gesamten Ablaufs.
+
+Zusätzlich wichtig:
+- `.coder/boss_dispatch_<n>.json`
+- `.coder/coder_loop_<n>.json`
+- `.coder/verifier_loop_<n>.json`
+- `.coder/boss_review_<n>.json`
+- `.coder/loop_state.json`
+
+Damit kannst du nachvollziehen:
+- welches Arbeitspaket gerade bearbeitet wurde
+- was der Coder behauptet umgesetzt zu haben
+- was der Verifier daran gut oder fehlerhaft fand
+- welche offenen Punkte in den nächsten Loop übernommen wurden
+
+Für die Laufbeobachtung kannst du zusätzlich nutzen:
+
+```bash
+coder status
+coder dashboard
+coder tui
+coder logs -n 120
+coder agent-status coder --tail 200
+coder agent-status verifier --tail 200
+```
+
+### 7. Wie du aus einem mittelguten Konzept ein gutes Ergebnis bekommst
+
+Wenn ein KI-Coding-Lauf schlecht ist, liegt das oft nicht am Agenten allein, sondern an unklaren Anforderungen.
+
+Diese Punkte helfen besonders:
+- schreibe konkrete Ziele statt vager Wünsche
+- nenne Startbefehl und Zielplattform
+- nenne gewünschte Sprache oder Frameworks
+- beschreibe Muss-Kriterien separat
+- trenne optionale Features klar von Pflichtfunktionen
+- definiere, wann das Projekt als fertig gilt
+- beschreibe bekannte Randbedingungen wie API, Datenbank oder Deployment-Ziel
+
+Schlecht:
+- "Baue mir eine coole App"
+
+Besser:
+- "Baue eine lokale Flask-Web-App für ToDos mit SQLite, Start über `python app.py`, einfache HTML-Oberfläche, CRUD für Aufgaben, keine Anmeldung"
+
+### 8. Wie du nach dem ersten Lauf weiterarbeitest
+
+Oft ist ein Projekt nach dem ersten `coder code` noch nicht vollständig fertig.
+Das ist normal.
+
+Typischer Iterationsablauf:
+1. Ergebnisse im Workspace prüfen
+2. `Projekt-Plan.md` und `.coder/*.json` anschauen
+3. `Projekt.md` schärfen oder ergänzen
+4. erneut `coder code` starten
+
+Wenn du Rollen oder Modelle anpassen willst:
+
+```bash
+coder config --wizard
+```
+
+Wenn du Setup oder Workspace prüfen willst:
+
+```bash
+coder doctor
+```
+
+### 9. Wann `--no-live` sinnvoll ist
+
+`--no-live` ist nützlich, wenn du:
+- auf einem Server ohne aktive Terminal-Session arbeitest
+- nur einen sauberen, nicht-interaktiven Lauf willst
+- Tests oder kurze Smoke-Runs machen willst
+- tmux nicht aktiv nutzen möchtest
+
+Für den normalen Betrieb ist `--no-live` oft der ruhigere und reproduzierbarere Start.
+
+### 10. Empfohlener Minimalablauf
+
+Wenn du einfach nur von der Idee zum Code willst:
+
+```bash
+mkdir mein-projekt
+cd mein-projekt
+nano Projekt.md
+
+coder setup --wizard
+coder init Projekt.md --no-live
+coder code --max-loops 3 --no-live
+coder doctor
+```
+
+Danach:
+- Dateien im Workspace prüfen
+- bei Bedarf `Projekt.md` verbessern
+- erneut `coder code` ausführen
+
+### 11. Wenn etwas nicht sauber läuft
+
+Die wichtigsten Gegenmaßnahmen:
+- `coder doctor`
+- `coder config --wizard`
+- Modell oder Provider wechseln
+- Fallback-Coder aktivieren
+- mit `--no-live` einen sauberen Lauf probieren
+- `Projekt.md` präziser machen
+
+Typische Fälle:
+- `z.ai` Modell nicht verfügbar: auf `glm-4.7` wechseln
+- Agent nicht mehr eingeloggt: Login im Config-Wizard erneuern
+- Rollen unpassend gesetzt: Boss/Coder/Verifier neu wählen
+- Workspace unklar: `coder init Projekt.md` erneut ausführen
+
+### Kurz zusammengefasst
+
+Der produktive Kernablauf ist:
+1. Konzept in `Projekt.md` schreiben
+2. `coder setup --wizard`
+3. `coder init Projekt.md`
+4. `coder code`
+5. Ergebnisse prüfen und bei Bedarf erneut loopen
+
+Wenn dein Konzept klar genug ist und deine Agenten sauber eingerichtet sind, kann Code-Coder daraus schrittweise ein funktionales Programm aufbauen, statt nur unkontrolliert Code zu erzeugen.
+
+---
+
 ## CLI Commands
 
 CLI-Hilfe:
