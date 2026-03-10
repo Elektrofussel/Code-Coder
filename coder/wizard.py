@@ -819,12 +819,32 @@ def _test_minimax_model(base_url: str, api_key: str, model: str, cmd: str = 'cla
         return False, str(e)
 
 
+def _extract_completion_text(value) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+                continue
+            if not isinstance(item, dict):
+                continue
+            for key in ('text', 'content', 'value'):
+                text = item.get(key)
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+                    break
+        return ''.join(parts).strip()
+    return ''
+
+
 def _test_zai_model(base_url: str, api_key: str, model: str) -> tuple[bool, int | None, str]:
     url = base_url.rstrip('/') + '/chat/completions'
     payload = {
         'model': model,
-        'messages': [{'role': 'user', 'content': 'Reply exactly: OK'}],
-        'max_tokens': 16,
+        'messages': [{'role': 'user', 'content': 'Reply exactly: OK. Return only the final answer.'}],
+        'max_tokens': 64,
     }
     data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     req = urllib.request.Request(
@@ -842,9 +862,27 @@ def _test_zai_model(base_url: str, api_key: str, model: str) -> tuple[bool, int 
             parsed = json.loads(raw)
             choices = parsed.get('choices') or []
             content = ''
+            reasoning = ''
+            finish_reason = ''
             if choices:
-                content = str((choices[0].get('message') or {}).get('content') or '').strip()
-            return bool(content), resp.status, raw[:1200]
+                choice = choices[0]
+                message = choice.get('message') or {}
+                content = _extract_completion_text(message.get('content'))
+                reasoning = _extract_completion_text(message.get('reasoning_content'))
+                finish_reason = str(choice.get('finish_reason') or '').strip()
+
+            # z.ai reasoning models may return HTTP 200 plus reasoning_content first,
+            # with empty message.content when the completion is cut short. For the setup
+            # probe we treat any valid 200 response with a choice payload as success,
+            # because the goal is model reachability/auth verification, not formatting.
+            ok = bool(content) or (resp.status == 200 and bool(choices))
+            detail = raw[:1200]
+            if ok and not content and (reasoning or finish_reason == 'length'):
+                detail = (
+                    'reachability confirmed via reasoning-only response'
+                    f' (finish_reason={finish_reason or "-"})\n{raw[:1200]}'
+                )
+            return ok, resp.status, detail
     except urllib.error.HTTPError as e:
         body = e.read().decode('utf-8', errors='ignore')
         return False, e.code, body[:1200]

@@ -9,6 +9,7 @@ from coder.wizard import (
     _has_existing_setup,
     _preview_config_changes,
     _remove_agent_from_cfg,
+    _test_zai_model,
     _validate_roles,
     ask,
     choose,
@@ -146,6 +147,31 @@ class WizardHelpersTest(unittest.TestCase):
         value = ask('Workspace path', '/tmp/default')
         self.assertEqual(value, '/opt/projects/demo')
         capture_mock.assert_called_once()
+
+    @patch('coder.wizard.urllib.request.urlopen')
+    def test_test_zai_model_accepts_reasoning_only_success_response(self, urlopen_mock) -> None:
+        class FakeResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return (
+                    b'{"choices":[{"finish_reason":"length","index":0,"message":{"content":"",'
+                    b'"reasoning_content":"thinking","role":"assistant"}}],"model":"glm-4.7"}'
+                )
+
+        urlopen_mock.return_value = FakeResponse()
+
+        ok, status, detail = _test_zai_model('https://api.z.ai/api/coding/paas/v4', 'secret', 'glm-4.7')
+
+        self.assertTrue(ok)
+        self.assertEqual(status, 200)
+        self.assertIn('reachability confirmed via reasoning-only response', detail)
 
 
 if __name__ == '__main__':
