@@ -729,7 +729,8 @@ Inhalte der drei Seiten:
 
 Run-Artefakte:
 - jeder neue `coder code`-Lauf schreibt in einen eigenen Run unter `.coder/runs/<runId>/`
-- die Top-Level-Dateien `Projekt-Plan.md` und `.coder/*_live.log` zeigen standardmäßig nur den aktuellen Run
+- das Projektprotokoll bleibt append-only in `Projekt-Plan.md`, `Projekt-Plan-2.md`, `Projekt-Plan-3.md` usw.; es wird nie zurückgesetzt oder gelöscht
+- die Top-Level-Dateien `.coder/*_live.log` zeigen standardmäßig nur den aktuellen Run
 - alte Runs bleiben unter `.coder/runs/` archiviert
 
 Watchdog in der TUI:

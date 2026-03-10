@@ -20,6 +20,8 @@ SECRETS_FILE = CODER_HOME / 'secrets.env'
 WATCHDOG_FILE = 'agent_watchdog.json'
 CURRENT_RUN_FILE = 'current_run.json'
 RUNS_DIR = 'runs'
+PROTOCOL_BASE = 'Projekt-Plan'
+PROTOCOL_ROTATE_BYTES = 1_000_000
 WATCHDOG_GRACE_SECONDS = 30
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
@@ -367,12 +369,47 @@ def agent_from_cfg(cfg: dict, role_key: str, project_root: Path | None = None) -
     return agent_from_name(cfg, role_name, project_root=project_root, role_key=role_key)
 
 
+def protocol_paths(project_root: Path) -> list[Path]:
+    paths: list[tuple[int, Path]] = []
+    base = project_root / f'{PROTOCOL_BASE}.md'
+    if base.exists():
+        paths.append((1, base))
+    pattern = re.compile(rf'^{re.escape(PROTOCOL_BASE)}-(\d+)\.md$')
+    for path in project_root.glob(f'{PROTOCOL_BASE}-*.md'):
+        match = pattern.match(path.name)
+        if not match:
+            continue
+        paths.append((int(match.group(1)), path))
+    return [path for _, path in sorted(paths, key=lambda item: item[0])]
+
+
+def _next_protocol_path(project_root: Path, last: Path | None) -> Path:
+    if last is None:
+        return project_root / f'{PROTOCOL_BASE}.md'
+    if last.name == f'{PROTOCOL_BASE}.md':
+        return project_root / f'{PROTOCOL_BASE}-2.md'
+    match = re.match(rf'^{re.escape(PROTOCOL_BASE)}-(\d+)\.md$', last.name)
+    idx = int(match.group(1)) if match else 1
+    return project_root / f'{PROTOCOL_BASE}-{idx + 1}.md'
+
+
 def protocol_path(project_root: Path) -> Path:
-    return project_root / 'Projekt-Plan.md'
+    paths = protocol_paths(project_root)
+    if not paths:
+        return project_root / f'{PROTOCOL_BASE}.md'
+    last = paths[-1]
+    try:
+        size = last.stat().st_size
+    except Exception:
+        size = 0
+    if size >= PROTOCOL_ROTATE_BYTES:
+        return _next_protocol_path(project_root, last)
+    return last
 
 
 def append_protocol(project_root: Path, agent: str, action: str, details: str) -> None:
     p = protocol_path(project_root)
+    p.parent.mkdir(parents=True, exist_ok=True)
     block = f"\n## [{ts()}] {agent} | {action}\n{details.strip()}\n"
     with p.open('a', encoding='utf-8') as f:
         f.write(block)
@@ -380,8 +417,10 @@ def append_protocol(project_root: Path, agent: str, action: str, details: str) -
 
 
 def read_protocol(project_root: Path) -> str:
-    p = protocol_path(project_root)
-    return p.read_text(encoding='utf-8', errors='ignore') if p.exists() else ''
+    parts: list[str] = []
+    for path in protocol_paths(project_root):
+        parts.append(path.read_text(encoding='utf-8', errors='ignore'))
+    return ''.join(parts)
 
 
 def protocol_excerpt(project_root: Path, limit: int = 8000) -> str:
@@ -544,7 +583,6 @@ def _runtime_glob_paths(project_root: Path) -> list[Path]:
 
 def _runtime_root_paths(project_root: Path) -> list[Path]:
     return [
-        project_root / 'Projekt-Plan.md',
         project_root / '.coder' / 'boss_live.log',
         project_root / '.coder' / 'coder_live.log',
         project_root / '.coder' / 'verifier_live.log',
@@ -2002,18 +2040,19 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
     if pr.exists():
-        proto = pr / 'Projekt-Plan.md'
+        proto_files = protocol_paths(pr)
+        proto = proto_files[-1] if proto_files else protocol_path(pr)
         c_log = pr / '.coder' / 'coder_live.log'
         v_log = pr / '.coder' / 'verifier_live.log'
         w_snap = watchdog_snapshot(pr)
-        print(f"protocol: {proto} | {'OK' if proto.exists() else 'MISSING'}")
+        print(f"protocol: {proto} | {'OK' if proto_files else 'MISSING'} | files={len(proto_files)}")
         print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
         print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
         print(f"watchdog.active: {', '.join(w_snap['activeActors']) if w_snap['activeActors'] else '-'}")
         print(f"watchdog.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
         if w_snap.get('lastRecovery'):
             print(f"watchdog.lastRecovery: {w_snap['lastRecovery']}")
-        if not proto.exists():
+        if not proto_files:
             warnings.append(f'missing protocol: {proto}')
         if not c_log.exists():
             warnings.append(f'missing coder_log: {c_log}')
@@ -2023,7 +2062,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             issues.append(f'watchdog.{actor} stuck')
         if fix:
             (pr / '.coder').mkdir(exist_ok=True)
-            if not proto.exists():
+            if not proto_files:
                 proto.write_text(f"\n## [{ts()}] system | doctor-fix\nCreated missing protocol file\n", encoding='utf-8')
                 actions.append(f'created {proto}')
             if not c_log.exists():
@@ -2123,7 +2162,8 @@ def dashboard(tail: int = 40) -> None:
     pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     agents = cfg.get('agents', {})
     print_agent_table(agents)
-    print_kv('Project', [('Root', str(pr)), ('Protocol', str(pr/'Projekt-Plan.md'))])
+    proto = protocol_path(pr)
+    print_kv('Project', [('Root', str(pr)), ('Protocol', str(proto))])
     print('\n--- coder log ---')
     for l in tail_lines(pr/'.coder'/'coder_live.log', tail):
         print(l)

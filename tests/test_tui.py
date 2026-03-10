@@ -167,6 +167,22 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('accepted', ' '.join(verifier_lines))
         self.assertIn('Loop ok', ' '.join(protocol_lines))
 
+    def test_humanize_protocol_reads_rotated_protocol_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Projekt-Plan.md').write_text(
+                '\n## [2026-03-10T12:00:00] system | init\nStart\n',
+                encoding='utf-8',
+            )
+            (root / 'Projekt-Plan-2.md').write_text(
+                '\n## [2026-03-10T12:05:00] boss | loop-1-review\n{"summary":"Segment 2"}\n',
+                encoding='utf-8',
+            )
+
+            protocol_lines = _humanize_protocol(root)
+
+        self.assertIn('Segment 2', ' '.join(protocol_lines))
+
     @patch('coder.tui._yes', return_value=False)
     @patch('coder.tui._git_status_snapshot', return_value={'dirty': True, 'inside': True, 'branch': 'main', 'remote': 'origin', 'changes': [' M README.md']})
     @patch('coder.tui._is_git_repo', return_value=True)

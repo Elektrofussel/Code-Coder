@@ -409,11 +409,36 @@ def _short_list(title: str, items: list[str], limit: int = 4) -> list[str]:
     return rows
 
 
+def _protocol_paths(project_root: Path) -> list[Path]:
+    paths: list[tuple[int, Path]] = []
+    base = project_root / 'Projekt-Plan.md'
+    if base.exists():
+        paths.append((1, base))
+    pattern = re.compile(r'^Projekt-Plan-(\d+)\.md$')
+    for path in project_root.glob('Projekt-Plan-*.md'):
+        match = pattern.match(path.name)
+        if not match:
+            continue
+        paths.append((int(match.group(1)), path))
+    return [path for _, path in sorted(paths, key=lambda item: item[0])]
+
+
+def _protocol_text(project_root: Path) -> str:
+    parts = [path.read_text(encoding='utf-8', errors='ignore') for path in _protocol_paths(project_root)]
+    return ''.join(parts)
+
+
+def _protocol_tail_lines(project_root: Path, n: int = 12) -> list[str]:
+    text = _protocol_text(project_root)
+    if not text:
+        return [f"(missing) {project_root / 'Projekt-Plan.md'}"]
+    return text.splitlines()[-n:]
+
+
 def _latest_protocol_entries(project_root: Path, limit: int = 4) -> list[tuple[str, str, str]]:
-    proto = project_root / 'Projekt-Plan.md'
-    if not proto.exists():
+    text = _protocol_text(project_root)
+    if not text:
         return []
-    text = proto.read_text(encoding='utf-8', errors='ignore')
     pattern = re.compile(r'^## \[(.*?)\]\s+([^|]+)\|\s*(.+)$', flags=re.M)
     matches = list(pattern.finditer(text))
     entries: list[tuple[str, str, str]] = []
@@ -463,7 +488,7 @@ def _humanize_verifier(project_root: Path) -> list[str]:
 def _humanize_protocol(project_root: Path) -> list[str]:
     entries = _latest_protocol_entries(project_root, limit=5)
     if not entries:
-        return _tail(project_root / 'Projekt-Plan.md', 12)
+        return _protocol_tail_lines(project_root, 12)
     rows: list[str] = []
     for actor, action, summary in entries:
         rows.append(f'{actor} | {action}')
@@ -1296,7 +1321,7 @@ def build_layout(
         if view_mode == 'raw':
             coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
             verifier_lines = _tail(pr / '.coder' / 'verifier_live.log', tail)
-            proto_lines = _tail(pr / 'Projekt-Plan.md', tail)
+            proto_lines = _protocol_tail_lines(pr, tail)
             coder_title = 'Coder log (raw)'
             verifier_title = 'Verifier log (raw)'
             protocol_title = 'Protocol (raw)'

@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from coder.orchestrator import (
     agent_from_name,
+    append_protocol,
     bash_completion_script,
     build_parser,
     classify_provider_issue,
@@ -15,6 +16,8 @@ from coder.orchestrator import (
     import_config_bundle,
     load_current_run,
     normalize_review_result,
+    protocol_path,
+    protocol_paths,
     prepare_run_workspace,
     provider_probe,
     reconcile_runtime_state,
@@ -24,7 +27,6 @@ from coder.orchestrator import (
     extract_json,
     watchdog_snapshot,
     workspace_snapshot_text,
-    append_protocol,
 )
 from coder.adapters import AgentSpec
 
@@ -226,11 +228,12 @@ line 2",
             archived = list((coder_dir / 'runs').glob('legacy-*'))
             current = load_current_run(root)
             coder_log_text = (coder_dir / 'coder_live.log').read_text(encoding='utf-8')
+            protocol_text = (root / 'Projekt-Plan.md').read_text(encoding='utf-8')
 
             self.assertTrue(archived)
             self.assertEqual(meta['pid'], 4242)
             self.assertEqual(current['runId'], meta['runId'])
-            self.assertFalse((root / 'Projekt-Plan.md').exists())
+            self.assertEqual(protocol_text, 'old protocol')
             self.assertEqual(coder_log_text, '')
 
     def test_append_protocol_mirrors_into_current_run_directory(self) -> None:
@@ -242,6 +245,21 @@ line 2",
             mirrored = root / '.coder' / 'runs' / run_meta['runId'] / 'Projekt-Plan.md'
             self.assertTrue(mirrored.exists())
             self.assertIn('run-start', mirrored.read_text(encoding='utf-8'))
+
+    def test_protocol_rotation_keeps_existing_files_and_appends_to_next_segment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / 'Projekt-Plan.md'
+            first.write_text('x' * 1_000_000, encoding='utf-8')
+
+            append_protocol(root, 'system', 'milestone', 'done')
+
+            files = protocol_paths(root)
+            target = protocol_path(root)
+
+            self.assertEqual([path.name for path in files], ['Projekt-Plan.md', 'Projekt-Plan-2.md'])
+            self.assertEqual(target.name, 'Projekt-Plan-2.md')
+            self.assertIn('milestone', (root / 'Projekt-Plan-2.md').read_text(encoding='utf-8'))
 
     @patch('coder.orchestrator.cleanup_orphan_agent_processes', return_value=[111, 222])
     @patch('coder.orchestrator._mark_watchdog_terminal')
