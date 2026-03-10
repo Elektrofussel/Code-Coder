@@ -1,0 +1,157 @@
+# Benutzerhandbuch: Troubleshooting
+
+Dieses Handbuch sammelt typische Fehlerbilder und die schnellsten Gegenmassnahmen.
+
+## Erste Diagnose
+
+Fast immer zuerst:
+
+```bash
+coder status
+coder doctor
+coder logs -n 120
+```
+
+Wenn du die TUI nutzt:
+
+```bash
+coder tui
+```
+
+Dann:
+- Summary pruefen
+- bei Bedarf auf `raw` umschalten
+- Review-Seite ansehen
+
+## `coder: command not found`
+
+Pruefen:
+
+```bash
+which coder
+ls -l /usr/local/bin/coder
+```
+
+Falls noetig:
+
+```bash
+cd /opt/code-coder
+bash install-coder.sh
+```
+
+## Agent antwortet nicht
+
+Typische Ursachen:
+- Login abgelaufen
+- API-Key falsch
+- Modell falsch
+- Provider nicht erreichbar
+
+Gegenmassnahmen:
+- `coder doctor`
+- `coder config --wizard`
+- Login oder API-Key neu setzen
+- Modell wechseln
+
+## `z.ai` oder `MiniMax` Modelltest scheitert
+
+Moegliche Ursachen:
+- Modell ist nicht freigeschaltet
+- API-Key falsch
+- Base URL falsch
+- Provider antwortet, aber dein Konto darf das Modell nicht nutzen
+
+Typischer Fall bei `z.ai`:
+- `glm-5` ist tarifseitig nicht freigeschaltet
+- auf `glm-4.7` wechseln
+
+## TUI flackert oder wirkt komisch
+
+Hilfreich:
+- TUI neu starten
+- alte Shell schliessen und neue oeffnen
+- `coder status`
+- `coder stop`
+
+Wichtig:
+- `w` startet den kompletten Code-Lauf
+- `b` startet nur die Boss-Session
+- `x` stoppt Run und Boss
+
+## Status bleibt auf `running`
+
+Dann:
+
+```bash
+coder status
+coder stop
+coder status
+```
+
+Code-Coder versucht stale States selbst zu erkennen.
+Wenn der Prozess weg ist, sollte der Zustand auf `idle` oder `stale` gehen.
+
+## Boss-Session nicht erreichbar
+
+```bash
+coder attach
+coder stop
+coder boss
+```
+
+Zusatzcheck:
+
+```bash
+tmux ls
+```
+
+## Verifier kommt nicht hinterher
+
+Pruefen:
+- Verifier-Logs
+- `loop_state.json`
+- Boss-Review
+
+Moegliche Schritte:
+- kleineren Lauf mit `--max-loops` testen
+- anderes Modell nutzen
+- `coder code --no-live`
+- `coder stop` und neu starten
+
+## Git Push oder Pull scheitert
+
+Pruefen:
+- Repo-URL
+- Branch
+- Token
+- dirty tree
+
+Hilfreich:
+- Git-Menue in der TUI
+- `git status`
+- `git remote -v`
+
+## Wo liegen die wichtigsten Dateien?
+
+- Projektprotokoll: `Projekt-Plan.md`, `Projekt-Plan-2.md`, ...
+- Laufartefakte: `.coder/runs/<runId>/`
+- aktueller Laufstatus: `.coder/state.json`
+- Loop-Status: `.coder/loop_state.json`
+- Config: `~/.coder/config.json`
+- Secrets: `~/.coder/secrets.env`
+
+## Wenn gar nichts hilft
+
+Sinnvolle Reihenfolge:
+
+1. `coder doctor`
+2. `coder config --wizard`
+3. `coder update --wizard`
+4. `coder stop`
+5. neuer Testlauf mit `coder code --no-live`
+
+## Verwandte Doku
+
+- [Betrieb und Alltag](OPERATIONS.md)
+- [TUI-Handbuch](TUI.md)
+- [CLI-Referenz](../reference/CLI.md)

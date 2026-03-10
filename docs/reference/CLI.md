@@ -1,0 +1,163 @@
+# CLI-Referenz
+
+Dieses Dokument ist das kompakte Nachschlagewerk fuer die wichtigsten `coder`-Kommandos.
+
+## Allgemein
+
+```bash
+coder --help
+coder version
+coder completion bash
+```
+
+## Setup und Konfiguration
+
+### `coder setup --wizard`
+
+Richtet den globalen Coder-Stand ein:
+- Agenten
+- Logins
+- API-Keys
+- Modelle
+- Rollen
+- Fallback
+
+### `coder config --wizard`
+
+Aendert eine vorhandene Konfiguration:
+- Agenten aktivieren oder entfernen
+- Modelle wechseln
+- Rollen aendern
+- Logins/API-Keys aktualisieren
+
+### `coder config --export`
+
+```bash
+coder config --export ~/coder-config.json
+coder config --export ~/coder-config.json --with-secrets
+```
+
+### `coder config --import`
+
+```bash
+coder config --import ~/coder-config.json
+coder config --import ~/coder-config.json --with-secrets
+```
+
+## Projektstart
+
+### `coder init`
+
+```bash
+coder init Projekt.md
+coder init Projekt.md --no-live
+coder init --wizard
+```
+
+Initialisiert den Workspace im Verzeichnis der `Projekt.md`.
+
+## Ausfuehrung
+
+### `coder code`
+
+```bash
+coder code
+coder code --max-loops 3
+coder code --no-live
+```
+
+Startet den Boss-Coder-Verifier-Loop.
+
+### `coder run`
+
+Alias fuer `coder code`.
+
+## Boss-Session
+
+### `coder boss`
+
+Startet oder oeffnet die Boss-Session.
+
+### `coder attach`
+
+Haengt dich an die laufende Boss-Session.
+
+### `coder stop`
+
+Stoppt den aktuellen Run und die Boss-Session kontrolliert.
+
+## Status und Diagnose
+
+### `coder status`
+
+Zeigt Projektstatus, Rollen und Laufzustand.
+
+### `coder doctor`
+
+```bash
+coder doctor
+coder doctor --fix
+coder doctor --repair
+coder doctor --repair --dry-run
+```
+
+Prueft Setup, Rollen, Provider, Logs und Laufumgebung.
+
+### `coder logs`
+
+```bash
+coder logs -n 120
+```
+
+Zeigt aktuelle Live-Logs.
+
+### `coder agent-status`
+
+```bash
+coder agent-status coder --tail 200
+coder agent-status verifier --tail 200
+```
+
+Zeigt Logs und Status einzelner Agenten.
+
+## TUI und Dashboard
+
+### `coder tui`
+
+```bash
+coder tui
+coder tui --tail 80 --refresh 0.5
+```
+
+Startet die interaktive TUI.
+
+### `coder dashboard`
+
+Zeigt eine kompaktere Dashboard-Ansicht ohne interaktive TUI.
+
+## Wartung
+
+### `coder update --wizard`
+
+Gefuehrtes Update fuer Repo, Workspace und Agenten.
+
+### `coder uninstall --wizard`
+
+Gefuehrte Deinstallation oder selektiver Rueckbau.
+
+## Typische Kurzablauf-Kette
+
+```bash
+coder setup --wizard
+coder init Projekt.md --no-live
+coder code --max-loops 3 --no-live
+coder doctor
+```
+
+## Weitere Handbuecher
+
+- [Erste Schritte](../manuals/GETTING_STARTED.md)
+- [Wizard-Kommandos](../manuals/WIZARDS.md)
+- [TUI-Handbuch](../manuals/TUI.md)
+- [Betrieb und Alltag](../manuals/OPERATIONS.md)
+- [Troubleshooting](../manuals/TROUBLESHOOTING.md)

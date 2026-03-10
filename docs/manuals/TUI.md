@@ -1,0 +1,168 @@
+# Benutzerhandbuch: TUI
+
+Die TUI ist die zentrale Schaltflaeche fuer Bedienung, Beobachtung und Git-Integration.
+
+Start:
+
+```bash
+coder tui
+```
+
+Optional:
+
+```bash
+coder tui --tail 80 --refresh 0.5
+```
+
+## Grundidee
+
+Die TUI ist kein reiner Log-Viewer.
+Sie ist ein Control Center fuer:
+- Wizards
+- Projektstatus
+- Live-Monitoring
+- Review und Diff
+- Git / Gitea
+- Boss-Session und Code-Runs
+
+## Die drei Hauptseiten
+
+### Summary
+
+Die Summary-Seite zeigt:
+- Projektstatus
+- Rollen
+- aktuelle Aktivitaet
+- Boss-Status
+- Git-Status
+- lesbare Zusammenfassungen fuer Coder, Verifier und Protokoll
+
+Diese Seite ist die beste Startseite fuer den Alltag.
+
+### Live Monitor
+
+Die Live-Seite zeigt:
+- Boss-Live-Log
+- Coder-Live-Log
+- Verifier-Live-Log
+
+Sie ist fuer die laufende Beobachtung gedacht, wenn ein Run aktiv ist.
+
+### Review / Diff
+
+Die Review-Seite zeigt:
+- geaenderte Dateien
+- Git-Diff
+- History
+- relevante Artefakte des aktuellen Runs
+
+Sie ist fuer die Nachkontrolle eines Laufs gedacht.
+
+## Wichtige Tasten
+
+- `q`: TUI beenden
+- `r`: manuell aktualisieren
+- `p` oder `Tab`: Seite wechseln
+- `1`, `2`, `3`: Panel-Fokus je nach Seite
+- `0`: alle Panels zeigen
+- `h`: Hilfe-Seite oeffnen
+- `v`: zwischen `human` und `raw` wechseln
+- `:`: Command Palette oeffnen
+
+## Projektsteuerung aus der TUI
+
+- `g`: `coder setup --wizard`
+- `i`: `coder init --wizard`
+- `w`: startet den kompletten `coder code`-Lauf im Hintergrund
+- `c`: `coder config --wizard`
+- `u`: `coder update --wizard`
+- `n`: `coder uninstall --wizard`
+
+Wichtig:
+- `w` startet den kompletten Orchestrierungs-Lauf
+- `b` startet nur die Boss-Session
+- `a` haengt sich an die Boss-Session
+- `x` stoppt den aktuellen Run und die Boss-Session
+
+## Human View und Raw View
+
+Standard ist `human`.
+Dabei werden JSON-Artefakte lesbar uebersetzt:
+- Boss-Entscheidungen
+- Coder-Zusammenfassungen
+- Verifier-Findings
+- Protokollereignisse
+
+Mit `v` wechselst du in `raw`, wenn du die Originaldaten sehen willst.
+
+## Hilfe in der TUI
+
+Mit `h` oeffnest du die integrierte Hilfe.
+Dort findest du:
+- Tastenbelegung
+- Bedeutung der Panels
+- typische Arbeitsablaeufe
+- Hinweise zu `w`, `b`, `a` und `x`
+
+## Git / Gitea in der TUI
+
+Mit `G` oeffnest du das Git-Menue.
+
+Moegliche Aktionen:
+- Repo-URL hinterlegen
+- Token speichern
+- Status anzeigen
+- `pull`
+- `commit`
+- `push`
+- Branch wechseln oder neu anlegen
+- History anzeigen
+
+Wichtig:
+- Tokens werden in `~/.coder/secrets.env` gespeichert
+- vor `pull` warnt die TUI bei dirty tree
+
+## Typischer TUI-Workflow
+
+1. `coder tui`
+2. `i` fuer `init --wizard` oder `w` fuer einen Code-Lauf
+3. Summary beobachten
+4. bei Bedarf mit `p` auf Live Monitor oder Review wechseln
+5. mit `G` Git-Status, Commit und Push erledigen
+6. mit `x` einen laufenden Run kontrolliert stoppen
+
+## Projektstatus lesen
+
+Wichtige Statuswerte:
+- `idle`: aktuell kein aktiver Lauf
+- `running`: ein Run arbeitet
+- `blocked`: der Boss oder Verifier hat einen Blocker erkannt
+- `done`: das Projekt oder aktuelle Ziel ist abgeschlossen
+- `stale`: alter Laufstatus ohne aktiven Prozess, wurde durch Recovery erkannt
+
+Die TUI zeigt zusaetzlich:
+- aktiven Loop
+- aktive Rolle
+- offene Punkte
+- Watchdog-Status
+
+## Wenn etwas komisch aussieht
+
+Sofort hilfreich:
+
+```bash
+coder status
+coder doctor
+coder logs -n 120
+```
+
+Danach:
+- TUI neu starten
+- mit `v` zwischen `human` und `raw` wechseln
+- Review-Seite pruefen
+
+## Verwandte Doku
+
+- [Betrieb und Alltag](OPERATIONS.md)
+- [Troubleshooting](TROUBLESHOOTING.md)
+- [CLI-Referenz](../reference/CLI.md)

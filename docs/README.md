@@ -1,0 +1,72 @@
+# Wiki / Doku-Start
+
+Diese Dokumentation ist die zentrale Einstiegsstelle fuer Code-Coder.
+Die [README](../README.md) bleibt die Startseite des Repos, waehrend dieses Wiki die Themen in gezielte Handbuecher aufteilt.
+
+## Schnellstart nach Ziel
+
+Wenn du neu bist:
+- [Erste Schritte](manuals/GETTING_STARTED.md)
+- [Wizard-Kommandos](manuals/WIZARDS.md)
+- [CLI-Referenz](reference/CLI.md)
+
+Wenn du den Alltag und Betrieb verstehen willst:
+- [Betrieb und Alltag](manuals/OPERATIONS.md)
+- [TUI-Handbuch](manuals/TUI.md)
+- [Troubleshooting](manuals/TROUBLESHOOTING.md)
+
+Wenn du gezielt Kommandos nachschlagen willst:
+- [CLI-Referenz](reference/CLI.md)
+
+## Dokumentationskarte
+
+### Einstieg
+
+- [Erste Schritte](manuals/GETTING_STARTED.md)
+  Fuehrt von Installation und Setup bis zum ersten `coder code`-Lauf.
+
+### Bedienung
+
+- [TUI-Handbuch](manuals/TUI.md)
+  Erklaert die Seiten, Panels, Tasten und den typischen TUI-Workflow.
+- [Wizard-Kommandos](manuals/WIZARDS.md)
+  Erklaert `setup`, `init`, `config`, `update` und `uninstall --wizard`.
+
+### Betrieb
+
+- [Betrieb und Alltag](manuals/OPERATIONS.md)
+  Erklaert Status, Stop, Attach, Doctor, Run-Archive, Export/Import und Updates.
+
+### Hilfe bei Problemen
+
+- [Troubleshooting](manuals/TROUBLESHOOTING.md)
+  Sammelstelle fuer typische Fehlerbilder, Diagnosen und Gegenmassnahmen.
+
+### Referenz
+
+- [CLI-Referenz](reference/CLI.md)
+  Knappes Nachschlagewerk fuer alle wichtigen CLI-Kommandos.
+
+## Empfohlene Lesereihenfolge
+
+1. [Erste Schritte](manuals/GETTING_STARTED.md)
+2. [Wizard-Kommandos](manuals/WIZARDS.md)
+3. [TUI-Handbuch](manuals/TUI.md)
+4. [Betrieb und Alltag](manuals/OPERATIONS.md)
+5. [Troubleshooting](manuals/TROUBLESHOOTING.md)
+6. [CLI-Referenz](reference/CLI.md)
+
+## Wichtige Begriffe
+
+- `Workspace`: der echte Projektordner, in dem Code entsteht.
+- `Projekt.md`: deine Anforderungs- oder Konzeptdatei.
+- `Boss`: plant Arbeit, verteilt Aufgaben und bewertet Ergebnisse.
+- `Coder`: setzt konkrete Arbeitspakete im Workspace um.
+- `Verifier`: prueft, ob die Umsetzung korrekt und vollstaendig ist.
+- `Loop`: ein kompletter Arbeitszyklus aus Boss, Coder, Verifier und Boss-Review.
+- `Run`: ein konkreter `coder code`-Lauf mit eigenen Artefakten unter `.coder/runs/<runId>/`.
+- `Projekt-Plan.md`: append-only Projektprotokoll. Es wird nie geloescht oder zurueckgesetzt.
+
+## Ruecksprung
+
+- [Zur README](../README.md)
