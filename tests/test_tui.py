@@ -8,7 +8,10 @@ from unittest.mock import patch
 from rich.console import Console
 
 from coder.tui import (
+    _activate_live_match,
     _build_auth_url,
+    _find_live_matches,
+    _highlight_text,
     _live_actor_lines,
     _humanize_coder,
     _humanize_protocol,
@@ -81,6 +84,28 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('line 7', '\n'.join(older))
         self.assertIn('line 4', '\n'.join(older))
         self.assertIn('neuere Zeilen danach', older[-1])
+
+    def test_find_live_matches_and_activate_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+            (coder_dir / 'boss_live.log').write_text('alpha\nboss needle\nomega\n', encoding='utf-8')
+            (coder_dir / 'coder_live.log').write_text('coder needle\n', encoding='utf-8')
+            (coder_dir / 'verifier_live.log').write_text('clean\n', encoding='utf-8')
+
+            hits = _find_live_matches(root, 'all', 'needle')
+            focus, scroll, hit_idx, total = _activate_live_match(root, 5, 'all', 'needle', 1)
+
+        self.assertEqual(hits, [('boss', 1), ('coder', 0)])
+        self.assertEqual((focus, hit_idx, total), (2, 1, 2))
+        self.assertEqual(scroll, 0)
+
+    def test_highlight_text_marks_matches(self) -> None:
+        rendered = _highlight_text(['first needle', 'second'], 'needle')
+
+        self.assertIn('needle', rendered.plain)
+        self.assertGreater(len(rendered.spans), 0)
 
     @patch('coder.tui.save_cfg')
     @patch('coder.tui.load_cfg', return_value={})

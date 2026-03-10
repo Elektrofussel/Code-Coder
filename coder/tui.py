@@ -39,6 +39,9 @@ def _load_ui_cfg() -> dict:
         d.setdefault('focus', 0)
         d.setdefault('liveFocus', 0)
         d.setdefault('liveScroll', 0)
+        d.setdefault('liveSearch', '')
+        d.setdefault('liveSearchHit', 0)
+        d.setdefault('liveSearchScope', 'all')
         d.setdefault('theme', 'dark')
         d.setdefault('view', 'human')
         d.setdefault('page', 'summary')
@@ -51,6 +54,9 @@ def _load_ui_cfg() -> dict:
             "focus": 0,
             "liveFocus": 0,
             "liveScroll": 0,
+            "liveSearch": "",
+            "liveSearchHit": 0,
+            "liveSearchScope": "all",
             "theme": "dark",
             "view": "human",
             "page": "summary",
@@ -88,6 +94,12 @@ def _windowed_tail(path: Path, n: int = 20, offset: int = 0) -> list[str]:
     if end < len(lines):
         suffix.append(f'... {len(lines) - end} neuere Zeilen danach ...')
     return prefix + view + suffix
+
+
+def _read_lines(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    return path.read_text(encoding='utf-8', errors='ignore').splitlines()
 
 
 def _run_bg(cmd: list[str], cwd: Path | None = None) -> tuple[str, int | None]:
@@ -365,6 +377,59 @@ def _live_focus_label(live_focus: int) -> str:
     return labels.get(live_focus, 'all')
 
 
+def _live_focus_actor(live_focus: int) -> str | None:
+    mapping = {1: 'boss', 2: 'coder', 3: 'verifier'}
+    return mapping.get(live_focus)
+
+
+def _live_search_actors(live_focus: int) -> list[str]:
+    actor = _live_focus_actor(live_focus)
+    return [actor] if actor else ['boss', 'coder', 'verifier']
+
+
+def _find_live_matches(project_root: Path, scope: str, term: str) -> list[tuple[str, int]]:
+    needle = term.strip().lower()
+    if not needle:
+        return []
+    hits: list[tuple[str, int]] = []
+    actors = [scope] if scope in ('boss', 'coder', 'verifier') else ['boss', 'coder', 'verifier']
+    for actor in actors:
+        for idx, line in enumerate(_read_lines(_live_log_path(project_root, actor))):
+            if needle in line.lower():
+                hits.append((actor, idx))
+    return hits
+
+
+def _scroll_for_match(project_root: Path, actor: str, line_idx: int, tail: int) -> int:
+    lines = _read_lines(_live_log_path(project_root, actor))
+    if not lines:
+        return 0
+    end = min(len(lines), line_idx + 1 + max(1, tail // 3))
+    start = max(0, end - tail)
+    end = min(len(lines), max(end, start + 1))
+    return max(0, len(lines) - end)
+
+
+def _highlight_text(lines: list[str], term: str) -> Text:
+    text = Text()
+    if not lines:
+        return text
+    if not term:
+        text.append('\n'.join(lines))
+        return text
+    pattern = re.compile(re.escape(term), flags=re.I)
+    for row, line in enumerate(lines):
+        if row:
+            text.append('\n')
+        pos = 0
+        for match in pattern.finditer(line):
+            text.append(line[pos:match.start()])
+            text.append(line[match.start():match.end()], style='bold black on yellow')
+            pos = match.end()
+        text.append(line[pos:])
+    return text
+
+
 def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
     loop_state = _json_file(project_root / '.coder' / 'loop_state.json') or {'last_loop': 0, 'pending_items': [], 'history': []}
     dispatch_loop, dispatch = _latest_artifact_json(project_root, 'boss_dispatch')
@@ -438,7 +503,17 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     return Panel(txt, title='Project', border_style='bright_green')
 
 
-def _session_panel(page: str, view_mode: str, focus: int, live_focus: int, tail: int, live_scroll: int) -> Panel:
+def _session_panel(
+    page: str,
+    view_mode: str,
+    focus: int,
+    live_focus: int,
+    tail: int,
+    live_scroll: int,
+    live_search: str,
+    live_search_hit: int,
+    live_search_total: int,
+) -> Panel:
     txt = Text()
     txt.append('UI Session\n', style='bold cyan')
     txt.append(f'Seite: {_page_label(page)}\n')
@@ -446,8 +521,11 @@ def _session_panel(page: str, view_mode: str, focus: int, live_focus: int, tail:
         txt.append(f'Live-Fokus: {_live_focus_label(live_focus)}\n')
         txt.append(f'Tail: {tail} Zeilen\n')
         txt.append(f'Scroll: {live_scroll} Zeilen zurueck\n')
+        txt.append(f'Suche: {live_search or "-"}\n')
+        txt.append(f'Treffer: {(live_search_hit + 1) if live_search_total else 0}/{live_search_total}\n')
         txt.append('[1] boss [2] coder [3] verifier [0] all\n', style='dim')
         txt.append('[k] aelter [j] neuer [[] page-up []] page-down [f] follow\n', style='dim')
+        txt.append('[/] suche  [m] naechster Treffer  [M] vorheriger Treffer\n', style='dim')
     else:
         txt.append(f'View: {view_mode}\n')
         txt.append(f'Panel-Fokus: {focus if focus else "all"}\n')
@@ -524,8 +602,9 @@ def _boss_box(project_root: Path) -> Panel:
     return Panel(txt, title='Boss', border_style='cyan')
 
 
-def _log_panel(title: str, lines: list[str], color: str) -> Panel:
-    return Panel('\n'.join(lines) if lines else '(empty)', title=title, border_style=color)
+def _log_panel(title: str, lines: list[str], color: str, search_term: str = '') -> Panel:
+    body = _highlight_text(lines, search_term) if lines else '(empty)'
+    return Panel(body, title=title, border_style=color)
 
 
 def _help_panel() -> Panel:
@@ -546,6 +625,7 @@ def _help_panel() -> Panel:
     txt.append('- Seite 1: 1 coder 2 verifier 3 protocol 0 all\n')
     txt.append('- Seite 2: 1 boss 2 coder 3 verifier 0 all\n')
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
+    txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- a attach  b boss start  x boss stop\n')
@@ -560,7 +640,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[p/tab]page [k/j/[/]/f]live-scroll [a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -876,6 +956,24 @@ def _start_code_run(max_loops: int) -> tuple[str, int | None]:
     )
 
 
+def _activate_live_match(
+    project_root: Path,
+    tail: int,
+    live_search_scope: str,
+    live_search: str,
+    live_search_hit: int,
+) -> tuple[int, int, int, int]:
+    hits = _find_live_matches(project_root, live_search_scope, live_search)
+    if not hits:
+        return 0, 0, 0, 0
+    live_search_hit = max(0, min(live_search_hit, len(hits) - 1))
+    actor, line_idx = hits[live_search_hit]
+    focus_map = {'boss': 1, 'coder': 2, 'verifier': 3}
+    next_focus = focus_map.get(actor, 0)
+    next_scroll = _scroll_for_match(project_root, actor, line_idx, tail)
+    return next_focus, next_scroll, live_search_hit, len(hits)
+
+
 def build_layout(
     tail: int = 20,
     focus: int = 0,
@@ -889,6 +987,9 @@ def build_layout(
     page: str = 'summary',
     live_focus: int = 0,
     live_scroll: int = 0,
+    live_search: str = '',
+    live_search_hit: int = 0,
+    live_search_scope: str = 'all',
 ):
     cfg = load_cfg()
     st = get_state()
@@ -914,7 +1015,18 @@ def build_layout(
     )
     meta = _meta_table(cfg, pr, st)
     project_panel = _project_status_panel(pr, cfg, st)
-    session_panel = _session_panel(page, view_mode, focus, live_focus, tail, live_scroll)
+    live_search_total = len(_find_live_matches(pr, live_search_scope, live_search)) if page == 'live' and live_search else 0
+    session_panel = _session_panel(
+        page,
+        view_mode,
+        focus,
+        live_focus,
+        tail,
+        live_scroll,
+        live_search,
+        live_search_hit,
+        live_search_total,
+    )
 
     top_group = Group(header, _health_line(cfg, last_action, last_rc), meta, project_panel, session_panel)
     if toast_msg:
@@ -939,16 +1051,16 @@ def build_layout(
         coder_lines = _live_actor_lines(pr, 'coder', tail, live_scroll)
         verifier_lines = _live_actor_lines(pr, 'verifier', tail, live_scroll)
         if live_focus == 1:
-            right.split_column(Layout(_log_panel('Boss Live (focus)', boss_lines, 'cyan')))
+            right.split_column(Layout(_log_panel('Boss Live (focus)', boss_lines, 'cyan', live_search)))
         elif live_focus == 2:
-            right.split_column(Layout(_log_panel('Coder Live (focus)', coder_lines, 'yellow')))
+            right.split_column(Layout(_log_panel('Coder Live (focus)', coder_lines, 'yellow', live_search)))
         elif live_focus == 3:
-            right.split_column(Layout(_log_panel('Verifier Live (focus)', verifier_lines, 'magenta')))
+            right.split_column(Layout(_log_panel('Verifier Live (focus)', verifier_lines, 'magenta', live_search)))
         else:
             right.split_column(
-                Layout(_log_panel('Boss Live', boss_lines, 'cyan'), ratio=1),
-                Layout(_log_panel('Coder Live', coder_lines, 'yellow'), ratio=1),
-                Layout(_log_panel('Verifier Live', verifier_lines, 'magenta'), ratio=1),
+                Layout(_log_panel('Boss Live', boss_lines, 'cyan', live_search), ratio=1),
+                Layout(_log_panel('Coder Live', coder_lines, 'yellow', live_search), ratio=1),
+                Layout(_log_panel('Verifier Live', verifier_lines, 'magenta', live_search), ratio=1),
             )
     else:
         if view_mode == 'raw':
@@ -1074,6 +1186,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
     focus = int(ui_cfg.get('focus', 0))
     live_focus = int(ui_cfg.get('liveFocus', 0))
     live_scroll = int(ui_cfg.get('liveScroll', 0))
+    live_search = str(ui_cfg.get('liveSearch', ''))
+    live_search_hit = int(ui_cfg.get('liveSearchHit', 0))
+    live_search_scope = str(ui_cfg.get('liveSearchScope', 'all'))
     theme = ui_cfg.get('theme', 'dark')
     view_mode = ui_cfg.get('view', 'human')
     page = ui_cfg.get('page', 'summary')
@@ -1092,7 +1207,23 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
 
     try:
         with Live(
-            build_layout(tail, focus, status_msg, show_help, last_action, last_rc, '', theme, view_mode, page, live_focus, live_scroll),
+            build_layout(
+                tail,
+                focus,
+                status_msg,
+                show_help,
+                last_action,
+                last_rc,
+                '',
+                theme,
+                view_mode,
+                page,
+                live_focus,
+                live_scroll,
+                live_search,
+                live_search_hit,
+                live_search_scope,
+            ),
             refresh_per_second=max(2, int(1 / max(refresh, 0.2))),
             screen=True,
         ) as live:
@@ -1111,6 +1242,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         page,
                         live_focus,
                         live_scroll,
+                        live_search,
+                        live_search_hit,
+                        live_search_scope,
                     )
                 )
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
@@ -1153,6 +1287,61 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     last_action='toggle page'; last_rc=0
                     toast_msg = f'Page switched to {page}'
                     toast_ts = time.time()
+                elif ch == '/' and page == 'live':
+                    raw = _prompt_line(live, fd, old, 'Live-Suche', live_search)
+                    live_search = raw.strip()
+                    live_search_hit = 0
+                    live_search_scope = _live_focus_actor(live_focus) or 'all'
+                    if live_search:
+                        live_focus, live_scroll, live_search_hit, total = _activate_live_match(
+                            _current_project_root(), tail, live_search_scope, live_search, live_search_hit
+                        )
+                        if total:
+                            status_msg = f'suche {live_search} ({live_search_hit + 1}/{total})'
+                            last_action='live search'; last_rc=0
+                            toast_msg = f'Gefunden: {total} Treffer fuer {live_search}'
+                            toast_ts = time.time()
+                        else:
+                            status_msg = f'keine Treffer fuer {live_search}'
+                            last_action='live search'; last_rc=1
+                    else:
+                        status_msg = 'live suche geloescht'
+                        last_action='clear live search'; last_rc=0
+                        toast_msg = 'Live-Suche geleert'
+                        toast_ts = time.time()
+                elif ch == 'm' and page == 'live':
+                    if not live_search:
+                        status_msg = 'keine Live-Suche aktiv'
+                        last_action='next live match'; last_rc=1
+                    else:
+                        hits = _find_live_matches(_current_project_root(), live_search_scope, live_search)
+                        total = len(hits)
+                        if total:
+                            live_search_hit = (live_search_hit + 1) % total
+                            live_focus, live_scroll, live_search_hit, total = _activate_live_match(
+                                _current_project_root(), tail, live_search_scope, live_search, live_search_hit
+                            )
+                            status_msg = f'treffer {live_search_hit + 1}/{total}'
+                            last_action='next live match'; last_rc=0
+                        else:
+                            status_msg = 'keine Treffer mehr'
+                            last_action='next live match'; last_rc=1
+                elif ch == 'M' and page == 'live':
+                    if not live_search:
+                        status_msg = 'keine Live-Suche aktiv'
+                        last_action='prev live match'; last_rc=1
+                    else:
+                        hits = _find_live_matches(_current_project_root(), live_search_scope, live_search)
+                        if hits:
+                            live_search_hit = (live_search_hit - 1) % len(hits)
+                            live_focus, live_scroll, live_search_hit, total = _activate_live_match(
+                                _current_project_root(), tail, live_search_scope, live_search, live_search_hit
+                            )
+                            status_msg = f'treffer {live_search_hit + 1}/{total}'
+                            last_action='prev live match'; last_rc=0
+                        else:
+                            status_msg = 'keine Treffer mehr'
+                            last_action='prev live match'; last_rc=1
                 elif ch == 'k' and page == 'live':
                     live_scroll += max(1, tail // 4)
                     status_msg = f'live scroll {live_scroll}'
@@ -1289,6 +1478,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 'focus': focus,
                 'liveFocus': live_focus,
                 'liveScroll': live_scroll,
+                'liveSearch': live_search,
+                'liveSearchHit': live_search_hit,
+                'liveSearchScope': live_search_scope,
                 'theme': theme,
                 'view': view_mode,
                 'page': page,
