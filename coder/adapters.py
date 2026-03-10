@@ -174,7 +174,6 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
         variants = [
             prefix + ['-p', prompt],
             prefix + ['--print', prompt],
-            prefix + [prompt],
         ]
     elif agent.name in ('codex', 'zai'):
         variants = [

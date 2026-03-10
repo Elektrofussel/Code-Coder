@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, build_cmd, run_codex_agent
+from coder.adapters import AgentSpec, build_cmd, run_agent, run_codex_agent
 
 
 class AdapterHelpersTest(TestCase):
@@ -58,6 +58,28 @@ class AdapterHelpersTest(TestCase):
 
         self.assertIn('"status": "implemented"', out)
         self.assertIn('created README.md', out)
+
+    @patch('coder.adapters.build_cmd', return_value=['claude'])
+    @patch('coder.adapters.build_env', return_value={})
+    @patch('coder.adapters.subprocess.run')
+    def test_run_agent_claude_stays_non_interactive(
+        self,
+        run_mock,
+        build_env_mock,
+        build_cmd_mock,
+    ) -> None:
+        run_mock.side_effect = [
+            subprocess.CompletedProcess(['claude', '-p', 'prompt'], 1, '', 'bad flag'),
+            subprocess.CompletedProcess(['claude', '--print', 'prompt'], 1, '', 'bad flag'),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = AgentSpec(name='claude', cmd='claude')
+            with self.assertRaises(RuntimeError):
+                run_agent(agent, 'prompt', root, timeout=1)
+
+        self.assertEqual(run_mock.call_count, 2)
 
 
 if __name__ == '__main__':

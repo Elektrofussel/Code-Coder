@@ -898,7 +898,21 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
                     plan_lines.append(parsed.get('summary') or 'Plan via Boss JSON')
                 plan = '\n'.join(plan_lines)
                 for c in parsed.get('init_commands', []) if isinstance(parsed, dict) else []:
-                    subprocess.run(['bash', '-lc', c], cwd=str(project_root), check=False)
+                    proc = subprocess.run(
+                        ['bash', '-c', c],
+                        cwd=str(project_root),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    out = (proc.stdout + '\n' + proc.stderr).strip()
+                    if proc.returncode != 0:
+                        append_protocol(
+                            project_root,
+                            'system',
+                            'init-command-failed',
+                            f"cmd={c}\nrc={proc.returncode}\n{out[:2000]}",
+                        )
             else:
                 plan = boss_raw
             append_protocol(project_root, 'boss', 'init-analysis', boss_raw[:4000])

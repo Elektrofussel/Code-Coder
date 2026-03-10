@@ -148,6 +148,17 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertEqual(value, '/opt/projects/demo')
         capture_mock.assert_called_once()
 
+    @patch('coder.wizard.subprocess.call', return_value=1)
+    @patch('coder.wizard.has_whiptail', return_value=True)
+    def test_ask_yes_no_respects_defaultno_in_whiptail(self, has_whiptail_mock, call_mock) -> None:
+        from coder.wizard import ask_yes_no
+
+        value = ask_yes_no('Boss Live-Session nach init öffnen?', False)
+
+        self.assertFalse(value)
+        args = call_mock.call_args[0][0]
+        self.assertIn('--defaultno', args)
+
     @patch('coder.wizard.urllib.request.urlopen')
     def test_test_zai_model_accepts_reasoning_only_success_response(self, urlopen_mock) -> None:
         class FakeResponse:

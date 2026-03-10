@@ -156,6 +156,15 @@ def _viewport() -> tuple[int, int]:
     return size.columns, size.lines
 
 
+def _read_key(fd: int) -> str:
+    try:
+        return os.read(fd, 1).decode(errors='ignore')
+    except BlockingIOError:
+        return ''
+    except InterruptedError:
+        return ''
+
+
 def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     roles = cfg.get('roles', {})
     fallback = cfg.get('fallbacks', {}).get('coder', '-')
@@ -316,7 +325,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 r, _, _ = select.select([sys.stdin], [], [], refresh)
                 if not r:
                     continue
-                ch = os.read(fd, 1).decode(errors='ignore')
+                ch = _read_key(fd)
+                if not ch:
+                    continue
                 if ch == 'q':
                     break
                 elif ch == '1':

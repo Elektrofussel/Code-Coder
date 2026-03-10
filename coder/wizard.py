@@ -84,7 +84,10 @@ def ask_secret(prompt: str) -> str:
 
 def ask_yes_no(prompt: str, default: bool = True) -> bool:
     if has_whiptail():
-        return subprocess.call(['whiptail', '--title', 'coder setup', '--yesno', prompt, '10', '90']) == 0
+        args = ['whiptail', '--title', 'coder setup', '--yesno', prompt, '10', '90']
+        if not default:
+            args.insert(3, '--defaultno')
+        return subprocess.call(args) == 0
     d = 'Y/n' if default else 'y/N'
     v = input(f"{prompt} [{d}]: ").strip().lower()
     if not v:
