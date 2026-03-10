@@ -18,13 +18,17 @@ from coder.wizard import (
 
 class WizardHelpersTest(unittest.TestCase):
     @patch('coder.wizard._completion_targets')
-    def test_install_bash_completion_writes_targets(self, targets_mock) -> None:
+    @patch('coder.wizard._completion_hook_path')
+    def test_install_bash_completion_writes_targets(self, hook_path_mock, targets_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'coder'
+            bashrc = Path(tmp) / '.bashrc'
             targets_mock.return_value = [target]
+            hook_path_mock.return_value = bashrc
             written = _install_bash_completion()
             self.assertEqual(written, [target])
             self.assertIn('complete -F _coder_completion coder', target.read_text(encoding='utf-8'))
+            self.assertIn('coder managed coder-bash-completion', bashrc.read_text(encoding='utf-8'))
 
     def test_has_existing_setup_detects_agents(self) -> None:
         self.assertTrue(_has_existing_setup({'agents': {'claude': {}}}))

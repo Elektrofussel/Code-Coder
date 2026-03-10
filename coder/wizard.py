@@ -22,6 +22,7 @@ from .ui import print_header, print_agent_table, print_kv
 CODEX_CFG = Path.home() / '.codex' / 'config.toml'
 ZAI_PROFILE = 'zai'
 SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
+BASHRC_FILE = Path.home() / '.bashrc'
 
 
 def has_whiptail() -> bool:
@@ -678,6 +679,21 @@ def _remove_managed_block(path: Path, block_name: str) -> None:
     path.write_text(updated, encoding='utf-8')
 
 
+def _write_managed_block(path: Path, block_name: str, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing = path.read_text(encoding='utf-8', errors='ignore') if path.exists() else ''
+    _remove_managed_block(path, block_name)
+    start = f"# >>> coder managed {block_name} >>>"
+    end = f"# <<< coder managed {block_name} <<<"
+    block = f"{start}\n{content.rstrip()}\n{end}\n"
+    current = path.read_text(encoding='utf-8', errors='ignore') if path.exists() else existing
+    current = current.rstrip()
+    if current:
+        current += '\n\n'
+    current += block
+    path.write_text(current, encoding='utf-8')
+
+
 def _filter_secrets(prefixes: list[str]) -> None:
     if not SECRETS_FILE.exists():
         return
@@ -871,6 +887,30 @@ def _completion_targets() -> list[Path]:
     return deduped
 
 
+def _completion_hook_path() -> Path:
+    return BASHRC_FILE
+
+
+def _completion_hook_content() -> str:
+    return """# Load bash-completion and the coder completion script for interactive shells.
+case $- in
+  *i*) ;;
+  *) return ;;
+esac
+if [ -f /usr/share/bash-completion/bash_completion ]; then
+  . /usr/share/bash-completion/bash_completion
+elif [ -f /etc/bash_completion ]; then
+  . /etc/bash_completion
+fi
+if [ -f /usr/share/bash-completion/completions/coder ]; then
+  . /usr/share/bash-completion/completions/coder
+elif [ -f /etc/bash_completion.d/coder ]; then
+  . /etc/bash_completion.d/coder
+elif command -v coder >/dev/null 2>&1; then
+  eval "$(coder completion bash 2>/dev/null)"
+fi"""
+
+
 def _install_bash_completion() -> list[Path]:
     try:
         from .orchestrator import bash_completion_script
@@ -886,7 +926,17 @@ def _install_bash_completion() -> list[Path]:
             written.append(target)
         except Exception:
             continue
+    try:
+        _write_managed_block(_completion_hook_path(), 'coder-bash-completion', _completion_hook_content())
+    except Exception:
+        pass
     return written
+
+
+def _remove_bash_completion() -> None:
+    for target in _completion_targets():
+        target.unlink(missing_ok=True)
+    _remove_managed_block(_completion_hook_path(), 'coder-bash-completion')
 
 
 def _installed_npm_packages() -> list[str]:
@@ -1223,12 +1273,13 @@ def run_uninstall_wizard() -> None:
         ('config', '~/.coder/config.json entfernen'),
         ('secrets', '~/.coder/secrets.env entfernen'),
         ('state', '~/.coder state/logs entfernen'),
+        ('completion', 'coder Bash-Completion entfernen'),
         ('workspace', f'Workspace löschen ({workspace})' if workspace else 'Workspace löschen'),
         ('last_project', f'Letztes Projekt löschen ({last_root})' if last_root else 'Letztes Projekt löschen'),
         ('profiles', 'z.ai Codex-Profil entfernen'),
         ('cli', 'Claude/Codex CLIs global deinstallieren'),
     ]
-    defaults = ['config', 'secrets', 'state', 'profiles']
+    defaults = ['config', 'secrets', 'state', 'completion', 'profiles']
     if scope == 'coder':
         defaults = [key for key, _ in options]
     selected = choose_many_with_arrows(
@@ -1267,6 +1318,8 @@ def run_uninstall_wizard() -> None:
     if 'state' in selected:
         for name in ['state.json', 'runs.log']:
             (coder_home / name).unlink(missing_ok=True)
+    if 'completion' in selected:
+        _remove_bash_completion()
     if 'profiles' in selected:
         _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
     if 'cli' in selected and shutil.which('npm'):

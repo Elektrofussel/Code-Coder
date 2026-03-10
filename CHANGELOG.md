@@ -14,6 +14,7 @@
 - Orchestrator prompts/logs now reflect the actually configured Boss/Coder/Verifier roles
 - `coder --help` and subcommand help now include short built-in command explanations
 - Added `coder completion bash` plus best-effort Bash completion installation in installer/setup flows
+- Completion install now also writes a managed `~/.bashrc` hook so new interactive shells auto-load `coder` completion
 
 ## v0.1.0
 - Initial release of Code-Coder

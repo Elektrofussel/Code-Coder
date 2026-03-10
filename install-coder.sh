@@ -12,8 +12,40 @@ else
   SUDO=""
 fi
 
+TARGET_USER="${SUDO_USER:-$(id -un)}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6)"
+if [ -z "$TARGET_HOME" ]; then
+  TARGET_HOME="$HOME"
+fi
+BASHRC_TARGET="${TARGET_HOME}/.bashrc"
+
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || { echo "Missing command: $1"; exit 1; }
+}
+
+write_managed_block() {
+  local path="$1"
+  local name="$2"
+  local content="$3"
+  local start="# >>> coder managed ${name} >>>"
+  local end="# <<< coder managed ${name} <<<"
+  local tmp=""
+
+  mkdir -p "$(dirname "$path")"
+  if [ -f "$path" ]; then
+    tmp="$(mktemp)"
+    awk -v start="$start" -v end="$end" '
+      $0 == start { skip=1; next }
+      $0 == end { skip=0; next }
+      !skip { print }
+    ' "$path" > "$tmp"
+    mv "$tmp" "$path"
+  fi
+
+  if [ -s "$path" ]; then
+    printf '\n' >> "$path"
+  fi
+  printf '%s\n%s\n%s\n' "$start" "$content" "$end" >> "$path"
 }
 
 need_cmd git
@@ -65,6 +97,27 @@ if [ -n "$COMPLETION_SCRIPT" ]; then
     mkdir -p "$(dirname "$target")"
     printf '%s' "$COMPLETION_SCRIPT" > "$target"
   done
+  COMPLETION_HOOK_CONTENT="$(cat <<'EOF'
+# Load bash-completion and the coder completion script for interactive shells.
+case $- in
+  *i*) ;;
+  *) return ;;
+esac
+if [ -f /usr/share/bash-completion/bash_completion ]; then
+  . /usr/share/bash-completion/bash_completion
+elif [ -f /etc/bash_completion ]; then
+  . /etc/bash_completion
+fi
+if [ -f /usr/share/bash-completion/completions/coder ]; then
+  . /usr/share/bash-completion/completions/coder
+elif [ -f /etc/bash_completion.d/coder ]; then
+  . /etc/bash_completion.d/coder
+elif command -v coder >/dev/null 2>&1; then
+  eval "$(coder completion bash 2>/dev/null)"
+fi
+EOF
+)"
+  write_managed_block "$BASHRC_TARGET" "coder-bash-completion" "$COMPLETION_HOOK_CONTENT"
 fi
 
 echo "[coder-installer] Done."
@@ -75,5 +128,6 @@ INSTALLED_COMMIT=$(git -C "$INSTALL_DIR" rev-parse --short HEAD 2>/dev/null || e
 echo "- commit: $INSTALLED_COMMIT"
 if [ -n "${COMPLETION_SCRIPT:-}" ]; then
   echo "- bash completion: installed (open a new shell or run: eval \"\$(coder completion bash)\")"
+  echo "- bashrc hook: $BASHRC_TARGET"
 fi
 echo "Try: coder setup --wizard"

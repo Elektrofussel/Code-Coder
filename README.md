@@ -77,6 +77,7 @@ coder completion bash
 eval "$(coder completion bash)"
 ```
 - der Installer und `coder setup --wizard` schreiben die Completion nach Möglichkeit automatisch ins System
+- zusätzlich wird ein verwalteter Hook in `~/.bashrc` gesetzt, damit neue interaktive Bash-Shells die Completion auch wirklich laden
 - für die aktuelle Shell kannst du sie sofort mit `eval "$(coder completion bash)"` aktivieren
 
 ### Setup
