@@ -9,12 +9,15 @@ from coder.orchestrator import (
     build_parser,
     classify_provider_issue,
     collect_pending_items,
+    export_config_bundle,
     doctor_exit_code,
     doctor_suggestions,
+    import_config_bundle,
     normalize_review_result,
     provider_probe,
     run_verifier_with_retry,
     role_validation_error,
+    watchdog_snapshot,
 )
 from coder.adapters import AgentSpec
 
@@ -109,6 +112,10 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(doctor_exit_code(['workspace missing'], []), 2)
         self.assertEqual(doctor_exit_code([], []), 0)
 
+    def test_doctor_suggestions_for_watchdog_issue(self) -> None:
+        hints = doctor_suggestions(['watchdog.coder stuck'], {})
+        self.assertIn('Watchdog prüfen', hints[0])
+
     def test_normalize_review_result_overrides_done_when_verifier_needs_fix(self) -> None:
         normalized = normalize_review_result(
             {'status': 'done', 'decision': 'done'},
@@ -145,6 +152,55 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(parsed['status'], 'accepted')
         self.assertIn('accepted', raw)
         self.assertEqual(run_agent_mock.call_count, 2)
+
+    def test_watchdog_snapshot_marks_stale_actor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                '{"actors":{"coder":{"status":"running","heartbeatAt":"2000-01-01T00:00:00","timeoutSec":5}}}',
+                encoding='utf-8',
+            )
+            snap = watchdog_snapshot(root)
+
+        self.assertEqual(snap['activeActors'], ['coder'])
+        self.assertEqual(snap['stuckActors'], ['coder'])
+
+    @patch('coder.orchestrator.get_state', return_value={'status': 'idle'})
+    @patch('coder.orchestrator.load_cfg', return_value={'roles': {'boss': 'claude'}})
+    def test_export_config_bundle_can_include_secrets(self, load_cfg_mock, get_state_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'coder-export.json'
+            secrets = root / 'secrets.env'
+            secrets.write_text('TOKEN=abc\n', encoding='utf-8')
+            with patch('coder.orchestrator.SECRETS_FILE', secrets):
+                export_config_bundle(str(target), with_secrets=True)
+            payload = target.read_text(encoding='utf-8')
+
+        self.assertIn('"config"', payload)
+        self.assertIn('"secretsEnv"', payload)
+        self.assertIn('TOKEN=abc', payload)
+
+    @patch('coder.orchestrator.set_state')
+    @patch('coder.orchestrator.save_cfg')
+    def test_import_config_bundle_can_restore_secrets(self, save_cfg_mock, set_state_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'coder-export.json'
+            source.write_text(
+                '{"config":{"workspace":"/tmp/demo"},"state":{"status":"idle"},"secretsEnv":"TOKEN=abc\\n"}',
+                encoding='utf-8',
+            )
+            secrets = root / 'secrets.env'
+            with patch('coder.orchestrator.SECRETS_FILE', secrets):
+                _, imported = import_config_bundle(str(source), with_secrets=True)
+                secrets_text = secrets.read_text(encoding='utf-8')
+
+        save_cfg_mock.assert_called_once_with({'workspace': '/tmp/demo'})
+        set_state_mock.assert_called_once_with({'status': 'idle'})
+        self.assertTrue(imported)
+        self.assertEqual(secrets_text, 'TOKEN=abc\n')
 
 
 if __name__ == '__main__':

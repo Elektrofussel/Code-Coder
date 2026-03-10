@@ -227,6 +227,120 @@ def _git_status_snapshot(project_root: Path) -> dict:
     }
 
 
+def _git_history_lines(project_root: Path, limit: int = 12) -> list[str]:
+    if not _is_git_repo(project_root):
+        return ['Kein Git-Repo im Projekt.']
+    rc, out = _run_capture(['git', 'log', '--oneline', '--decorate', f'-n{limit}'], cwd=project_root)
+    lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+    return lines or ['Keine Commit-Historie vorhanden.']
+
+
+def _git_branch_lines(project_root: Path) -> list[str]:
+    if not _is_git_repo(project_root):
+        return ['Kein Git-Repo im Projekt.']
+    rc, out = _run_capture(['git', 'branch', '--all', '--no-color'], cwd=project_root)
+    lines = [line.rstrip() for line in out.splitlines() if line.strip()] if rc == 0 else []
+    return lines or ['Keine Branches gefunden.']
+
+
+def _git_diff_lines(project_root: Path, limit: int = 80) -> list[str]:
+    if not _is_git_repo(project_root):
+        return ['Kein Git-Repo im Projekt.']
+    sections: list[str] = []
+    for label, cmd in (
+        ('Unstaged Diff', ['git', 'diff', '--stat', '--no-color']),
+        ('Staged Diff', ['git', 'diff', '--cached', '--stat', '--no-color']),
+    ):
+        rc, out = _run_capture(cmd, cwd=project_root)
+        lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+        if lines:
+            sections.append(label)
+            sections.extend(lines[: max(3, limit // 3)])
+            sections.append('')
+    if sections:
+        return sections[:limit]
+    rc, out = _run_capture(['git', 'show', '--stat', '--oneline', '--no-color', '-1'], cwd=project_root)
+    lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+    return lines[:limit] or ['Kein Diff vorhanden.']
+
+
+def _artifact_lines(project_root: Path, limit: int = 14) -> list[str]:
+    coder_dir = project_root / '.coder'
+    if not coder_dir.exists():
+        return ['Kein .coder-Verzeichnis vorhanden.']
+    paths = sorted(coder_dir.glob('*'), key=lambda p: p.stat().st_mtime, reverse=True)
+    rows: list[str] = []
+    for path in paths[:limit]:
+        rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
+    return rows or ['Keine Artefakte gefunden.']
+
+
+def _changed_file_lines(project_root: Path, limit: int = 12) -> list[str]:
+    loop, data = _latest_artifact_json(project_root, 'coder_loop')
+    if data and data.get('changes'):
+        rows = [f'Letzter Loop: {loop}']
+        rows.extend(f'- {_compact_text(str(item), 120)}' for item in data.get('changes', [])[:limit])
+        return rows
+    snap = _git_status_snapshot(project_root)
+    if snap['changes']:
+        return snap['changes'][:limit]
+    return ['Keine geaenderten Dateien erkannt.']
+
+
+def _watchdog_file(project_root: Path) -> Path:
+    return project_root / '.coder' / 'agent_watchdog.json'
+
+
+def _load_watchdog(project_root: Path) -> dict:
+    path = _watchdog_file(project_root)
+    if not path.exists():
+        return {'actors': {}, 'lastRecovery': '', 'updatedAt': ''}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        return {'actors': {}, 'lastRecovery': '', 'updatedAt': ''}
+    data.setdefault('actors', {})
+    data.setdefault('lastRecovery', '')
+    data.setdefault('updatedAt', '')
+    return data
+
+
+def _watchdog_snapshot(project_root: Path) -> dict:
+    raw = _load_watchdog(project_root)
+    actors = raw.get('actors') or {}
+    active: list[str] = []
+    stuck: list[str] = []
+    now = datetime.now()
+    detailed: dict[str, dict] = {}
+    for name, info in actors.items():
+        status = str(info.get('status', 'idle'))
+        heartbeat = str(info.get('heartbeatAt', '') or '')
+        timeout_s = int(info.get('timeoutSec') or 0)
+        age = 0
+        stale = False
+        if heartbeat:
+            try:
+                age = max(0, int((now - datetime.fromisoformat(heartbeat)).total_seconds()))
+            except Exception:
+                age = 0
+        if status in ('running', 'recovering') and timeout_s > 0 and age > timeout_s + 30:
+            stale = True
+        if status in ('running', 'recovering'):
+            active.append(name)
+        if stale:
+            stuck.append(name)
+        item = dict(info)
+        item['ageSec'] = age
+        item['stale'] = stale
+        detailed[name] = item
+    return {
+        'active': active,
+        'stuck': stuck,
+        'lastRecovery': raw.get('lastRecovery', ''),
+        'actors': detailed,
+    }
+
+
 def _json_file(path: Path) -> dict | None:
     try:
         return json.loads(path.read_text(encoding='utf-8', errors='ignore'))
@@ -369,7 +483,12 @@ def _live_actor_lines(project_root: Path, actor: str, tail: int = 20, scroll: in
 
 
 def _page_label(page: str) -> str:
-    return 'Live Monitor' if page == 'live' else 'Control Center'
+    labels = {
+        'summary': 'Control Center',
+        'live': 'Live Monitor',
+        'review': 'Review / Diff',
+    }
+    return labels.get(page, 'Control Center')
 
 
 def _live_focus_label(live_focus: int) -> str:
@@ -489,6 +608,7 @@ def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
 
 def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     snap = _pipeline_snapshot(project_root, cfg, state)
+    watchdog = _watchdog_snapshot(project_root)
     txt = Text()
     txt.append('Projektstatus\n', style='bold cyan')
     txt.append(f"State: {snap['state']}\n", style='green' if snap['state'] in ('done', 'idle') else ('red' if snap['state'] == 'blocked' else 'yellow'))
@@ -496,6 +616,11 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     txt.append(f"Loop: {snap['loop'] or '-'}\n")
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
     txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
+    txt.append(f"Watchdog aktiv: {', '.join(watchdog['active']) if watchdog['active'] else '-'}\n")
+    if watchdog['stuck']:
+        txt.append(f"Watchdog stuck: {', '.join(watchdog['stuck'])}\n", style='bold red')
+    elif watchdog.get('lastRecovery'):
+        txt.append(f"Recovery: {_compact_text(str(watchdog['lastRecovery']), 120)}\n", style='dim')
     if snap['goal']:
         txt.append(f"Ziel: {snap['goal']}\n", style='dim')
     if snap['decision']:
@@ -526,6 +651,10 @@ def _session_panel(
         txt.append('[1] boss [2] coder [3] verifier [0] all\n', style='dim')
         txt.append('[k] aelter [j] neuer [[] page-up []] page-down [f] follow\n', style='dim')
         txt.append('[/] suche  [m] naechster Treffer  [M] vorheriger Treffer\n', style='dim')
+    elif page == 'review':
+        txt.append(f'View: Dateien / Diff / Artefakte\n')
+        txt.append(f'Panel-Fokus: {focus if focus else "all"}\n')
+        txt.append('[1] Dateien [2] Diff/History [3] Artefakte [0] all\n', style='dim')
     else:
         txt.append(f'View: {view_mode}\n')
         txt.append(f'Panel-Fokus: {focus if focus else "all"}\n')
@@ -544,7 +673,7 @@ def _git_panel(project_root: Path) -> Panel:
     txt.append(f"Status: {'dirty' if snap['dirty'] else 'clean'}\n")
     if snap['changes']:
         txt.append(f"Geaenderte Dateien: {len(snap['changes'])}\n", style='yellow')
-    txt.append('[G] git menu', style='dim')
+    txt.append('[G] git menu  |  branch/history im Git-Menue', style='dim')
     return Panel(txt, title='Git', border_style='bright_magenta')
 
 
@@ -618,21 +747,23 @@ def _help_panel() -> Panel:
     txt.append('- Git: Repo-Status und Gitea-Steuerung\n')
     txt.append('- Seite 1: Coder / Verifier / Protocol als lesbare Human-View\n')
     txt.append('- Seite 2: Boss / Coder / Verifier als Live-Monitor\n')
+    txt.append('- Seite 3: Dateien / Diff / Artefakte zur Review der letzten Aenderungen\n')
     txt.append('- [v] schaltet auf Seite 1 zwischen Human-View und Raw-View um\n\n')
     txt.append('Steuerung\n', style='bold')
     txt.append('- q quit  r refresh  h help  t theme  v human/raw\n')
-    txt.append('- p oder Tab: zwischen Kommandozentrale und Live-Monitor wechseln\n')
+    txt.append('- p oder Tab: zwischen Summary, Live-Monitor und Review wechseln\n')
     txt.append('- Seite 1: 1 coder 2 verifier 3 protocol 0 all\n')
     txt.append('- Seite 2: 1 boss 2 coder 3 verifier 0 all\n')
+    txt.append('- Seite 3: 1 Dateien 2 Diff/History 3 Artefakte 0 all\n')
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- a attach  b boss start  x boss stop\n')
     txt.append('- d doctor  s status  G git menu\n')
-    txt.append('- : palette, z.B. `code 2`, `git setup`, `git pull`\n\n', style='dim')
+    txt.append('- : palette, z.B. `code 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
-    txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit und Push\n')
+    txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
 
@@ -821,11 +952,57 @@ def _git_status_action(project_root: Path) -> tuple[str, int]:
     return ('git status angezeigt', 0)
 
 
+def _git_branch_action(project_root: Path) -> tuple[str, int]:
+    cfg = load_cfg()
+    git_cfg = _git_cfg(cfg)
+    if not _is_git_repo(project_root):
+        return ('kein Git-Repo im Projekt', 1)
+    current = _current_git_branch(project_root)
+    print(f'Aktueller Branch: {current}')
+    print('\nVerfuegbare Branches:')
+    for line in _git_branch_lines(project_root)[:30]:
+        print(line)
+    target = input('\nBranch Name (wechseln oder neu anlegen): ').strip()
+    if not target:
+        return ('branch wechsel abgebrochen', 1)
+    snap = _git_status_snapshot(project_root)
+    if snap['dirty'] and not _yes('Arbeitsbaum ist dirty. Branch trotzdem wechseln?', False):
+        return ('branch wechsel abgebrochen (dirty tree)', 1)
+
+    remote_name = git_cfg.get('remoteName', 'origin')
+    if git_cfg.get('repoUrl') or _git_remote_url(project_root, remote_name):
+        _run_capture(['git', 'fetch', remote_name, '--prune'], cwd=project_root)
+    rc_local, out_local = _run_capture(['git', 'branch', '--list', target], cwd=project_root)
+    local_exists = rc_local == 0 and bool([line for line in out_local.splitlines() if line.strip()])
+    rc_remote, out_remote = _run_capture(['git', 'branch', '-r', '--list', f'{remote_name}/{target}'], cwd=project_root)
+    remote_exists = rc_remote == 0 and bool([line for line in out_remote.splitlines() if line.strip()])
+
+    if local_exists:
+        rc, out = _run_capture(['git', 'checkout', target], cwd=project_root)
+    elif remote_exists:
+        rc, out = _run_capture(['git', 'checkout', '-B', target, f'{remote_name}/{target}'], cwd=project_root)
+    else:
+        rc, out = _run_capture(['git', 'checkout', '-B', target], cwd=project_root)
+    print(out)
+    if rc == 0:
+        _save_git_cfg(git_cfg.get('repoUrl', ''), target, remote_name)
+    return ('git branch gewechselt' if rc == 0 else 'git branch wechseln fehlgeschlagen', rc)
+
+
+def _git_history_action(project_root: Path) -> tuple[str, int]:
+    for line in _git_history_lines(project_root, limit=20):
+        print(line)
+    return ('git history angezeigt', 0)
+
+
 def _git_pull_action(project_root: Path) -> tuple[str, int]:
     cfg = load_cfg()
     git_cfg = _git_cfg(cfg)
     if not _is_git_repo(project_root):
         return ('kein Git-Repo im Projekt', 1)
+    snap = _git_status_snapshot(project_root)
+    if snap['dirty'] and not _yes('Arbeitsbaum ist dirty. Trotzdem pull ausfuehren?', False):
+        return ('git pull abgebrochen (dirty tree)', 1)
     repo_url = git_cfg.get('repoUrl') or _git_remote_url(project_root, git_cfg.get('remoteName', 'origin'))
     branch = git_cfg.get('branch') or _current_git_branch(project_root)
     token = _load_secrets().get('GITEA_AUTH_TOKEN', '')
@@ -882,7 +1059,9 @@ def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
         print('3. Pull')
         print('4. Commit')
         print('5. Push')
-        choice = input('\nAuswahl [1-5, Enter=abbrechen]: ').strip()
+        print('6. Branch wechseln / anlegen')
+        print('7. History')
+        choice = input('\nAuswahl [1-7, Enter=abbrechen]: ').strip()
         if not choice:
             return ('git menu abgebrochen', 0)
         if choice == '1':
@@ -895,6 +1074,10 @@ def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
             msg, rc = _git_commit_action(project_root)
         elif choice == '5':
             msg, rc = _git_push_action(project_root)
+        elif choice == '6':
+            msg, rc = _git_branch_action(project_root)
+        elif choice == '7':
+            msg, rc = _git_history_action(project_root)
         else:
             msg, rc = ('ungueltige Git-Menue-Auswahl', 1)
         _wait_return()
@@ -916,6 +1099,10 @@ def _run_git_action(live, fd: int, old, project_root: Path, action: str) -> tupl
             msg, rc = _git_commit_action(project_root)
         elif action == 'push':
             msg, rc = _git_push_action(project_root)
+        elif action == 'branch':
+            msg, rc = _git_branch_action(project_root)
+        elif action == 'history':
+            msg, rc = _git_history_action(project_root)
         else:
             msg, rc = ('unknown git action', 1)
         _wait_return()
@@ -931,7 +1118,8 @@ def _actions_panel() -> Panel:
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start    [a] boss attach   [x] boss stop\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
-    txt.append('[p/tab] page      [v] human/raw     [:] palette', style='dim')
+    txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
+    txt.append('git: setup / status / pull / commit / push / branch / history', style='dim')
     return Panel(txt, title='Actions', border_style='bright_blue')
 
 
@@ -1062,6 +1250,22 @@ def build_layout(
                 Layout(_log_panel('Coder Live', coder_lines, 'yellow', live_search), ratio=1),
                 Layout(_log_panel('Verifier Live', verifier_lines, 'magenta', live_search), ratio=1),
             )
+    elif page == 'review':
+        change_lines = _changed_file_lines(pr)
+        diff_lines = _git_diff_lines(pr, limit=max(20, tail * 2))
+        artifact_lines = _artifact_lines(pr)
+        if focus == 1:
+            right.split_column(Layout(_log_panel('Changed Files (focus)', change_lines, 'yellow')))
+        elif focus == 2:
+            right.split_column(Layout(_log_panel('Diff / History (focus)', diff_lines, 'magenta')))
+        elif focus == 3:
+            right.split_column(Layout(_log_panel('Artifacts (focus)', artifact_lines, 'blue')))
+        else:
+            right.split_column(
+                Layout(_log_panel('Changed Files', change_lines, 'yellow'), ratio=1),
+                Layout(_log_panel('Diff / History', diff_lines, 'magenta'), ratio=2),
+                Layout(_log_panel('Artifacts', artifact_lines, 'blue'), ratio=1),
+            )
     else:
         if view_mode == 'raw':
             coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
@@ -1101,7 +1305,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push,page summary|live,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1121,7 +1325,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
             return (f'view {arg}', 0, {'view': arg})
         return ('invalid view mode', 1, {})
     if action == 'page':
-        if arg in ('summary', 'live'):
+        if arg in ('summary', 'live', 'review'):
             return (f'page {arg}', 0, {'page': arg})
         return ('invalid page', 1, {})
     if action == 'focus':
@@ -1166,6 +1370,10 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
             return (*_run_git_action(live, fd, old, project_root, 'commit'), {})
         if sub == 'push':
             return (*_run_git_action(live, fd, old, project_root, 'push'), {})
+        if sub == 'branch':
+            return (*_run_git_action(live, fd, old, project_root, 'branch'), {})
+        if sub == 'history':
+            return (*_run_git_action(live, fd, old, project_root, 'history'), {})
         return ('unknown git action', 1, {})
     if action == 'code':
         loops = 1
@@ -1258,16 +1466,22 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 elif ch == '1':
                     if page == 'live':
                         live_focus = 1; status_msg = 'focus boss live'; last_action='focus boss live'; last_rc=0
+                    elif page == 'review':
+                        focus = 1; status_msg = 'focus files'; last_action='focus files'; last_rc=0
                     else:
                         focus = 1; status_msg = 'focus coder'; last_action='focus coder'; last_rc=0
                 elif ch == '2':
                     if page == 'live':
                         live_focus = 2; status_msg = 'focus coder live'; last_action='focus coder live'; last_rc=0
+                    elif page == 'review':
+                        focus = 2; status_msg = 'focus diff'; last_action='focus diff'; last_rc=0
                     else:
                         focus = 2; status_msg = 'focus verifier'; last_action='focus verifier'; last_rc=0
                 elif ch == '3':
                     if page == 'live':
                         live_focus = 3; status_msg = 'focus verifier live'; last_action='focus verifier live'; last_rc=0
+                    elif page == 'review':
+                        focus = 3; status_msg = 'focus artifacts'; last_action='focus artifacts'; last_rc=0
                     else:
                         focus = 3; status_msg = 'focus protocol'; last_action='focus protocol'; last_rc=0
                 elif ch == '0':
@@ -1282,7 +1496,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg = 'help ' + ('shown' if show_help else 'hidden')
                     last_action='toggle help'; last_rc=0
                 elif ch in ('p', '\t'):
-                    page = 'live' if page == 'summary' else 'summary'
+                    page = 'live' if page == 'summary' else ('review' if page == 'live' else 'summary')
                     status_msg = f'page {page}'
                     last_action='toggle page'; last_rc=0
                     toast_msg = f'Page switched to {page}'

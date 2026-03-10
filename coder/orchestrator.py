@@ -5,6 +5,7 @@ import shutil
 import json
 import re
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
@@ -13,6 +14,10 @@ from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
 
 BOSS_SESSION = 'coder-boss'
+CODER_HOME = Path.home() / '.coder'
+SECRETS_FILE = CODER_HOME / 'secrets.env'
+WATCHDOG_FILE = 'agent_watchdog.json'
+WATCHDOG_GRACE_SECONDS = 30
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
@@ -20,7 +25,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'code': ['--project', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'uninstall': ['--wizard', '-h', '--help'],
     'update': ['--wizard', '-h', '--help'],
-    'config': ['--wizard', '--no-strict', '-h', '--help'],
+    'config': ['--wizard', '--no-strict', '--export', '--import', '--with-secrets', '-h', '--help'],
     'boss': ['--no-attach', '-h', '--help'],
     'attach': ['-h', '--help'],
     'stop': ['-h', '--help'],
@@ -163,6 +168,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_config.add_argument('--wizard', action='store_true', help='Starte den interaktiven Config-Wizard.')
     s_config.add_argument('--no-strict', action='store_true', help='Erlaube partielles Speichern ohne alle Pflicht-Agenten.')
+    s_config.add_argument('--export', dest='export_path', metavar='DATEI.json', help='Exportiert die aktuelle Konfiguration in eine JSON-Datei.')
+    s_config.add_argument('--import', dest='import_path', metavar='DATEI.json', help='Importiert eine zuvor exportierte Konfiguration aus JSON.')
+    s_config.add_argument('--with-secrets', action='store_true', help='Exportiert oder importiert zusaetzlich ~/.coder/secrets.env.')
 
     s_boss = sub.add_parser(
         'boss',
@@ -438,6 +446,173 @@ def save_loop_state(project_root: Path, state: dict) -> None:
     path = loop_state_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def watchdog_path(project_root: Path) -> Path:
+    return project_root / '.coder' / WATCHDOG_FILE
+
+
+def load_watchdog(project_root: Path) -> dict:
+    path = watchdog_path(project_root)
+    if not path.exists():
+        return {'updatedAt': '', 'lastRecovery': '', 'actors': {}, 'history': []}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        return {'updatedAt': '', 'lastRecovery': '', 'actors': {}, 'history': []}
+    data.setdefault('updatedAt', '')
+    data.setdefault('lastRecovery', '')
+    data.setdefault('actors', {})
+    data.setdefault('history', [])
+    return data
+
+
+def save_watchdog(project_root: Path, data: dict) -> None:
+    path = watchdog_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data['history'] = (data.get('history') or [])[-30:]
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def _parse_ts(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except Exception:
+        return None
+
+
+def watchdog_mark(
+    project_root: Path,
+    actor: str,
+    phase: str,
+    status: str,
+    timeout_s: int = 0,
+    detail: str = '',
+    recovery: str = '',
+    retries: int = 0,
+) -> None:
+    data = load_watchdog(project_root)
+    now = ts()
+    actors = data.setdefault('actors', {})
+    current = actors.get(actor, {})
+    started_at = current.get('startedAt') if current.get('status') in ('running', 'recovering') else now
+    entry = {
+        'actor': actor,
+        'phase': phase,
+        'status': status,
+        'timeoutSec': int(timeout_s or 0),
+        'startedAt': started_at,
+        'heartbeatAt': now,
+        'updatedAt': now,
+        'detail': detail[:500],
+        'recovery': recovery[:200],
+        'retries': int(retries or 0),
+    }
+    started_dt = _parse_ts(started_at)
+    if status not in ('running', 'recovering') and started_dt:
+        entry['durationSec'] = max(0, int((datetime.now() - started_dt).total_seconds()))
+    actors[actor] = entry
+    data['updatedAt'] = now
+    if recovery:
+        data['lastRecovery'] = f'[{now}] {actor}: {recovery}'
+    data.setdefault('history', []).append(
+        {
+            'ts': now,
+            'actor': actor,
+            'phase': phase,
+            'status': status,
+            'detail': detail[:200],
+            'recovery': recovery[:120],
+        }
+    )
+    save_watchdog(project_root, data)
+
+
+def watchdog_begin(project_root: Path, actor: str, phase: str, timeout_s: int, detail: str = '') -> None:
+    watchdog_mark(project_root, actor, phase, 'running', timeout_s=timeout_s, detail=detail)
+
+
+def watchdog_recover(project_root: Path, actor: str, phase: str, timeout_s: int, detail: str, recovery: str, retries: int = 0) -> None:
+    watchdog_mark(
+        project_root,
+        actor,
+        phase,
+        'recovering',
+        timeout_s=timeout_s,
+        detail=detail,
+        recovery=recovery,
+        retries=retries,
+    )
+
+
+def watchdog_end(project_root: Path, actor: str, phase: str, status: str, detail: str = '') -> None:
+    watchdog_mark(project_root, actor, phase, status, detail=detail)
+
+
+def watchdog_snapshot(project_root: Path) -> dict:
+    data = load_watchdog(project_root)
+    now = datetime.now()
+    actors_out: dict[str, dict] = {}
+    active: list[str] = []
+    stuck: list[str] = []
+    for actor, raw in (data.get('actors') or {}).items():
+        status = str(raw.get('status', 'idle'))
+        heartbeat = _parse_ts(str(raw.get('heartbeatAt', '')))
+        age = max(0, int((now - heartbeat).total_seconds())) if heartbeat else 0
+        timeout_s = int(raw.get('timeoutSec') or 0)
+        stale = status in ('running', 'recovering') and timeout_s > 0 and age > timeout_s + WATCHDOG_GRACE_SECONDS
+        item = dict(raw)
+        item['ageSec'] = age
+        item['stale'] = stale
+        actors_out[actor] = item
+        if status in ('running', 'recovering'):
+            active.append(actor)
+        if stale:
+            stuck.append(actor)
+    return {
+        'updatedAt': data.get('updatedAt', ''),
+        'lastRecovery': data.get('lastRecovery', ''),
+        'actors': actors_out,
+        'activeActors': active,
+        'stuckActors': stuck,
+    }
+
+
+def export_config_bundle(path_str: str, with_secrets: bool = False) -> Path:
+    target = Path(path_str).expanduser().resolve()
+    bundle = {
+        'version': 1,
+        'exportedAt': ts(),
+        'config': load_cfg(),
+        'state': get_state(),
+    }
+    if with_secrets and SECRETS_FILE.exists():
+        bundle['secretsEnv'] = SECRETS_FILE.read_text(encoding='utf-8', errors='ignore')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.chmod(target, 0o600)
+    return target
+
+
+def import_config_bundle(path_str: str, with_secrets: bool = False) -> tuple[Path, bool]:
+    source = Path(path_str).expanduser().resolve()
+    bundle = json.loads(source.read_text(encoding='utf-8'))
+    cfg = bundle.get('config')
+    if not isinstance(cfg, dict):
+        raise SystemExit('Ungültiger Config-Export: config fehlt oder ist kein Objekt')
+    save_cfg(cfg)
+    state = bundle.get('state')
+    if isinstance(state, dict):
+        set_state(state)
+    imported_secrets = False
+    if with_secrets and isinstance(bundle.get('secretsEnv'), str):
+        SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SECRETS_FILE.write_text(bundle['secretsEnv'], encoding='utf-8')
+        os.chmod(SECRETS_FILE, 0o600)
+        imported_secrets = True
+    return source, imported_secrets
 
 
 def handoff_path(project_root: Path, agent_name: str, loop: int) -> Path:
@@ -746,20 +921,41 @@ def run_coder_with_fallback(cfg: dict, project_root: Path, loop: int, prompt: st
     last_agent = primary_name
     for idx, (name, agent, timeout) in enumerate(attempts):
         try:
+            watchdog_begin(project_root, name, f'coder-loop-{loop}', timeout, detail='Coder-Auftrag gestartet')
             raw = run_agent(agent, prompt, project_root, timeout=timeout)
             parsed = extract_json(raw)
             status = str(parsed.get('status', '')).lower() if parsed else ''
             if parsed and status != 'blocked':
+                watchdog_end(project_root, name, f'coder-loop-{loop}', status or 'implemented', detail=str(parsed.get('summary', '')))
                 return raw, parsed, name
             last_raw, last_json, last_agent = raw, parsed, name
             reason = 'kein parsebares JSON' if not parsed else f'status={status or "-"}'
+            watchdog_recover(
+                project_root,
+                name,
+                f'coder-loop-{loop}',
+                timeout,
+                detail=reason,
+                recovery=f'fallback vorbereitet ({idx + 1}/{len(attempts)})' if idx == 0 and fallback_name else 'Coder-Ausgabe unbrauchbar',
+                retries=idx + 1,
+            )
             append_protocol(project_root, 'system', f'coder-{name}-failed', reason)
         except Exception as e:
             last_raw, last_json, last_agent = f'[coder {name} failed] {e}', None, name
+            watchdog_recover(
+                project_root,
+                name,
+                f'coder-loop-{loop}',
+                timeout,
+                detail=str(e),
+                recovery=f'fallback vorbereitet ({idx + 1}/{len(attempts)})' if idx == 0 and fallback_name else 'Coder-Fehler protokolliert',
+                retries=idx + 1,
+            )
             append_protocol(project_root, 'system', f'coder-{name}-failed', str(e))
 
         if idx == 0 and fallback_name:
             append_protocol(project_root, 'system', f'coder-fallback-{loop}', f'Wechsle von {primary_name} auf {fallback_name}')
+            time.sleep(1)
 
     return last_raw, last_json, last_agent
 
@@ -785,16 +981,29 @@ def run_verifier_with_retry(
     for idx, prompt in enumerate(prompts, start=1):
         timeout = 75 if idx == 1 else 45
         try:
+            watchdog_begin(project_root, roles['verifier'], f'verifier-loop-{loop}-attempt-{idx}', timeout, detail='Verifier-Prüfung gestartet')
             raw = run_agent(verifier, prompt, project_root, timeout=timeout)
             parsed = extract_json(raw)
             if parsed:
+                watchdog_end(project_root, roles['verifier'], f'verifier-loop-{loop}-attempt-{idx}', str(parsed.get('status', 'accepted')).lower(), detail=str(parsed.get('summary', '')))
                 return raw, parsed
             last_raw, last_json = raw, parsed
             last_error = 'Verifier lieferte kein parsebares JSON'
         except Exception as e:
             last_raw = f'[verifier execution failed] {e}'
             last_error = str(e)
+        watchdog_recover(
+            project_root,
+            roles['verifier'],
+            f'verifier-loop-{loop}-attempt-{idx}',
+            timeout,
+            detail=last_error,
+            recovery=f'Retry {idx + 1} vorbereitet' if idx < len(prompts) else 'Verifier bleibt fehlerhaft',
+            retries=idx,
+        )
         append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', last_error)
+        if idx < len(prompts):
+            time.sleep(idx)
     return last_raw, last_json
 
 
@@ -889,6 +1098,7 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
 
     if not no_agents:
         try:
+            watchdog_begin(project_root, roles['boss'], 'init-analysis', 1200, detail='Boss analysiert Projektanforderungen')
             boss_raw = run_agent(boss, assignment, project_root, timeout=1200)
             parsed = extract_json(boss_raw)
             if parsed:
@@ -920,9 +1130,11 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
                         )
             else:
                 plan = boss_raw
+            watchdog_end(project_root, roles['boss'], 'init-analysis', 'ok', detail='Boss-Initialanalyse abgeschlossen')
             append_protocol(project_root, 'boss', 'init-analysis', boss_raw[:4000])
             log('init: boss assignment processed by agent')
         except Exception as e:
+            watchdog_recover(project_root, roles['boss'], 'init-analysis', 1200, detail=str(e), recovery='Fallback-Plan aktiviert', retries=1)
             append_protocol(project_root, 'system', 'init-fallback', str(e))
             log(f'init: fallback plan (reason: {e})')
 
@@ -1000,9 +1212,15 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 f"# Boss Handoff Loop {i}\n\nOpen items:\n{pending_items_text(open_items)}\n\nPlan:\n{plan}\n",
             )
             try:
+                watchdog_begin(project_root, roles['boss'], f'boss-dispatch-{i}', 1800, detail='Boss formuliert naechsten Loop')
                 dispatch_raw = run_agent(boss, dispatch_prompt, project_root, timeout=1800)
             except Exception as e:
                 dispatch_raw = f'[boss dispatch failed] {e}'
+                watchdog_recover(project_root, roles['boss'], f'boss-dispatch-{i}', 1800, detail=str(e), recovery='Dispatch als Fehler markiert', retries=1)
+            else:
+                dispatch_json = extract_json(dispatch_raw)
+                dispatch_state = str((dispatch_json or {}).get('status', '')).lower() or 'ok'
+                watchdog_end(project_root, roles['boss'], f'boss-dispatch-{i}', dispatch_state, detail=str((dispatch_json or {}).get('summary', '')))
             dispatch_json = extract_json(dispatch_raw)
             write_loop_artifacts(project_root, 'boss_dispatch', i, dispatch_raw, dispatch_json)
             append_agent_log(project_root, 'boss_live.log', f'LOOP {i} DISPATCH', dispatch_raw)
@@ -1072,9 +1290,15 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 open_items,
             )
             try:
+                watchdog_begin(project_root, roles['boss'], f'boss-review-{i}', 1800, detail='Boss bewertet Loop-Ergebnisse')
                 review_raw = run_agent(boss, review_prompt, project_root, timeout=1800)
             except Exception as e:
                 review_raw = f'[boss review failed] {e}'
+                watchdog_recover(project_root, roles['boss'], f'boss-review-{i}', 1800, detail=str(e), recovery='Review auf continue gesetzt', retries=1)
+            else:
+                preview_json = extract_json(review_raw)
+                preview_state = str((preview_json or {}).get('status', '')).lower() or 'ok'
+                watchdog_end(project_root, roles['boss'], f'boss-review-{i}', preview_state, detail=str((preview_json or {}).get('summary', '')))
             review_json = extract_json(review_raw)
             review_json = normalize_review_result(review_json, verifier_json, coder_json)
             write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))
@@ -1108,6 +1332,9 @@ def run(project_file: str, max_loops: int = 3, no_agents: bool = False, live: bo
                 break
 
     set_state({'status': 'idle', 'finished': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    for actor in {roles.get('boss'), roles.get('coder'), roles.get('verifier')}:
+        if actor:
+            watchdog_end(project_root, actor, 'run-finished', 'idle', detail='Run abgeschlossen')
     append_protocol(project_root, 'system', 'run-finished', 'Run abgeschlossen')
     log('run finished')
     print(f'Run abgeschlossen in: {project_root}')
@@ -1118,6 +1345,13 @@ def status() -> None:
     print_header('coder status')
     items=[(k, str(v)) for k,v in st.items()]
     print_kv('Session State', items if items else [('state','empty')])
+    cfg = load_cfg()
+    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    if pr.exists():
+        snap = watchdog_snapshot(pr)
+        actors = ', '.join(snap['activeActors']) if snap['activeActors'] else '-'
+        stuck = ', '.join(snap['stuckActors']) if snap['stuckActors'] else '-'
+        print_kv('Watchdog', [('active', actors), ('stuck', stuck), ('lastRecovery', snap.get('lastRecovery') or '-')])
 
 
 def logs(lines: int = 80) -> None:
@@ -1203,6 +1437,8 @@ def doctor_suggestions(issues: list[str], cfg: dict) -> list[str]:
                 hints.append('z.ai Zugang reparieren: `coder config --wizard` und API-Key im z.ai-Schritt neu setzen.')
             else:
                 hints.append('z.ai prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im z.ai-Schritt neu testen.')
+        elif issue.startswith('watchdog.'):
+            hints.append('Watchdog prüfen: `coder status` oder `coder tui`; bei hängendem Boss ggf. `coder stop` und danach `coder code` neu starten.')
         elif issue.startswith('config missing'):
             hints.append('Grundsetup ausführen: `coder setup --wizard`.')
 
@@ -1280,15 +1516,22 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         proto = pr / 'Projekt-Plan.md'
         c_log = pr / '.coder' / 'coder_live.log'
         v_log = pr / '.coder' / 'verifier_live.log'
+        w_snap = watchdog_snapshot(pr)
         print(f"protocol: {proto} | {'OK' if proto.exists() else 'MISSING'}")
         print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
         print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
+        print(f"watchdog.active: {', '.join(w_snap['activeActors']) if w_snap['activeActors'] else '-'}")
+        print(f"watchdog.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
+        if w_snap.get('lastRecovery'):
+            print(f"watchdog.lastRecovery: {w_snap['lastRecovery']}")
         if not proto.exists():
             warnings.append(f'missing protocol: {proto}')
         if not c_log.exists():
             warnings.append(f'missing coder_log: {c_log}')
         if not v_log.exists():
             warnings.append(f'missing verifier_log: {v_log}')
+        for actor in w_snap['stuckActors']:
+            issues.append(f'watchdog.{actor} stuck')
         if fix:
             (pr / '.coder').mkdir(exist_ok=True)
             if not proto.exists():
@@ -1298,6 +1541,14 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
                 c_log.touch(); actions.append(f'created {c_log}')
             if not v_log.exists():
                 v_log.touch(); actions.append(f'created {v_log}')
+            if w_snap['stuckActors']:
+                data = load_watchdog(pr)
+                for actor in w_snap['stuckActors']:
+                    if actor in data.get('actors', {}):
+                        data['actors'][actor]['status'] = 'stuck'
+                        data['actors'][actor]['detail'] = 'doctor --fix markierte stale watchdog state'
+                save_watchdog(pr, data)
+                actions.append(f'watchdog stale actors marked stuck: {", ".join(w_snap["stuckActors"])}')
 
     tmux_alive = has_tmux() and subprocess.call(['tmux','has-session','-t', BOSS_SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
     print(f"boss_session({BOSS_SESSION}): {'RUNNING' if tmux_alive else 'STOPPED'}")
@@ -1411,9 +1662,24 @@ def main() -> None:
     if a.cmd == 'update' and a.wizard:
         from .wizard import run_update_wizard
         run_update_wizard(); return
-    if a.cmd == 'config' and a.wizard:
-        from .wizard import run_config_wizard
-        run_config_wizard(strict=not a.no_strict); return
+    if a.cmd == 'config':
+        if a.export_path and a.import_path:
+            raise SystemExit('Bitte nur --export oder --import gleichzeitig verwenden')
+        if a.export_path:
+            target = export_config_bundle(a.export_path, a.with_secrets)
+            print(f'Config exportiert nach: {target}')
+            if a.with_secrets:
+                print('Secrets wurden mit exportiert.')
+            return
+        if a.import_path:
+            source, imported_secrets = import_config_bundle(a.import_path, a.with_secrets)
+            print(f'Config importiert aus: {source}')
+            print('Secrets importiert.' if imported_secrets else 'Secrets unverändert.')
+            return
+        if a.wizard:
+            from .wizard import run_config_wizard
+            run_config_wizard(strict=not a.no_strict); return
+        raise SystemExit('Bitte `coder config --wizard`, `coder config --export ...` oder `coder config --import ...` verwenden')
     if a.cmd == 'run':
         run(a.project_file or a.project, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'code':

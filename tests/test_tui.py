@@ -11,6 +11,7 @@ from coder.tui import (
     _activate_live_match,
     _build_auth_url,
     _find_live_matches,
+    _git_pull_action,
     _highlight_text,
     _live_actor_lines,
     _humanize_coder,
@@ -165,6 +166,16 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('accepted', ' '.join(verifier_lines))
         self.assertIn('Loop ok', ' '.join(protocol_lines))
 
+    @patch('coder.tui._yes', return_value=False)
+    @patch('coder.tui._git_status_snapshot', return_value={'dirty': True, 'inside': True, 'branch': 'main', 'remote': 'origin', 'changes': [' M README.md']})
+    @patch('coder.tui._is_git_repo', return_value=True)
+    @patch('coder.tui.load_cfg', return_value={'git': {'repoUrl': 'https://git.example.com/repo.git', 'branch': 'main', 'remoteName': 'origin'}})
+    def test_git_pull_action_aborts_on_dirty_tree(self, load_cfg_mock, is_git_repo_mock, status_mock, yes_mock) -> None:
+        msg, rc = _git_pull_action(Path('/tmp/demo'))
+
+        self.assertEqual((msg, rc), ('git pull abgebrochen (dirty tree)', 1))
+        yes_mock.assert_called_once()
+
     @patch('coder.tui._viewport', return_value=(180, 48))
     @patch('coder.tui.get_state', return_value={'status': 'running'})
     def test_build_layout_live_page_renders_live_monitors(self, get_state_mock, viewport_mock) -> None:
@@ -194,6 +205,40 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('Boss Live', rendered)
         self.assertIn('Coder Live', rendered)
         self.assertIn('Verifier Live', rendered)
+
+    @patch('coder.tui._artifact_lines', return_value=['boss_dispatch_1.json | 12:00:00'])
+    @patch('coder.tui._git_diff_lines', return_value=['README.md | 3 ++'])
+    @patch('coder.tui._changed_file_lines', return_value=['README.md'])
+    @patch('coder.tui._viewport', return_value=(180, 48))
+    @patch('coder.tui.get_state', return_value={'status': 'running'})
+    def test_build_layout_review_page_renders_review_panels(
+        self,
+        get_state_mock,
+        viewport_mock,
+        changed_mock,
+        diff_mock,
+        artifact_mock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = {
+                'lastProjectRoot': str(root),
+                'workspace': str(root),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'claude': {}, 'codex': {}, 'minimax': {}},
+            }
+
+            with patch('coder.tui.load_cfg', return_value=cfg):
+                layout = build_layout(page='review', focus=0, tail=10)
+
+            console = Console(record=True, width=160, file=io.StringIO())
+            console.print(layout)
+            rendered = console.export_text()
+
+        self.assertIn('Review / Diff', rendered)
+        self.assertIn('Changed Files', rendered)
+        self.assertIn('Diff / History', rendered)
+        self.assertIn('Artifacts', rendered)
 
 
 if __name__ == '__main__':

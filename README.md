@@ -11,10 +11,12 @@
 - `coder code` / `coder run`: Boss→Coder→Verifier→Boss-Loops
 - Optionaler z.ai-Coder/Fallback mit wählbarem GLM-Modell
 - Persistente Live-Boss-Session via tmux (`boss`, `attach`, `stop`)
+- Watchdog fuer Boss/Coder/Verifier mit Stuck-Erkennung und Recovery-Hinweisen
 - JSON-orientierte Agent-Ausgaben (deterministischer)
 - Append-only Journal: `Projekt-Plan.md`
 - Installer mit Upgrade-Funktion (erneuter Run = Update)
 - `coder doctor` für System-/Setup-Checks
+- Config-Export/Import fuer Mehrfach-Setups ueber mehrere LXCs oder VMs
 - Bash-Completion für `coder<TAB><TAB>` plus eingebaute CLI-Kurzerklärungen via `--help`
 
 ---
@@ -48,6 +50,8 @@ coder setup --wizard --no-strict
 coder init --wizard
 coder update --wizard
 coder config --wizard
+coder config --export ~/coder-config.json
+coder config --import ~/coder-config.json
 coder uninstall --wizard
 coder completion bash
 coder init Projekt.md
@@ -58,6 +62,14 @@ Optional ohne Live-Einstieg:
 ```bash
 coder init Projekt.md --no-live
 coder code --no-live
+```
+
+Config inkl. Secrets exportieren/importieren:
+```bash
+coder config --export ~/coder-config.json
+coder config --export ~/coder-config.json --with-secrets
+coder config --import ~/coder-config.json
+coder config --import ~/coder-config.json --with-secrets
 ```
 
 ---
@@ -699,10 +711,29 @@ coder tui --tail 50 --refresh 0.5
 Shortcuts in TUI:
 - `q` = quit
 - `r` = refresh
-- `1` = Coder log focus
-- `2` = Verifier log focus
-- `3` = Protokoll focus
+- `p` oder `Tab` = zwischen `Summary`, `Live Monitor` und `Review / Diff` wechseln
+- `1` / `2` / `3` = Fokus je nach aktueller Seite
 - `0` = alle Panels
+- `v` = auf der Summary-Seite Human/Raw umschalten
+- `G` = Git / Gitea Menü
+- `h` = Hilfe-Seite
+
+Inhalte der drei Seiten:
+- `Summary`: lesbare Zusammenfassungen von Coder, Verifier und Protokoll
+- `Live Monitor`: Boss-, Coder- und Verifier-Live-Logs mit Scroll- und Suchfunktion
+- `Review / Diff`: geänderte Dateien, Git-Diff/History und aktuelle `.coder`-Artefakte
+
+Watchdog in der TUI:
+- zeigt aktive Agenten
+- markiert hängende (`stuck`) Läufe
+- zeigt letzte Recovery-Aktion wie Retry oder Fallback
+
+Git / Gitea in der TUI:
+- Repo-URL + Token einrichten
+- `pull`, `commit`, `push`
+- Branch wechseln oder neu anlegen
+- Commit-Historie ansehen
+- Schutz vor `pull` auf dirty tree mit Rückfrage
 
 
 ### Command Palette
@@ -712,6 +743,9 @@ In der TUI mit `:` öffnen. Beispiele:
 - `attach`
 - `boss`
 - `stop`
+- `git branch`
+- `git history`
+- `page review`
 - `focus coder|verifier|protocol|all`
 
 
@@ -720,6 +754,11 @@ Die TUI speichert letzte Werte in `~/.coder/ui.json`:
 - `tail`
 - `refresh`
 - `focus`
+- `page`
+- `view`
+- `liveFocus`
+- `liveScroll`
+- `liveSearch`
 
 In der Command Palette (`:`) zusätzlich:
 - `tail 80`
@@ -730,8 +769,32 @@ Palette extras:
 - `theme dark|light`
 - `tail <n>`
 - `refresh <seconds>`
+- `page summary|live|review`
+- `view human|raw`
 
 Direkte Taste: `t` toggelt Theme.
+
+
+## Config Export / Import
+
+Wenn du denselben Coder-Stand auf mehreren LXCs oder VMs nutzen willst:
+
+```bash
+# nur Config + State
+coder config --export ~/coder-config.json
+
+# zusaetzlich Secrets wie API-Keys exportieren
+coder config --export ~/coder-config.json --with-secrets
+
+# auf einem anderen System importieren
+coder config --import ~/coder-config.json
+coder config --import ~/coder-config.json --with-secrets
+```
+
+Hinweise:
+- ohne `--with-secrets` bleiben vorhandene Secrets auf dem Zielsystem unverändert
+- mit `--with-secrets` wird auch `~/.coder/secrets.env` übertragen
+- Export-Dateien mit Secrets solltest du wie Zugangsdaten behandeln
 
 
 ## Setup Wizard Notes (latest)
