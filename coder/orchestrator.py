@@ -528,6 +528,22 @@ def _trim_text(text: str, limit: int) -> str:
     return clean[:limit] + '\n...(gekürzt)...'
 
 
+def _trim_tail_text(text: str, limit: int) -> str:
+    clean = (text or '').replace('\x00', '')
+    if len(clean) <= limit:
+        return clean
+    return '...(Dateiende, Anfang gekuerzt)...\n' + clean[-limit:]
+
+
+def _trim_head_tail_text(text: str, limit: int) -> str:
+    clean = (text or '').replace('\x00', '')
+    if len(clean) <= limit:
+        return clean
+    head = max(240, limit // 3)
+    tail = max(420, limit - head - 32)
+    return clean[:head] + '\n...(Mitte gekuerzt)...\n' + clean[-tail:]
+
+
 def _is_previewable_text_file(path: Path, sample_bytes: int = 4096) -> bool:
     try:
         data = path.read_bytes()[:sample_bytes]
@@ -668,12 +684,56 @@ def focused_file_status_text(project_root: Path, paths: list[str], limit: int = 
     return '\n'.join(rows) if rows else '(keine Fokus-Dateien erkannt)'
 
 
+def _prefer_tail_focus_context(path: Path, content: str, per_file_chars: int) -> bool:
+    name = path.name.lower()
+    if name == 'projekt-plan.md' or name.startswith('projekt-plan-'):
+        return True
+    if name.endswith('.log') or name.endswith('.jsonl'):
+        return True
+    return len(content) > (per_file_chars * 2)
+
+
+def _structured_focus_hints(coder_json: dict | None, rel_text: str, *, compact: bool = False) -> str:
+    if not isinstance(coder_json, dict):
+        return ''
+    rel = rel_text.strip().lstrip('./')
+    hints: list[str] = []
+    for item in coder_json.get('file_patches') or []:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get('path') or '').strip().lstrip('./')
+        if path != rel:
+            continue
+        search = _trim_text(str(item.get('search') or ''), 180 if compact else 420)
+        replace = _trim_text(str(item.get('replace') or ''), 180 if compact else 420)
+        hints.append(
+            "Patch-Vorhaben:\n"
+            f"- search:\n{search}\n"
+            f"- replace:\n{replace}"
+        )
+    for item in coder_json.get('file_writes') or []:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get('path') or '').strip().lstrip('./')
+        if path != rel:
+            continue
+        content = _trim_text(str(item.get('content') or ''), 220 if compact else 520)
+        hints.append(
+            "Write-Vorhaben:\n"
+            f"- content:\n{content}"
+        )
+    if not hints:
+        return ''
+    return _trim_text('\n\n'.join(hints[:2]), 420 if compact else 900)
+
+
 def focused_file_context_text(
     project_root: Path,
     paths: list[str],
     *,
     compact: bool = False,
     fallback_limit: int = 4,
+    coder_json: dict | None = None,
 ) -> str:
     if not paths:
         return workspace_snapshot_text(
@@ -701,8 +761,13 @@ def focused_file_context_text(
             blocks.append(f"### {rel}\n(nicht als Text vorschau-fähig)\n")
             continue
         content = path.read_text(encoding='utf-8', errors='ignore')
-        snippet = _trim_text(content, per_file_chars)
-        block = f"### {rel}\n{snippet}\n"
+        if _prefer_tail_focus_context(path, content, per_file_chars):
+            snippet = _trim_tail_text(content, per_file_chars)
+        else:
+            snippet = _trim_head_tail_text(content, per_file_chars)
+        hint_text = _structured_focus_hints(coder_json, str(rel), compact=compact)
+        hint_block = f"HINWEIS ZUR GEPLANTEN AENDERUNG:\n{hint_text}\n\n" if hint_text else ''
+        block = f"### {rel}\n{hint_block}{snippet}\n"
         if used + len(block) > max_chars and blocks:
             break
         blocks.append(block)
@@ -3360,11 +3425,18 @@ def build_verifier_prompt(
     focus_paths = _extract_focus_paths(project_root, coder_json)
     coder_section = compact_agent_output(coder_json, coder_raw, limit=700 if compact else 1400)
     workspace_status = focused_file_status_text(project_root, focus_paths, limit=6 if compact else 10)
-    workspace_section = focused_file_context_text(project_root, focus_paths, compact=compact, fallback_limit=3 if compact else 5)
+    workspace_section = focused_file_context_text(
+        project_root,
+        focus_paths,
+        compact=compact,
+        fallback_limit=3 if compact else 5,
+        coder_json=coder_json,
+    )
     plan_section = _trim_text(plan_text, 700 if compact else 1200)
     goal_section = _trim_text(str(dispatch.get('goal', '')), 500)
     open_items_section = pending_items_text((open_items or [])[:6] if compact else open_items)
     focus_section = pending_items_text(focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
+    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 900 if compact else 1400)
     return (
         f"# LOOP {loop} - VERIFIER REVIEW\n\n"
         f"Du bist der Verifier-Agent {roles['verifier']}.\n"
@@ -3380,7 +3452,7 @@ def build_verifier_prompt(
         f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
         f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{open_items_section}\n\n"
-        f"DEIN WARM-UP-PROFIL:\n{warmup_guidance_text(warmup_profiles or {}, role_filter='verifier')}\n\n"
+        f"DEIN WARM-UP-PROFIL:\n{warmup_section}\n\n"
         f"FOKUS-DATEIEN:\n{focus_section}\n\n"
         f"DATEI-STATUS:\n{workspace_status}\n\n"
         f"DATEI-KONTEXT:\n{workspace_section}\n\n"

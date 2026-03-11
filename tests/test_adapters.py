@@ -4,10 +4,16 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, _sanitize_prompt, build_cmd, run_agent, run_codex_agent, run_zai_agent
+from coder.adapters import AgentSpec, _sanitize_prompt, _timeout_slices, build_cmd, run_agent, run_codex_agent, run_zai_agent
 
 
 class AdapterHelpersTest(TestCase):
+    def test_timeout_slices_split_budget_without_growth(self) -> None:
+        self.assertEqual(_timeout_slices(5, 1), [5])
+        self.assertEqual(sum(_timeout_slices(180, 3)), 180)
+        self.assertEqual(_timeout_slices(180, 3), [90, 54, 36])
+        self.assertEqual(sum(_timeout_slices(121, 2)), 121)
+
     def test_sanitize_prompt_removes_null_bytes(self) -> None:
         self.assertEqual(_sanitize_prompt('abc\x00def'), 'abcdef')
 
@@ -131,6 +137,8 @@ class AdapterHelpersTest(TestCase):
 
         self.assertEqual(out, '{"status":"implemented"}')
         self.assertEqual(openai_request_mock.call_count, 2)
+        self.assertEqual(openai_request_mock.call_args_list[0].args[3], 3)
+        self.assertEqual(openai_request_mock.call_args_list[1].args[3], 2)
 
     @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
     @patch('coder.adapters._openai_request')
@@ -160,6 +168,8 @@ class AdapterHelpersTest(TestCase):
 
         self.assertEqual(out, '{"loop":1,"status":"implemented","changes":["created README.md"],"tests":["pytest"],"summary":"ok","notes":"done"}')
         self.assertEqual(openai_request_mock.call_count, 2)
+        self.assertEqual(openai_request_mock.call_args_list[0].args[3], 2)
+        self.assertEqual(openai_request_mock.call_args_list[1].args[3], 1)
 
 
 if __name__ == '__main__':

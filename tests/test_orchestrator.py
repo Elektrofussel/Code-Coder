@@ -343,6 +343,72 @@ line 2",
         self.assertIn('### src/app.py', prompt)
         self.assertIn('exists=yes', prompt)
         self.assertNotIn('README.md | overview', prompt)
+        self.assertIn('print("focused")', prompt)
+
+    def test_build_verifier_prompt_uses_tail_for_append_only_focus_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = '\n'.join(f'## [2026-03-11T00:{i:02d}:00] system | old-{i}' for i in range(120))
+            target = '\n## [2026-03-11T23:59:59] coder | Loop-1 Fix: Codebase Analysis\nletzter abschnitt\n'
+            (root / 'Projekt-Plan.md').write_text(old + target, encoding='utf-8')
+
+            prompt = build_verifier_prompt(
+                'PLAN\n1. focused',
+                1,
+                {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {
+                    'status': 'implemented',
+                    'changes': ['Projekt-Plan.md: header fix'],
+                    'file_patches': [{'path': 'Projekt-Plan.md', 'search': 'old', 'replace': 'new'}],
+                },
+                [],
+                compact=False,
+                warmup_profiles={},
+            )
+
+        self.assertIn('### Projekt-Plan.md', prompt)
+        self.assertIn('...(Dateiende, Anfang gekuerzt)...', prompt)
+        self.assertIn('Loop-1 Fix: Codebase Analysis', prompt)
+        self.assertIn('HINWEIS ZUR GEPLANTEN AENDERUNG', prompt)
+
+    def test_build_verifier_prompt_trims_verifier_warmup_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'src' / 'app.py').write_text('print("ok")\n', encoding='utf-8')
+            long_items = [f'punkt-{i:03d}' for i in range(200)]
+            prompt = build_verifier_prompt(
+                'PLAN',
+                1,
+                {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {'status': 'implemented', 'changes': ['created src/app.py']},
+                [],
+                compact=False,
+                warmup_profiles={
+                    'verifier': {
+                        'handshake': {
+                            'role': 'verifier',
+                            'required_context': long_items,
+                            'preferred_prompt_style': long_items,
+                            'required_artifacts': long_items,
+                            'output_contract': {'format': 'json', 'required_fields': long_items},
+                            'flags_or_runtime': long_items,
+                            'limitations': long_items,
+                            'anti_patterns': long_items,
+                        }
+                    }
+                },
+            )
+
+        self.assertIn('DEIN WARM-UP-PROFIL', prompt)
+        self.assertNotIn('punkt-199', prompt)
+        self.assertLess(len(prompt), 9000)
 
     def test_apply_structured_coder_changes_writes_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

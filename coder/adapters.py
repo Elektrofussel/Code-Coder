@@ -376,6 +376,33 @@ def _is_incomplete_json_payload(text: str) -> bool:
         return True
 
 
+def _timeout_slices(timeout: int, count: int) -> list[int]:
+    if count <= 1:
+        return [max(1, int(timeout or 1))]
+    total = max(1, int(timeout or 1))
+    if count == 2:
+        first = max(1, int(total * 0.65))
+        second = max(1, total - first)
+        return [first, second]
+    weights = [0.5, 0.3, 0.2]
+    slices: list[int] = []
+    used = 0
+    for idx in range(count):
+        if idx == count - 1:
+            value = max(1, total - used)
+        else:
+            weight = weights[idx] if idx < len(weights) else (1 / count)
+            value = max(1, int(total * weight))
+            remaining_slots = count - idx - 1
+            max_value = total - used - remaining_slots
+            value = min(value, max_value)
+        slices.append(value)
+        used += value
+    if sum(slices) != total:
+        slices[-1] += total - sum(slices)
+    return slices
+
+
 def _openai_request_worker(url: str, data: bytes, headers: dict[str, str], timeout: int, queue) -> None:
     try:
         req = urllib.request.Request(url, data=data, headers=headers, method='POST')
@@ -489,6 +516,7 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
                 ],
             },
         ]
+    attempt_timeouts = _timeout_slices(timeout, len(attempts))
     last_raw = ''
     last_err = ''
     for idx, payload in enumerate(attempts, start=1):
@@ -503,7 +531,7 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
             'Content-Type': 'application/json',
         }
         try:
-            raw = _openai_request(url, data, headers, timeout)
+            raw = _openai_request(url, data, headers, attempt_timeouts[idx - 1])
         except Exception as e:
             raise RuntimeError(f'Agent {agent.name} failed: {e}') from e
 
