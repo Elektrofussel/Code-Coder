@@ -88,6 +88,16 @@ Der Supervisor bewertet automatisch den aktuellen Zustand und waehlt selbst zwis
 - `retry`
 - `restart-loop`
 
+### `coder pause`
+
+```bash
+coder pause
+coder pause --reason "Bitte kurz anhalten"
+```
+
+Fordert eine kontrollierte Pause des aktuellen Runs an.
+Die Pause wird am naechsten sicheren Stage-Uebergang angewendet, damit der Lauf konsistent resume-faehig bleibt.
+
 ### `coder resume`
 
 ```bash
@@ -95,7 +105,7 @@ coder resume
 coder resume --max-loops 2 --no-live
 ```
 
-Setzt einen unterbrochenen Lauf vom letzten sicheren Punkt fort.
+Setzt einen unterbrochenen oder kontrolliert pausierten Lauf vom letzten sicheren Punkt fort.
 
 ### `coder retry`
 

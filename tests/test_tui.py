@@ -22,6 +22,7 @@ from coder.tui import (
     _parse_palette_command,
     _pipeline_snapshot,
     _read_key,
+    _request_pause_run,
     _run_bg,
     _save_git_cfg,
     _start_auto_recover,
@@ -87,6 +88,14 @@ class TuiHelpersTest(unittest.TestCase):
         _start_resume_run(2)
         cmd = run_bg_mock.call_args.args[0]
         self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'resume', '--no-live', '--max-loops', '2'])
+
+    @patch('coder.tui._run_capture', return_value=(0, 'Pause angefordert'))
+    def test_request_pause_run_builds_pause_command(self, run_capture_mock) -> None:
+        msg, rc = _request_pause_run('Bitte warten')
+
+        self.assertEqual((msg, rc), ('Pause angefordert', 0))
+        cmd = run_capture_mock.call_args.args[0]
+        self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'pause', '--reason', 'Bitte warten'])
 
     @patch('coder.tui._run_bg', return_value=('started', None))
     def test_start_auto_recover_builds_recover_command(self, run_bg_mock) -> None:
@@ -246,12 +255,14 @@ class TuiHelpersTest(unittest.TestCase):
                         'actors': {},
                         'watchdog': {'lastRecovery': 'retry'},
                         'recovery': {'lastDecision': {'actor': 'minimax', 'action': 'retry_compact', 'outcome': 'recovering'}},
+                        'pause': {'requested': True, 'reason': 'Bitte warten'},
                     },
                 ):
                     snap = _watchdog_snapshot(root)
 
         self.assertEqual(snap['recovering'], ['minimax'])
         self.assertEqual(snap['slow'], ['claude'])
+        self.assertTrue(snap['pause']['requested'])
         self.assertEqual(snap['lastDecision']['action'], 'retry_compact')
 
     @patch('coder.tui._yes', return_value=False)

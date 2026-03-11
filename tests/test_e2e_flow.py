@@ -266,6 +266,83 @@ class EndToEndFlowTest(TestCase):
             actions = [str(event.get('action') or '') for event in recovery.get('events') or []]
             self.assertIn('auto_retry', actions)
 
+    def test_run_applies_pause_request_on_safe_stage_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project_root = Path(tmp) / 'demo'
+            project_root.mkdir(parents=True, exist_ok=True)
+            project_file = project_root / 'Projekt.md'
+            project_file.write_text('Baue eine kleine Demo-App.', encoding='utf-8')
+
+            cfg = {
+                'workspace': str(project_root),
+                'lastProjectRoot': str(project_root),
+                'lastProjectFile': str(project_file),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'fallbacks': {'coder': 'zai'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6', 'oauthReady': True, 'available': True},
+                    'codex': {'cmd': 'codex', 'model': '', 'oauthReady': True, 'available': True},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1', 'oauthReady': True, 'available': True},
+                    'zai': {'cmd': 'codex', 'model': 'glm-4.7', 'oauthReady': True, 'available': True},
+                },
+            }
+
+            def fake_run_agent(agent, prompt, workdir, timeout=600):
+                text = str(prompt)
+                if '# DU BIST DER BOSS/ORCHESTRATOR' in text:
+                    return json.dumps({
+                        'summary': 'Plan erstellt',
+                        'project_name': 'demo',
+                        'structure': ['src', 'README.md'],
+                        'plan_steps': [{'id': 'S1', 'title': 'Erste Version bauen', 'goal': 'Grundgerüst erstellen'}],
+                        'init_commands': [],
+                    })
+                if '# LOOP 1 - BOSS DISPATCH' in text:
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'dispatch',
+                        'summary': 'Erste Implementierung',
+                        'goal': 'README und App-Datei anlegen',
+                        'coder_prompt': 'Erstelle README.md und src/app.txt',
+                        'verifier_focus': ['README vorhanden', 'src/app.txt vorhanden'],
+                        'done_when': ['README.md existiert', 'src/app.txt existiert'],
+                        'notes': '',
+                    })
+                if '# LOOP 1 - CODER EXECUTION' in text:
+                    from coder.orchestrator import request_pause_run
+                    (workdir / 'src').mkdir(exist_ok=True)
+                    (workdir / 'README.md').write_text('Demo\n', encoding='utf-8')
+                    (workdir / 'src' / 'app.txt').write_text('hello\n', encoding='utf-8')
+                    request_pause_run(workdir, reason='Testpause', requested_by='test')
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'implemented',
+                        'changes': ['README.md: erstellt', 'src/app.txt: erstellt'],
+                        'tests': ['none'],
+                        'summary': 'Basisdateien erstellt',
+                        'notes': '',
+                    })
+                raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
+
+            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+                patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
+                patch('coder.orchestrator.open_boss_live'), \
+                patch('coder.orchestrator.append_log'), \
+                patch('coder.orchestrator.run_agent', side_effect=fake_run_agent):
+                from coder.orchestrator import init_project, load_current_run, load_pause_request_state, run
+
+                init_project(str(project_file), no_agents=False, live=False)
+                run(str(project_file), max_loops=1, no_agents=False, live=False)
+                current = load_current_run(project_root)
+                pause_state = load_pause_request_state(project_root)
+
+            self.assertEqual(current['status'], 'paused')
+            self.assertEqual(current['pauseReason'], 'Testpause')
+            self.assertFalse(pause_state['requestedAt'])
+            self.assertFalse((project_root / '.coder' / 'verifier_loop_1.json').exists())
+            protocol = (project_root / 'Projekt-Plan.md').read_text(encoding='utf-8')
+            self.assertIn('run-paused', protocol)
+
 
 if __name__ == '__main__':
     import unittest

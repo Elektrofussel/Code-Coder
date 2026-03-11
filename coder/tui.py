@@ -324,6 +324,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'stuck': list(sup.get('stuckActors') or []),
             'recovering': list(sup.get('recoveringActors') or []),
             'degraded': list(sup.get('degradedActors') or []),
+            'pause': dict(sup.get('pause') or {}),
             'lastRecovery': str((sup.get('watchdog') or {}).get('lastRecovery') or ''),
             'lastDecision': dict((sup.get('recovery') or {}).get('lastDecision') or {}),
             'recommendedAction': recommendation if isinstance(recommendation, dict) else {},
@@ -376,6 +377,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'stuck': stuck,
             'recovering': [],
             'degraded': [],
+            'pause': {'requested': False, 'requestedAt': '', 'requestedBy': '', 'reason': '', 'appliedAt': ''},
             'lastRecovery': raw.get('lastRecovery', ''),
             'lastDecision': {},
             'recommendedAction': {},
@@ -656,13 +658,14 @@ def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
             active_role = roles.get('boss', '-')
             next_loop = latest_loop + 1 if latest_loop else 1
             activity = f'{active_role} plant Loop {next_loop}'
-    elif status in ('recovering', 'degraded', 'resumeable', 'blocked'):
+    elif status in ('recovering', 'degraded', 'resumeable', 'blocked', 'paused'):
         project_state = status
         activity_map = {
             'recovering': 'Recovery läuft',
             'degraded': 'Lauf nur eingeschränkt stabil',
             'resumeable': 'Lauf kann vom letzten sicheren Punkt fortgesetzt werden',
             'blocked': 'Blocker erkannt',
+            'paused': 'Lauf ist kontrolliert pausiert',
         }
         activity = activity_map.get(status, status)
     elif latest_loop:
@@ -701,6 +704,9 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
         txt.append(f"Watchdog startet: {', '.join(watchdog['starting'])}\n", style='yellow')
     if watchdog.get('slow'):
         txt.append(f"Watchdog langsam: {', '.join(watchdog['slow'])}\n", style='yellow')
+    pause = watchdog.get('pause') or {}
+    if pause.get('requested'):
+        txt.append(f"Pause angefordert: {pause.get('reason') or '-'}\n", style='yellow')
     if watchdog.get('recovering'):
         txt.append(f"Recovery aktiv: {', '.join(watchdog['recovering'])}\n", style='yellow')
     if watchdog.get('degraded'):
@@ -721,7 +727,7 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
             f"Auto-Recovery: {recommendation.get('action', '-')} {recommendation.get('actor', '')} loop={recommendation.get('loop', '-')}\n",
             style='dim',
         )
-    if state.get('status') == 'resumeable':
+    if state.get('status') in ('resumeable', 'paused'):
         txt.append('Resume: letzter sichere Punkt verfügbar\n', style='bold yellow')
     if snap['goal']:
         txt.append(f"Ziel: {snap['goal']}\n", style='dim')
@@ -862,6 +868,7 @@ def _help_panel() -> Panel:
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- W startet den ersten Code-Lauf mit Warm-up-Cache\n')
     txt.append('- R startet einen Code-Lauf mit Warm-up-Refresh\n')
+    txt.append('- P fordert eine kontrollierte Pause am nächsten sicheren Stage-Übergang an\n')
     txt.append('- E startet die vom Supervisor empfohlene Recovery-Aktion automatisch\n')
     txt.append('- e resume  y retry actor  l restart loop\n')
     txt.append('- c config  u update  n uninstall\n')
@@ -872,10 +879,10 @@ def _help_panel() -> Panel:
     txt.append('- y startet gezielt Boss, Coder oder Verifier eines Loops erneut\n')
     txt.append('- l startet den gewaehlten Loop komplett neu ab Boss-Dispatch\n')
     txt.append('- b startet nur die Boss-tmux-Session, ohne Code-Loop\n')
-    txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session\n')
+    txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session hart\n')
     txt.append('- a attach  b boss start  x stop run/boss\n')
     txt.append('- d doctor  s status  G git menu\n')
-    txt.append('- : palette, z.B. `code 2`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
+    txt.append('- : palette, z.B. `code 2`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
@@ -885,7 +892,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[W]warmup-run [R]warmup-refresh [E]auto-recover [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[W]warmup-run [R]warmup-refresh [P]pause [E]auto-recover [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -1255,7 +1262,8 @@ def _actions_panel() -> Panel:
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
     txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
-    txt.append('[E] auto-recover  [e] resume safe point  [y] retry actor  [l] restart loop\n')
+    txt.append('[P] pause request  [E] auto-recover  [e] resume safe point\n')
+    txt.append('[y] retry actor  [l] restart loop\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
@@ -1309,6 +1317,15 @@ def _start_code_run(max_loops: int, warmup_mode: str = 'off') -> tuple[str, int 
 def _start_resume_run(max_loops: int = 1) -> tuple[str, int | None]:
     loops = max(1, max_loops)
     return _run_bg(['python3', '-m', 'coder.orchestrator', 'resume', '--no-live', '--max-loops', str(loops)], cwd=_repo_root())
+
+
+def _request_pause_run(reason: str = '') -> tuple[str, int]:
+    cmd = ['python3', '-m', 'coder.orchestrator', 'pause']
+    if reason.strip():
+        cmd.extend(['--reason', reason.strip()])
+    rc, out = _run_capture(cmd, cwd=_repo_root())
+    line = out.splitlines()[-1] if out.strip() else 'pause requested'
+    return line, rc
 
 
 def _start_auto_recover(max_loops: int = 1) -> tuple[str, int | None]:
@@ -1491,7 +1508,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops|warmup|warmup-refresh],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops|warmup|warmup-refresh],pause [reason],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1530,6 +1547,8 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=_repo_root(), title='Doctor'), {})
     if action == 'status':
         return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root(), title='Status'), {})
+    if action == 'pause':
+        return (*_request_pause_run(arg), {})
     if action == 'attach':
         if shutil.which('tmux') is None:
             return (*_tmux_missing(), {})
@@ -1865,6 +1884,11 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _start_code_run(loops, warmup_mode='refresh')
                     last_action='warmup refresh run'; last_rc=0 if rc is None else rc
                     toast_msg = f'Warm-up refresh run requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'P':
+                    reason = _prompt_line(live, fd, old, 'Pause-Grund (optional)', '')
+                    status_msg, rc = _request_pause_run(reason)
+                    last_action='pause'; last_rc=rc
+                    toast_msg = 'Pause requested'; toast_ts = time.time()
                 elif ch == 'E':
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Auto-Recovery', '1')
                     try:

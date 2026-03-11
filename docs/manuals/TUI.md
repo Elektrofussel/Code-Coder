@@ -76,6 +76,7 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `w`: startet den kompletten `coder code`-Lauf im Hintergrund
 - `W`: startet `coder code --warmup`
 - `R`: startet `coder code --warmup-refresh`
+- `P`: fordert `coder pause` an
 - `E`: startet `coder recover`
 - `e`: startet `coder resume`
 - `y`: startet gezielt `coder retry boss|coder|verifier`
@@ -88,6 +89,7 @@ Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
 - `W` startet zuerst den Warm-up-Handshake und danach den Lauf
 - `R` erzwingt einen frischen Warm-up-Handshake und startet danach den Lauf
+- `P` fordert eine kontrollierte Pause an, die am naechsten sicheren Stage-Uebergang greift
 - `E` laesst den Supervisor automatisch zwischen `resume`, `retry` und `restart-loop` entscheiden
 - `e` setzt vom letzten sicheren Punkt fort
 - `y` startet gezielt Boss, Coder oder Verifier eines Loops erneut
@@ -157,6 +159,7 @@ Bei Recovery-Faellen:
 Wichtige Statuswerte:
 - `idle`: aktuell kein aktiver Lauf
 - `running`: ein Run arbeitet
+- `paused`: der Run wurde kontrolliert an einem sicheren Punkt angehalten
 - `blocked`: der Boss oder Verifier hat einen Blocker erkannt
 - `done`: das Projekt oder aktuelle Ziel ist abgeschlossen
 - `stale`: alter Laufstatus ohne aktiven Prozess, wurde durch Recovery erkannt

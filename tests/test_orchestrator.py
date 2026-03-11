@@ -28,6 +28,7 @@ from coder.orchestrator import (
     load_current_run,
     load_recovery_history,
     load_resume_points_state,
+    load_pause_request_state,
     load_supervisor_state,
     normalize_review_result,
     protocol_path,
@@ -45,6 +46,7 @@ from coder.orchestrator import (
     extract_json,
     record_resume_checkpoint,
     record_recovery_event,
+    request_pause_run,
     verifier_recovery_policy,
     watchdog_snapshot,
     workspace_snapshot_text,
@@ -78,7 +80,7 @@ class OrchestratorHelpersTest(TestCase):
     def test_bash_completion_script_lists_core_commands(self) -> None:
         script = bash_completion_script()
         self.assertIn('complete -F _coder_completion coder', script)
-        self.assertIn('setup init run code recover resume retry restart-loop uninstall update config', script)
+        self.assertIn('setup init run code recover pause resume retry restart-loop uninstall update config', script)
         self.assertIn('completion)', script)
 
     def test_build_parser_help_explains_completion_and_setup(self) -> None:
@@ -471,6 +473,31 @@ line 2",
         self.assertEqual(snap['slowActors'], ['codex'])
         self.assertEqual(snap['actors']['codex']['supervisorStatus'], 'slow')
 
+    def test_supervisor_snapshot_surfaces_paused_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps(
+                    {
+                        'runId': 'run-paused',
+                        'pid': 123,
+                        'status': 'paused',
+                        'pausedAt': '2026-03-11T12:00:00',
+                        'pauseReason': 'Testpause',
+                        'projectRoot': str(root),
+                        'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                    }
+                ),
+                encoding='utf-8',
+            )
+            with patch('coder.orchestrator.get_state', return_value={'status': 'paused', 'projectRoot': str(root), 'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'runId': 'run-paused'}):
+                snap = supervisor_snapshot(root, cfg={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}}, persist=True)
+
+        self.assertEqual(snap['state']['status'], 'paused')
+        self.assertTrue(snap['pause']['requested'])
+        self.assertEqual(snap['pause']['reason'], 'Testpause')
+
     def test_resume_checkpoints_survive_supervisor_persist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -494,6 +521,22 @@ line 2",
         self.assertEqual(history['lastEvent']['action'], 'retry_compact')
         self.assertEqual(history['lastEvent']['loop'], 1)
         self.assertEqual(event['outcome'], 'recovering')
+
+    def test_request_pause_run_persists_request(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps({'runId': 'run-pause', 'status': 'running'}),
+                encoding='utf-8',
+            )
+
+            request_pause_run(root, reason='Bitte kurz anhalten', requested_by='test')
+            pause = load_pause_request_state(root)
+
+        self.assertEqual(pause['runId'], 'run-pause')
+        self.assertEqual(pause['requestedBy'], 'test')
+        self.assertEqual(pause['reason'], 'Bitte kurz anhalten')
 
     def test_resolve_runtime_recovery_action_for_resume_after_coder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

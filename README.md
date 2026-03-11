@@ -106,6 +106,7 @@ coder code
 coder code --warmup
 coder code --warmup-refresh
 coder recover
+coder pause --reason "kurz anhalten"
 coder resume
 coder retry verifier --loop 2
 coder restart-loop --loop 2
@@ -779,6 +780,7 @@ Shortcuts in TUI:
 - `w` = startet den kompletten `coder code`-Lauf im Hintergrund
 - `W` = startet `coder code --warmup`
 - `R` = startet `coder code --warmup-refresh`
+- `P` = fordert eine kontrollierte Pause am nächsten sicheren Stage-Übergang an
 - `E` = Supervisor waehlt automatisch `resume`, `retry` oder `restart-loop`
 - `e` = setzt vom letzten sicheren Punkt fort
 - `y` = startet gezielt Boss, Coder oder Verifier eines Loops erneut

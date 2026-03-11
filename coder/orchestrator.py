@@ -24,6 +24,7 @@ CURRENT_RUN_FILE = 'current_run.json'
 SUPERVISOR_FILE = 'supervisor_state.json'
 RESUME_POINTS_FILE = 'resume_points.json'
 RECOVERY_HISTORY_FILE = 'recovery_history.json'
+PAUSE_REQUEST_FILE = 'pause_request.json'
 RUNS_DIR = 'runs'
 PROTOCOL_BASE = 'Projekt-Plan'
 PROTOCOL_ROTATE_BYTES = 1_000_000
@@ -42,6 +43,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
     'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
     'recover': ['--max-loops', '--no-agents', '--no-live', '--dry-run', '-h', '--help'],
+    'pause': ['--reason', '-h', '--help'],
     'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'retry': ['boss', 'coder', 'verifier', '--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'restart-loop': ['--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
@@ -190,6 +192,14 @@ def build_parser() -> argparse.ArgumentParser:
     s_resume.add_argument('--max-loops', type=int, default=1, help='Wie viele Loops ab dem Resume-Punkt maximal laufen sollen.')
     s_resume.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
     s_resume.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+
+    s_pause = sub.add_parser(
+        'pause',
+        help='Fordert eine kontrollierte Pause des aktuellen Runs an.',
+        description='Setzt ein Pause-Request, das am nächsten sicheren Stage-Übergang angewendet wird.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_pause.add_argument('--reason', default='', help='Optionaler Grund fuer die Pause.')
 
     s_retry = sub.add_parser(
         'retry',
@@ -1164,6 +1174,10 @@ def recovery_history_path(project_root: Path) -> Path:
     return project_root / '.coder' / RECOVERY_HISTORY_FILE
 
 
+def pause_request_path(project_root: Path) -> Path:
+    return project_root / '.coder' / PAUSE_REQUEST_FILE
+
+
 def load_resume_points_state(project_root: Path) -> dict:
     path = resume_points_path(project_root)
     if not path.exists():
@@ -1294,6 +1308,100 @@ def record_recovery_event(
     history['updatedAt'] = event['ts']
     save_recovery_history(project_root, history)
     return event
+
+
+def supervisor_mark_run(project_root: Path, status: str, **fields: object) -> dict:
+    current = load_current_run(project_root)
+    updated = dict(current)
+    updated['status'] = status
+    for key, value in fields.items():
+        updated[key] = value
+    save_current_run(project_root, updated)
+    return updated
+
+
+def supervisor_mark_actor(
+    project_root: Path,
+    actor: str,
+    phase: str,
+    status: str,
+    *,
+    timeout_s: int = 0,
+    detail: str = '',
+    recovery: str = '',
+    retries: int = 0,
+) -> None:
+    watchdog_mark(
+        project_root,
+        actor,
+        phase,
+        status,
+        timeout_s=timeout_s,
+        detail=detail,
+        recovery=recovery,
+        retries=retries,
+    )
+
+
+def load_pause_request_state(project_root: Path) -> dict:
+    path = pause_request_path(project_root)
+    if not path.exists():
+        return {'runId': '', 'requestedAt': '', 'requestedBy': '', 'reason': '', 'appliedAt': ''}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault('runId', '')
+    data.setdefault('requestedAt', '')
+    data.setdefault('requestedBy', '')
+    data.setdefault('reason', '')
+    data.setdefault('appliedAt', '')
+    return data
+
+
+def save_pause_request_state(project_root: Path, data: dict) -> None:
+    path = pause_request_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        'runId': str(data.get('runId') or ''),
+        'requestedAt': str(data.get('requestedAt') or ''),
+        'requestedBy': str(data.get('requestedBy') or ''),
+        'reason': str(data.get('reason') or '')[:300],
+        'appliedAt': str(data.get('appliedAt') or ''),
+    }
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding='utf-8')
+    _write_current_run_copy(project_root, f'.coder/{PAUSE_REQUEST_FILE}', text + '\n')
+
+
+def clear_pause_request(project_root: Path) -> None:
+    path = pause_request_path(project_root)
+    if path.exists():
+        try:
+            path.unlink()
+        except Exception:
+            save_pause_request_state(project_root, {'runId': '', 'requestedAt': '', 'requestedBy': '', 'reason': '', 'appliedAt': ''})
+
+
+def request_pause_run(project_root: Path, reason: str = '', requested_by: str = 'cli') -> dict:
+    current = load_current_run(project_root)
+    payload = {
+        'runId': str(current.get('runId') or ''),
+        'requestedAt': ts(),
+        'requestedBy': requested_by,
+        'reason': (reason or '').strip()[:300],
+        'appliedAt': '',
+    }
+    save_pause_request_state(project_root, payload)
+    append_protocol(
+        project_root,
+        'system',
+        'pause-requested',
+        f"requested_by={payload['requestedBy']}\nreason={payload['reason'] or '-'}",
+    )
+    return payload
 
 
 def load_supervisor_state(project_root: Path) -> dict:
@@ -1634,9 +1742,86 @@ def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) ->
         run_meta['finishedAt'] = finished_at
         run_meta['stoppedPids'] = sorted(set(killed))[:20]
         save_current_run(project_root, run_meta)
+    clear_pause_request(project_root)
     if project_root.exists():
         supervisor_snapshot(project_root, cfg=cfg, persist=True)
     return {'projectRoot': str(project_root), 'killedPids': sorted(set(killed))}
+
+
+def maybe_apply_pause_request(
+    project_root: Path,
+    cfg: dict,
+    roles: dict,
+    run_meta: dict,
+    *,
+    stage: str,
+    loop: int,
+) -> bool:
+    pause = load_pause_request_state(project_root)
+    if not pause.get('requestedAt'):
+        return False
+    paused_at = ts()
+    reason = str(pause.get('reason') or '').strip()
+    detail = f'Pause vor {stage} in Loop {loop}' if loop else f'Pause vor {stage}'
+    note = reason or detail
+    pause['appliedAt'] = paused_at
+    save_pause_request_state(project_root, pause)
+    append_protocol(
+        project_root,
+        'system',
+        'run-paused',
+        f"stage={stage}\nloop={loop or '-'}\nreason={note}",
+    )
+    record_recovery_event(
+        project_root,
+        'supervisor',
+        f'pause-{stage}',
+        'pause',
+        'paused',
+        detail=note,
+        loop=loop,
+    )
+    _mark_watchdog_terminal(project_root, 'paused', f'Lauf pausiert: {note}')
+    run_meta['status'] = 'paused'
+    run_meta['finishedAt'] = paused_at
+    run_meta['pausedAt'] = paused_at
+    run_meta['pauseReason'] = note
+    save_current_run(project_root, run_meta)
+    set_state({
+        'status': 'paused',
+        'finished': paused_at,
+        'projectRoot': str(project_root),
+        'roles': roles,
+        'runId': run_meta['runId'],
+        'pauseReason': note,
+    })
+    clear_pause_request(project_root)
+    supervisor_snapshot(project_root, cfg=cfg, persist=True)
+    print(f'Run pausiert in: {project_root}')
+    return True
+
+
+def pause_run(reason: str = '') -> None:
+    cfg = load_cfg()
+    state = reconcile_runtime_state(cfg, repair=True)
+    project_root = Path(
+        state.get('projectRoot')
+        or cfg.get('lastProjectRoot')
+        or cfg.get('workspace', '/root')
+    ).expanduser().resolve()
+    if not project_root.exists():
+        raise SystemExit(f'Projekt-Root nicht gefunden: {project_root}')
+    current = load_current_run(project_root)
+    current_status = str((current.get('status') or state.get('status') or 'idle')).lower()
+    if current_status == 'paused':
+        print(f'Run ist bereits pausiert: {project_root}')
+        return
+    active_run = current_status in ('running', 'warmup', 'recovering', 'degraded') or bool(state.get('runPid'))
+    if not active_run:
+        raise SystemExit('Kein aktiver Run gefunden, der pausiert werden kann.')
+    payload = request_pause_run(project_root, reason=reason, requested_by='cli')
+    supervisor_snapshot(project_root, cfg=cfg, persist=True)
+    print(f"Pause angefordert fuer: {project_root} | reason={payload.get('reason') or '-'}")
 
 
 def watchdog_path(project_root: Path) -> Path:
@@ -2171,7 +2356,7 @@ def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> di
         safe_point = 'none'
 
     run_status = str(run_meta.get('status', '')).lower()
-    resumeable = run_status in ('stale', 'blocked', 'recovering')
+    resumeable = run_status in ('stale', 'blocked', 'recovering', 'paused')
     reason = str(run_meta.get('staleReason') or '')
     if run_status == 'running':
         pid = int(run_meta.get('pid') or 0)
@@ -2212,6 +2397,8 @@ def _supervisor_run_status(state: dict, run_meta: dict, actor_states: list[str],
         return 'finished'
     if run_meta.get('status') == 'stopped':
         return 'stopped'
+    if run_meta.get('status') == 'paused' or base == 'paused':
+        return 'paused'
     if run_meta.get('status') == 'stale' or resume.get('resumeable'):
         return 'resumeable'
     if base == 'warmup':
@@ -2242,7 +2429,11 @@ def build_supervisor_state(
     watch = watch or watchdog_snapshot(project_root)
     loop_state = load_loop_state(project_root)
     recovery = load_recovery_history(project_root)
+    pause = load_pause_request_state(project_root)
     roles = run_meta.get('roles') or state.get('roles') or cfg.get('roles', {})
+    pause_requested = bool(pause.get('requestedAt'))
+    pause_reason = str(pause.get('reason') or run_meta.get('pauseReason') or '')
+    pause_applied_at = str(pause.get('appliedAt') or run_meta.get('pausedAt') or '')
 
     actors: dict[str, dict] = {}
     active: list[str] = []
@@ -2316,6 +2507,13 @@ def build_supervisor_state(
             'lastDecision': recovery.get('lastEvent') or {},
             'events': list(recovery.get('events') or [])[-10:],
         },
+        'pause': {
+            'requested': pause_requested or str(run_meta.get('status') or '').lower() == 'paused',
+            'requestedAt': str(pause.get('requestedAt') or pause_applied_at),
+            'requestedBy': str(pause.get('requestedBy') or ''),
+            'reason': pause_reason,
+            'appliedAt': pause_applied_at,
+        },
         'resume': resume,
         'loopState': {
             'lastLoop': int(loop_state.get('last_loop', 0) or 0),
@@ -2343,6 +2541,7 @@ def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bo
             'blockedActors': [],
             'watchdog': {'updatedAt': '', 'lastRecovery': ''},
             'recovery': {'updatedAt': '', 'lastDecision': {}, 'events': []},
+            'pause': {'requested': False, 'requestedAt': '', 'requestedBy': '', 'reason': '', 'appliedAt': ''},
             'resume': {'runId': '', 'latestLoop': 0, 'safePoint': 'none', 'resumeable': False, 'reason': '', 'pendingItems': [], 'lastReviewStatus': '', 'checkpoints': []},
             'loopState': {'lastLoop': 0, 'pendingItems': []},
         }
@@ -3606,6 +3805,7 @@ def run(
 
     roles = cfg['roles']
     reconcile_runtime_state(cfg, repair=True)
+    clear_pause_request(project_root)
     run_meta = prepare_run_workspace(project_root, roles, max_loops, initial_loop_state=seed_loop_state)
     if warmup_refresh:
         warmup = True
@@ -3688,6 +3888,8 @@ def run(
         i = int(start_loop)
         final_loop = int(start_loop) + max(0, int(max_loops)) - 1
         while i <= final_loop:
+            if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='dispatch', loop=i):
+                return
             loop_resume_stage = loop_resume_stage_map.get(i, 'dispatch')
             loop_cached_artifacts = dict(loop_cached_artifacts_map.get(i) or {})
             open_items = loop_state.get('pending_items', []) or []
@@ -3766,6 +3968,8 @@ def run(
                         continue
                 break
             record_resume_checkpoint(project_root, run_meta, i, 'after_dispatch', status=dispatch_status or 'ok', detail=dispatch_json.get('summary') or '', pending_items=open_items)
+            if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='coder', loop=i):
+                return
 
             coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json, open_items, warmup_profiles=warmup_profiles)
             write_handoff(
@@ -3809,6 +4013,8 @@ def run(
                 detail=str((coder_json or {}).get('summary') or (coder_json or {}).get('notes') or ''),
                 pending_items=open_items,
             )
+            if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='verifier', loop=i):
+                return
 
             write_handoff(
                 project_root,
@@ -3852,6 +4058,8 @@ def run(
                 pending_items=open_items,
                 review_status=str((verifier_json or {}).get('status') or '').lower(),
             )
+            if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='review', loop=i):
+                return
 
             review_prompt = build_boss_review_prompt(
                 plan,
@@ -3991,6 +4199,8 @@ def status() -> None:
                 ('recovering', ', '.join(snap.get('recoveringActors') or []) or '-'),
                 ('degraded', ', '.join(snap.get('degradedActors') or []) or '-'),
                 ('stuck', ', '.join(snap.get('stuckActors') or []) or '-'),
+                ('pauseRequested', str((snap.get('pause') or {}).get('requested') or False)),
+                ('pauseReason', str((snap.get('pause') or {}).get('reason') or '-')),
                 ('lastRecovery', str((snap.get('watchdog') or {}).get('lastRecovery') or '-')),
                 ('lastDecision', str(((snap.get('recovery') or {}).get('lastDecision') or {}).get('action') or '-')),
                 ('resumeable', str((snap.get('resume') or {}).get('resumeable') or False)),
@@ -4097,6 +4307,8 @@ def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
             hints.append('Agent läuft auffällig langsam: `coder tui` prüfen, ggf. Auto-Recovery mit `E` oder CLI `coder recover` nutzen.')
         elif issue.startswith('watchdog.'):
             hints.append('Watchdog prüfen: `coder status` oder `coder tui`; bei hängendem Boss ggf. `coder stop` und danach `coder code` neu starten.')
+        elif issue == 'supervisor pause requested':
+            hints.append('Pause ist angefordert: auf sicheren Stage-Übergang warten oder danach mit `coder resume` bzw. in der TUI `e` fortsetzen.')
         elif issue.startswith('supervisor.recover suggest '):
             hints.append('Supervisor-Empfehlung ausführen: `coder recover` oder direkt in der TUI `E` für Auto-Recovery nutzen.')
         elif issue.startswith('config missing'):
@@ -4196,6 +4408,9 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         print(f"supervisor.recovering: {', '.join(w_snap['recoveringActors']) if w_snap['recoveringActors'] else '-'}")
         print(f"supervisor.degraded: {', '.join(w_snap['degradedActors']) if w_snap['degradedActors'] else '-'}")
         print(f"supervisor.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
+        print(f"supervisor.pauseRequested: {(w_snap.get('pause') or {}).get('requested', False)}")
+        if (w_snap.get('pause') or {}).get('reason'):
+            print(f"supervisor.pauseReason: {(w_snap.get('pause') or {}).get('reason')}")
         if (w_snap.get('watchdog') or {}).get('lastRecovery'):
             print(f"supervisor.lastRecovery: {(w_snap.get('watchdog') or {}).get('lastRecovery')}")
         last_decision = (w_snap.get('recovery') or {}).get('lastDecision') or {}
@@ -4213,6 +4428,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             warnings.append(f'missing verifier_log: {v_log}')
         for actor in w_snap['stuckActors']:
             issues.append(f'watchdog.{actor} stuck')
+        if (w_snap.get('pause') or {}).get('requested'):
+            warnings.append('supervisor pause requested')
         for actor in w_snap.get('slowActors', []):
             warnings.append(f'watchdog.{actor} slow')
         for actor in w_snap.get('degradedActors', []):
@@ -4388,6 +4605,8 @@ def main() -> None:
         ); return
     if a.cmd == 'recover':
         recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return
+    if a.cmd == 'pause':
+        pause_run(a.reason); return
     if a.cmd == 'resume':
         resume_run(a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'retry':
