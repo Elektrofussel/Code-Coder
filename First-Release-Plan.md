@@ -374,3 +374,9 @@ Der nächste sinnvolle Schritt ist:
 1. Phase 1 in konkrete technische Arbeitspakete zerlegen
 2. Supervisor-/Recovery-Zustandsmodell definieren
 3. danach direkt Milestone 1.1 implementieren
+
+## Konkrete Folgeplanung
+
+Für den direkten Einstieg in die Umsetzung von Phase 1 / Milestone 1.1 siehe:
+
+- [docs/roadmap/PHASE_1_M1_SUPERVISOR.md](/root/Code-Coder/docs/roadmap/PHASE_1_M1_SUPERVISOR.md)
