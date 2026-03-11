@@ -103,12 +103,15 @@ coder uninstall --wizard
 coder completion bash
 coder init Projekt.md
 coder code
+coder code --warmup
+coder code --warmup-refresh
 ```
 
 Optional ohne Live-Einstieg:
 ```bash
 coder init Projekt.md --no-live
 coder code --no-live
+coder code --warmup --no-live
 ```
 
 Config inkl. Secrets exportieren/importieren:
@@ -539,8 +542,13 @@ coder uninstall --wizard
 ```bash
 coder code [--max-loops 3] [--no-agents] [--no-live]
 coder run  [--max-loops 3] [--no-agents] [--no-live]
+coder code --warmup
+coder code --warmup-refresh
 ```
 - führt pro Loop den Ablauf Boss Dispatch → Coder → Verifier → Boss Review aus
+- optionaler Warm-up-Handshake: der Boss erfragt vor dem Lauf strukturiert, wie Coder, Verifier und Fallback am besten angesteuert werden
+- `--warmup` nutzt vorhandene Handshakes aus Cache und ergänzt fehlende Profile
+- `--warmup-refresh` erzwingt neue Handshakes und aktualisiert den Cache global unter `/opt/code-coder/.coder/agent-handshakes/` sowie im Workspace unter `.coder/agent-handshakes/`
 - nutzt bei Coder-Fehlern optional den konfigurierten Fallback-Coder `zai`
 - schreibt alle Outputs nach `.coder/`
 - schreibt zusätzlich pro Loop Handoff-Dateien und `loop_state.json` für offene Fixes und Verlauf
@@ -765,6 +773,8 @@ Shortcuts in TUI:
 - `G` = Git / Gitea Menü
 - `h` = Hilfe-Seite
 - `w` = startet den kompletten `coder code`-Lauf im Hintergrund
+- `W` = startet `coder code --warmup`
+- `R` = startet `coder code --warmup-refresh`
 - `b` = startet nur die Boss-tmux-Session, ohne Coding-Loop
 - `a` = an die laufende Boss-tmux-Session anhängen
 - `x` = stoppt den aktuellen Code-Lauf und beendet die Boss-tmux-Session

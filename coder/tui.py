@@ -602,6 +602,10 @@ def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
     elif review_status == 'blocked' or verifier_status == 'blocked' or coder_status == 'blocked':
         project_state = 'blocked'
         activity = 'Blocker erkannt'
+    elif status == 'warmup':
+        project_state = 'warmup'
+        active_role = roles.get('boss', '-')
+        activity = f'{active_role} fuehrt Agent-Warm-up aus'
     elif status == 'running':
         project_state = 'running'
         if dispatch_loop > coder_loop:
@@ -790,13 +794,17 @@ def _help_panel() -> Panel:
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
     txt.append('- g setup  i init  w code-run\n')
+    txt.append('- W startet den ersten Code-Lauf mit Warm-up-Cache\n')
+    txt.append('- R startet einen Code-Lauf mit Warm-up-Refresh\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- w startet den kompletten Boss->Coder->Verifier-Lauf im Hintergrund\n')
+    txt.append('- W startet zuerst den Boss-Agent-Warm-up und danach den Run\n')
+    txt.append('- R erzwingt einen frischen Warm-up-Handshake fuer alle aktiven Agenten\n')
     txt.append('- b startet nur die Boss-tmux-Session, ohne Code-Loop\n')
     txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session\n')
     txt.append('- a attach  b boss start  x stop run/boss\n')
     txt.append('- d doctor  s status  G git menu\n')
-    txt.append('- : palette, z.B. `code 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
+    txt.append('- : palette, z.B. `code 2`, `code warmup 1`, `warmup-refresh 1`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
@@ -806,7 +814,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[W]warmup-run [R]warmup-refresh [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -1166,6 +1174,7 @@ def _actions_panel() -> Panel:
     txt = Text()
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
+    txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
@@ -1187,10 +1196,30 @@ def _parse_palette_command(cmd: str) -> tuple[str, str]:
     return (aliases.get(head, head), tail)
 
 
-def _start_code_run(max_loops: int) -> tuple[str, int | None]:
+def _parse_code_run_args(arg: str) -> tuple[int, str]:
+    loops = 1
+    warmup_mode = 'off'
+    for token in arg.split():
+        low = token.lower()
+        if low == 'warmup':
+            warmup_mode = 'warmup'
+            continue
+        if low in ('warmup-refresh', 'warmup_refresh', 'refresh'):
+            warmup_mode = 'refresh'
+            continue
+        loops = int(token)
+    return loops, warmup_mode
+
+
+def _start_code_run(max_loops: int, warmup_mode: str = 'off') -> tuple[str, int | None]:
     loops = max(1, max_loops)
+    cmd = ['python3', '-m', 'coder.orchestrator', 'code', '--no-live', '--max-loops', str(loops)]
+    if warmup_mode == 'warmup':
+        cmd.append('--warmup')
+    elif warmup_mode == 'refresh':
+        cmd.append('--warmup-refresh')
     return _run_bg(
-        ['python3', '-m', 'coder.orchestrator', 'code', '--no-live', '--max-loops', str(loops)],
+        cmd,
         cwd=_repo_root(),
     )
 
@@ -1356,7 +1385,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops|warmup|warmup-refresh],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1426,13 +1455,25 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
             return (*_run_git_action(live, fd, old, project_root, 'history'), {})
         return ('unknown git action', 1, {})
     if action == 'code':
-        loops = 1
-        if arg:
-            try:
-                loops = int(arg)
-            except Exception:
-                return ('invalid code loop count', 1, {})
-        m, rc = _start_code_run(loops)
+        try:
+            loops, warmup_mode = _parse_code_run_args(arg)
+        except Exception:
+            return ('invalid code arguments', 1, {})
+        m, rc = _start_code_run(loops, warmup_mode=warmup_mode)
+        return (m, rc, {})
+    if action == 'warmup':
+        try:
+            loops = max(1, int(arg)) if arg else 1
+        except Exception:
+            return ('invalid warmup loop count', 1, {})
+        m, rc = _start_code_run(loops, warmup_mode='warmup')
+        return (m, rc, {})
+    if action in ('warmup-refresh', 'warmup_refresh'):
+        try:
+            loops = max(1, int(arg)) if arg else 1
+        except Exception:
+            return ('invalid warmup-refresh loop count', 1, {})
+        m, rc = _start_code_run(loops, warmup_mode='refresh')
         return (m, rc, {})
     return (f'unknown command: {action}', 1, {})
 
@@ -1664,6 +1705,28 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _start_code_run(loops)
                     last_action='code run'; last_rc=0 if rc is None else rc
                     toast_msg = f'Code run requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'W':
+                    raw = _prompt_line(live, fd, old, 'Max loops fuer Warm-up Run', '1')
+                    try:
+                        loops = max(1, int(raw))
+                    except Exception:
+                        status_msg = 'ungueltige loop-Anzahl'
+                        last_action='warmup run'; last_rc=1
+                        continue
+                    status_msg, rc = _start_code_run(loops, warmup_mode='warmup')
+                    last_action='warmup run'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Warm-up run requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'R':
+                    raw = _prompt_line(live, fd, old, 'Max loops fuer Warm-up Refresh Run', '1')
+                    try:
+                        loops = max(1, int(raw))
+                    except Exception:
+                        status_msg = 'ungueltige loop-Anzahl'
+                        last_action='warmup refresh run'; last_rc=1
+                        continue
+                    status_msg, rc = _start_code_run(loops, warmup_mode='refresh')
+                    last_action='warmup refresh run'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Warm-up refresh run requested (loops={loops})'; toast_ts = time.time()
                 elif ch == 'a':
                     if shutil.which('tmux') is None:
                         status_msg, rc = _tmux_missing()

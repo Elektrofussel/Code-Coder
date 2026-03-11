@@ -64,9 +64,12 @@ Initialisiert den Workspace im Verzeichnis der `Projekt.md`.
 coder code
 coder code --max-loops 3
 coder code --no-live
+coder code --warmup
+coder code --warmup-refresh
 ```
 
 Startet den Boss-Coder-Verifier-Loop.
+Optional startet vorher ein strukturierter Warm-up-Handshake fuer Coder, Verifier und Fallback.
 
 ### `coder run`
 

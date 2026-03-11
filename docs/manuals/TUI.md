@@ -74,12 +74,16 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `g`: `coder setup --wizard`
 - `i`: `coder init --wizard`
 - `w`: startet den kompletten `coder code`-Lauf im Hintergrund
+- `W`: startet `coder code --warmup`
+- `R`: startet `coder code --warmup-refresh`
 - `c`: `coder config --wizard`
 - `u`: `coder update --wizard`
 - `n`: `coder uninstall --wizard`
 
 Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
+- `W` startet zuerst den Warm-up-Handshake und danach den Lauf
+- `R` erzwingt einen frischen Warm-up-Handshake und startet danach den Lauf
 - `b` startet nur die Boss-Session
 - `a` haengt sich an die Boss-Session
 - `x` stoppt den aktuellen Run und die Boss-Session

@@ -18,6 +18,7 @@ from coder.tui import (
     _humanize_protocol,
     _humanize_verifier,
     _mask_token,
+    _parse_code_run_args,
     _parse_palette_command,
     _pipeline_snapshot,
     _read_key,
@@ -51,6 +52,12 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertEqual(_parse_palette_command('setup'), ('setup', ''))
         self.assertEqual(_parse_palette_command('focus verifier'), ('focus', 'verifier'))
 
+    def test_parse_code_run_args_understands_warmup_modes(self) -> None:
+        self.assertEqual(_parse_code_run_args('2'), (2, 'off'))
+        self.assertEqual(_parse_code_run_args('warmup 3'), (3, 'warmup'))
+        self.assertEqual(_parse_code_run_args('warmup-refresh 1'), (1, 'refresh'))
+        self.assertEqual(_parse_code_run_args('refresh 4'), (4, 'refresh'))
+
     @patch('coder.tui._run_bg', return_value=('started', None))
     def test_start_code_run_uses_no_live_command(self, run_bg_mock) -> None:
         msg, rc = _start_code_run(2)
@@ -58,6 +65,16 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertEqual((msg, rc), ('started', None))
         cmd = run_bg_mock.call_args.args[0]
         self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'code', '--no-live', '--max-loops', '2'])
+
+    @patch('coder.tui._run_bg', return_value=('started', None))
+    def test_start_code_run_supports_warmup_modes(self, run_bg_mock) -> None:
+        _start_code_run(1, warmup_mode='warmup')
+        warmup_cmd = run_bg_mock.call_args.args[0]
+        self.assertIn('--warmup', warmup_cmd)
+
+        _start_code_run(1, warmup_mode='refresh')
+        refresh_cmd = run_bg_mock.call_args.args[0]
+        self.assertIn('--warmup-refresh', refresh_cmd)
 
     def test_build_auth_url_injects_oauth2_token(self) -> None:
         url = _build_auth_url('https://git.example.com/user/repo.git', 'secret-token')

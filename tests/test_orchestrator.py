@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+import json
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -8,13 +9,18 @@ from coder.orchestrator import (
     append_protocol,
     bash_completion_script,
     build_verifier_prompt,
+    build_warmup_prompt,
     build_parser,
     classify_provider_issue,
     collect_pending_items,
+    _agent_spec_fingerprint,
+    ensure_warmup_profiles,
     export_config_bundle,
     doctor_exit_code,
     doctor_suggestions,
     import_config_bundle,
+    load_warmup_profile,
+    load_warmup_profiles,
     load_current_run,
     normalize_review_result,
     protocol_path,
@@ -22,12 +28,15 @@ from coder.orchestrator import (
     prepare_run_workspace,
     provider_probe,
     reconcile_runtime_state,
+    render_warmup_record,
     run_verifier_with_retry,
     role_validation_error,
     stop_active_run,
     extract_json,
     watchdog_snapshot,
     workspace_snapshot_text,
+    global_warmup_dir,
+    workspace_warmup_dir,
 )
 from coder.adapters import AgentSpec
 
@@ -77,6 +86,9 @@ class OrchestratorHelpersTest(TestCase):
         setup_help = parser._subparsers._group_actions[0].choices['setup'].format_help()
         self.assertIn('interaktiv ein', setup_help)
         self.assertIn('--wizard', setup_help)
+        run_help = parser._subparsers._group_actions[0].choices['run'].format_help()
+        self.assertIn('--warmup', run_help)
+        self.assertIn('--warmup-refresh', run_help)
 
     def test_role_validation_allows_zai_coder(self) -> None:
         roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}
@@ -111,6 +123,12 @@ line 2",
         parsed = extract_json(text)
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed['status'], 'done')
+
+    def test_build_warmup_prompt_mentions_read_only_handshake(self) -> None:
+        prompt = build_warmup_prompt({'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'coder', 'codex', 1)
+        self.assertIn('WARM-UP HANDSHAKE', prompt)
+        self.assertIn('Fuehre KEINE Shell-Kommandos aus', prompt)
+        self.assertIn('"role": "coder"', prompt)
 
     def test_classify_provider_issue_handles_plan_restriction(self) -> None:
         msg = 'Agent zai failed: http=429 Your current subscription plan does not yet include access to GLM-5'
@@ -253,6 +271,158 @@ line 2",
             lines = snapshot.splitlines()
 
         self.assertTrue(lines[0].startswith('- src/focus.py'))
+
+    @patch('coder.orchestrator.run_agent')
+    def test_ensure_warmup_profiles_persists_global_and_workspace_records(self, run_agent_mock) -> None:
+        run_agent_mock.side_effect = [
+            json.dumps({
+                'agent': 'codex',
+                'role': 'coder',
+                'role_understanding': 'Ich setze Code im Workspace um.',
+                'required_context': ['Ziel', 'Akzeptanzkriterien'],
+                'preferred_prompt_style': ['kurz', 'explizit'],
+                'required_artifacts': ['geaenderte Dateien', 'relevante Tests'],
+                'output_contract': {'format': 'json', 'required_fields': ['loop', 'status', 'changes', 'tests', 'summary', 'notes']},
+                'flags_or_runtime': ['json only'],
+                'limitations': ['keine vagen Ziele'],
+                'anti_patterns': ['riesige Kontextmengen'],
+                'suggested_timeout_sec': 120,
+                'ready': True,
+            }),
+            json.dumps({
+                'agent': 'minimax',
+                'role': 'verifier',
+                'role_understanding': 'Ich pruefe den echten Workspace.',
+                'required_context': ['geaenderte Dateien', 'Akzeptanzkriterien'],
+                'preferred_prompt_style': ['kompakt', 'dateifokussiert'],
+                'required_artifacts': ['coder output', 'workspace snapshot'],
+                'output_contract': {'format': 'json', 'required_fields': ['loop', 'status', 'must_fix', 'findings', 'risk_level', 'summary']},
+                'flags_or_runtime': ['kurze Prompts'],
+                'limitations': ['kein riesiger Snapshot'],
+                'anti_patterns': ['volle Repo-Dumps'],
+                'suggested_timeout_sec': 75,
+                'ready': True,
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            global_dir = root / 'global-handshakes'
+            prepare_run_workspace(root, {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 1)
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                    'codex': {'cmd': 'codex'},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1'},
+                },
+            }
+            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+                records = ensure_warmup_profiles(cfg, root, refresh=True)
+                workspace_record = load_warmup_profile(root, cfg, 'coder')
+                workspace_dir = workspace_warmup_dir(root)
+                self.assertIn('coder', records)
+                self.assertIn('verifier', records)
+                self.assertIsNotNone(workspace_record)
+                self.assertTrue((workspace_dir / 'coder__codex.json').exists())
+                self.assertTrue((workspace_dir / 'verifier__minimax.json').exists())
+                self.assertTrue((global_dir / 'coder__codex.json').exists())
+                self.assertTrue((root / '.coder' / 'warmup_summary.json').exists())
+                summary = render_warmup_record(records['coder'])
+        self.assertIn('required_context', summary)
+        self.assertEqual(run_agent_mock.call_count, 2)
+
+    @patch('coder.orchestrator.run_agent')
+    def test_ensure_warmup_profiles_retries_on_invalid_answer(self, run_agent_mock) -> None:
+        run_agent_mock.side_effect = [
+            '{"agent":"codex","role":"coder","ready":false}',
+            json.dumps({
+                'agent': 'codex',
+                'role': 'coder',
+                'role_understanding': 'Ich implementiere Aufgaben.',
+                'required_context': ['Ziel'],
+                'preferred_prompt_style': ['explizit'],
+                'required_artifacts': ['Dateiliste'],
+                'output_contract': {'format': 'json', 'required_fields': ['loop', 'status', 'changes', 'tests', 'summary', 'notes']},
+                'flags_or_runtime': ['json only'],
+                'limitations': ['keine unscharfen Ziele'],
+                'anti_patterns': ['zu viel Kontext'],
+                'suggested_timeout_sec': 90,
+                'ready': True,
+            }),
+            json.dumps({
+                'agent': 'minimax',
+                'role': 'verifier',
+                'role_understanding': 'Ich pruefe den Workspace.',
+                'required_context': ['Workspace'],
+                'preferred_prompt_style': ['kompakt'],
+                'required_artifacts': ['geaenderte Dateien'],
+                'output_contract': {'format': 'json', 'required_fields': ['loop', 'status', 'must_fix', 'findings', 'risk_level', 'summary']},
+                'flags_or_runtime': ['kurz'],
+                'limitations': ['kein Repo-Dump'],
+                'anti_patterns': ['zu lange Prompts'],
+                'suggested_timeout_sec': 75,
+                'ready': True,
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            global_dir = root / 'global-handshakes'
+            prepare_run_workspace(root, {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 1)
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                    'codex': {'cmd': 'codex'},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1'},
+                },
+            }
+            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+                ensure_warmup_profiles(cfg, root, refresh=True)
+        self.assertEqual(run_agent_mock.call_count, 3)
+
+    def test_load_warmup_profiles_reads_matching_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            global_dir = root / 'global-handshakes'
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                    'codex': {'cmd': 'codex'},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1'},
+                },
+            }
+            prepare_run_workspace(root, {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 1)
+            workspace_dir = workspace_warmup_dir(root)
+            workspace_dir.mkdir(parents=True, exist_ok=True)
+            agent = agent_from_name(cfg, 'codex', project_root=root, role_key='coder')
+            workspace_payload = {
+                'roleKey': 'coder',
+                'agentName': 'codex',
+                'model': agent.model,
+                'cmd': agent.cmd,
+                'fingerprint': _agent_spec_fingerprint(agent, 'coder'),
+                'capturedAt': '2026-03-11T01:00:00',
+                'source': 'agent',
+                'handshake': {
+                    'agent': 'codex',
+                    'role': 'coder',
+                    'role_understanding': 'Ich implementiere Aufgaben.',
+                    'required_context': ['Ziel'],
+                    'preferred_prompt_style': ['explizit'],
+                    'required_artifacts': ['Dateiliste'],
+                    'output_contract': {'format': 'json', 'required_fields': ['loop', 'status', 'changes', 'tests', 'summary', 'notes']},
+                    'flags_or_runtime': ['json only'],
+                    'limitations': ['keine unscharfen Ziele'],
+                    'anti_patterns': ['zu viel Kontext'],
+                    'suggested_timeout_sec': 90,
+                    'ready': True,
+                },
+            }
+            (workspace_dir / 'coder__codex.json').write_text(json.dumps(workspace_payload, ensure_ascii=False, indent=2), encoding='utf-8')
+            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+                loaded = load_warmup_profiles(root, cfg)
+        self.assertIn('coder', loaded)
 
     def test_build_verifier_prompt_uses_changed_file_focus(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
