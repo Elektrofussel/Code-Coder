@@ -171,6 +171,57 @@ class AdapterHelpersTest(TestCase):
         self.assertEqual(openai_request_mock.call_args_list[0].args[3], 2)
         self.assertEqual(openai_request_mock.call_args_list[1].args[3], 1)
 
+    @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
+    @patch('coder.adapters._openai_request')
+    def test_run_zai_agent_unwraps_complete_markdown_fenced_json(
+        self,
+        openai_request_mock,
+        build_env_mock,
+    ) -> None:
+        openai_request_mock.return_value = (
+            '{"choices":[{"finish_reason":"stop","message":{"content":"```json\\n{\\"status\\":\\"implemented\\"}\\n```"}}]}'
+        )
+
+        agent = AgentSpec(
+            name='zai',
+            cmd='python-zai',
+            model='glm-4.7',
+            provider_base_url='https://api.z.ai/api/coding/paas/v4',
+            provider_env_key='ZAI_API_KEY',
+        )
+        out = run_zai_agent(agent, 'Reply with JSON', timeout=5)
+
+        self.assertEqual(out, '{"status":"implemented"}')
+        self.assertEqual(openai_request_mock.call_count, 1)
+
+    @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
+    @patch('coder.adapters._openai_request')
+    def test_run_zai_agent_retries_after_incomplete_markdown_fenced_json(
+        self,
+        openai_request_mock,
+        build_env_mock,
+    ) -> None:
+        openai_request_mock.side_effect = [
+            (
+                '{"choices":[{"finish_reason":"length","message":{"content":"```json\\n{\\"status\\":\\"implemented\\""}}]}'
+            ),
+            (
+                '{"choices":[{"finish_reason":"stop","message":{"content":"{\\"status\\":\\"implemented\\"}"}}]}'
+            ),
+        ]
+
+        agent = AgentSpec(
+            name='zai',
+            cmd='python-zai',
+            model='glm-4.7',
+            provider_base_url='https://api.z.ai/api/coding/paas/v4',
+            provider_env_key='ZAI_API_KEY',
+        )
+        out = run_zai_agent(agent, 'Reply with JSON', timeout=5)
+
+        self.assertEqual(out, '{"status":"implemented"}')
+        self.assertEqual(openai_request_mock.call_count, 2)
+
 
 if __name__ == '__main__':
     import unittest

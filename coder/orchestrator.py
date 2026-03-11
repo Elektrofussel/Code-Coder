@@ -663,6 +663,67 @@ def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: 
     return '\n'.join(rows) if rows else '(keine Projektdateien gefunden)'
 
 
+def _requirements_sources(project_root: Path) -> list[Path]:
+    return [
+        project_root / '.coder' / 'REQUIREMENTS.md',
+        project_root / 'Projekt.md',
+    ]
+
+
+def _requirements_excerpt(project_root: Path, limit: int = 6000) -> str:
+    parts: list[str] = []
+    for path in _requirements_sources(project_root):
+        if not path.exists() or not path.is_file():
+            continue
+        parts.append(path.read_text(encoding='utf-8', errors='ignore'))
+    return _trim_text('\n\n'.join(parts), limit)
+
+
+def reference_repo_root(project_root: Path) -> Path | None:
+    install_root = _install_root().resolve()
+    try:
+        if install_root == project_root.resolve():
+            return None
+    except Exception:
+        return None
+    text = _requirements_excerpt(project_root, limit=4000).lower()
+    if 'code-coder' not in text:
+        return None
+    if not install_root.exists() or not (install_root / 'coder' / 'orchestrator.py').exists():
+        return None
+    return install_root
+
+
+def reference_repo_context_text(project_root: Path, *, compact: bool = False) -> str:
+    ref_root = reference_repo_root(project_root)
+    if not ref_root:
+        return ''
+    preferred_paths = [
+        'README.md',
+        'VERSION',
+        'coder/orchestrator.py',
+        'coder/adapters.py',
+        'coder/tui.py',
+        'coder/config.py',
+        'tests/test_orchestrator.py',
+        'tests/test_adapters.py',
+    ]
+    snapshot = workspace_snapshot_text(
+        ref_root,
+        limit=6 if compact else 10,
+        preview_bytes=90 if compact else 140,
+        preferred_paths=preferred_paths,
+    )
+    lines = [
+        f"Produkt-Repo: {ref_root}",
+        "Nutze dieses Repo als bestehende Code-Coder-Codebasis fuer Produktanalyse und Erweiterungen.",
+        "Die lokalen Workspace-Verzeichnisse `.coder/`, `Coder/` und `Verifier/` sind Orchestrierungs-/Laufzeit-Artefakte und kein Produktcode, sofern der Loop sie nicht explizit als Ziel nennt.",
+        "Wenn du bestehende Module, Entrypoints, Tests, CLI/TUI oder Integrationspunkte beschreiben sollst, beziehe dich primaer auf das Produkt-Repo oben.",
+        f"Repo-Snapshot:\n{snapshot}",
+    ]
+    return _trim_text('\n'.join(lines), 900 if compact else 1800)
+
+
 def focused_file_status_text(project_root: Path, paths: list[str], limit: int = 8) -> str:
     if not paths:
         return '(keine Fokus-Dateien erkannt)'
@@ -3203,6 +3264,7 @@ def build_boss_dispatch_prompt(
         "done_when": ["..."],
         "notes": "string",
     }
+    ref_repo_section = reference_repo_context_text(project_root, compact=True)
     return (
         f"# LOOP {step_index} - BOSS DISPATCH ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3221,7 +3283,8 @@ def build_boss_dispatch_prompt(
         "- Liefere ein EINZELNES fokussiertes Arbeitspaket pro Loop.\n"
         "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
         "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
-        f"AGENT-HANDSHAKES:\n{warmup_guidance_text(warmup_profiles or {})}\n\n"
+        + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + f"AGENT-HANDSHAKES:\n{warmup_guidance_text(warmup_profiles or {})}\n\n"
         "FORMATREGELN:\n"
         "- Ein einzelnes JSON-Objekt, sonst nichts.\n"
         "- Keine Markdown-Codeblöcke und keine Prosa außerhalb des JSON.\n\n"
@@ -3261,6 +3324,7 @@ def build_coder_execution_prompt(
         if key in ('coder', 'coder_fallback')
     }
     warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 1200)
+    ref_repo_section = reference_repo_context_text(project_root, compact=False)
     plan_section = _trim_text(plan_text, 1800)
     boss_summary = _trim_text(str(dispatch.get('summary', '')), 500)
     boss_goal = _trim_text(str(dispatch.get('goal', '')), 700)
@@ -3277,7 +3341,8 @@ def build_coder_execution_prompt(
         "Nutze file_writes nur fuer neue Dateien oder wenn ein kompletter kleiner Dateiinhalt sinnvoller ist.\n"
         "file_patches.search muss exakt im Zielfile vorkommen; replace ist der neue Text fuer genau diesen Treffer.\n"
         "file_writes.content muss immer den vollständigen Ziel-Dateiinhalt enthalten.\n\n"
-        f"PLAN:\n{plan_section}\n\n"
+        + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + f"PLAN:\n{plan_section}\n\n"
         f"BOSS SUMMARY:\n{boss_summary}\n\n"
         f"BOSS GOAL:\n{boss_goal}\n\n"
         f"EXPLIZITER CODER-PROMPT:\n{coder_explicit}\n\n"
@@ -3437,6 +3502,7 @@ def build_verifier_prompt(
     open_items_section = pending_items_text((open_items or [])[:6] if compact else open_items)
     focus_section = pending_items_text(focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
     warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 900 if compact else 1400)
+    ref_repo_section = reference_repo_context_text(project_root, compact=compact)
     return (
         f"# LOOP {loop} - VERIFIER REVIEW\n\n"
         f"Du bist der Verifier-Agent {roles['verifier']}.\n"
@@ -3447,7 +3513,8 @@ def build_verifier_prompt(
         "1. Prüfe zuerst die konkret geänderten Dateien.\n"
         "2. Prüfe danach die Loop-Akzeptanzkriterien.\n"
         "3. Beurteile nur das, was im Workspace real sichtbar ist.\n\n"
-        f"PLAN:\n{plan_section}\n\n"
+        + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + f"PLAN:\n{plan_section}\n\n"
         f"BOSS GOAL:\n{goal_section}\n\n"
         f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
         f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
@@ -3498,6 +3565,7 @@ def build_boss_review_prompt(
         "notes": "string",
     }
     workspace_section = workspace_snapshot_text(project_root, limit=10, preview_bytes=160)
+    ref_repo_section = reference_repo_context_text(project_root, compact=True)
     return (
         f"# LOOP {loop} - BOSS REVIEW ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3507,7 +3575,8 @@ def build_boss_review_prompt(
         "Setze status=done nur wenn das Arbeitspaket und der relevante Plan-Teil vollständig erfüllt sind.\n"
         "Setze status=continue wenn weitere Arbeit nötig ist.\n"
         "Setze status=blocked wenn der Loop nicht sicher fortgesetzt werden kann.\n\n"
-        "FORMATREGELN:\n"
+        + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
         "- Keine Prosa vor oder nach dem JSON.\n\n"
         f"PLAN:\n{plan_text}\n\n"

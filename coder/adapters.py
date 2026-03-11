@@ -360,13 +360,30 @@ def _extract_openai_reasoning(payload: dict) -> str:
     return ''
 
 
+def _unwrap_markdown_fence(text: str) -> str:
+    stripped = (text or '').strip()
+    if not stripped.startswith('```'):
+        return stripped
+    lines = stripped.splitlines()
+    if len(lines) < 2:
+        return stripped
+    if not lines[0].strip().startswith('```'):
+        return stripped
+    if lines[-1].strip() != '```':
+        return stripped
+    return '\n'.join(lines[1:-1]).strip()
+
+
 def _looks_like_json_payload(text: str) -> bool:
-    stripped = (text or '').lstrip()
+    stripped = _unwrap_markdown_fence(text).lstrip()
     return stripped.startswith('{') or stripped.startswith('[')
 
 
 def _is_incomplete_json_payload(text: str) -> bool:
-    stripped = (text or '').strip()
+    raw = (text or '').strip()
+    if raw.startswith('```') and raw.count('```') < 2:
+        return True
+    stripped = _unwrap_markdown_fence(raw).strip()
     if not _looks_like_json_payload(stripped):
         return False
     try:
@@ -542,13 +559,14 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
 
         content = _extract_openai_content(parsed)
         if content:
+            normalized_content = _unwrap_markdown_fence(content).strip()
             if _is_incomplete_json_payload(content):
-                last_raw = content[:400]
+                last_raw = normalized_content[:400] or content[:400]
                 last_err = 'incomplete json content'
                 if idx < len(attempts):
                     continue
-            else:
-                return content
+            elif normalized_content:
+                return normalized_content
         last_raw = raw[:400]
         finish_reason = ''
         try:
