@@ -2950,6 +2950,17 @@ def normalize_stage_payload(stage: str, payload: dict | None, loop: int = 0) -> 
                 continue
             file_writes.append({'path': path, 'content': str(item.get('content') or '')})
         data['file_writes'] = file_writes
+        file_patches = []
+        for item in data.get('file_patches') or []:
+            if not isinstance(item, dict):
+                continue
+            path = _normalize_text_value(item.get('path'))
+            search = str(item.get('search') or '')
+            replace = str(item.get('replace') or '')
+            if not path or not search:
+                continue
+            file_patches.append({'path': path, 'search': search, 'replace': replace})
+        data['file_patches'] = file_patches
         data['file_deletes'] = _normalize_text_list(data.get('file_deletes'))
         return data
 
@@ -3008,12 +3019,16 @@ def validate_stage_payload(stage: str, payload: dict | None) -> list[str]:
         status = str(payload.get('status') or '').lower()
         if status not in ('implemented', 'partial_success', 'blocked'):
             issues.append(f'status invalid={status}')
-        structured = bool(payload.get('mkdirs') or payload.get('file_writes') or payload.get('file_deletes'))
+        structured = bool(payload.get('mkdirs') or payload.get('file_writes') or payload.get('file_patches') or payload.get('file_deletes'))
         if status == 'implemented' and not (payload.get('changes') or structured or payload.get('tests')):
             issues.append('implemented without changes')
         for item in payload.get('file_writes') or []:
             if not isinstance(item, dict) or not item.get('path'):
                 issues.append('file_writes invalid')
+                break
+        for item in payload.get('file_patches') or []:
+            if not isinstance(item, dict) or not item.get('path') or not item.get('search'):
+                issues.append('file_patches invalid')
                 break
         return issues
 
@@ -3143,6 +3158,7 @@ def build_coder_execution_prompt(
         "summary": "string",
         "notes": "string",
         "mkdirs": ["relative/path"],
+        "file_patches": [{"path": "relative/path", "search": "exact old text", "replace": "new text"}],
         "file_writes": [{"path": "relative/path", "content": "full file content"}],
         "file_deletes": ["relative/path"],
     }
@@ -3164,7 +3180,10 @@ def build_coder_execution_prompt(
         "Du arbeitest DIREKT im Workspace und setzt den Boss-Auftrag um.\n"
         "Ändere die Projektdateien im Workspace. Antworte nur als JSON.\n"
         "WENN du keinen direkten Workspace-Zugriff hast, liefere stattdessen strukturierte Dateioperationen.\n"
-        "Verwende dann nur relative Pfade innerhalb des Projekts in mkdirs, file_writes und file_deletes.\n"
+        "Verwende dann nur relative Pfade innerhalb des Projekts in mkdirs, file_patches, file_writes und file_deletes.\n"
+        "Bevorzuge file_patches fuer bestehende Dateien, damit der Output kompakt bleibt.\n"
+        "Nutze file_writes nur fuer neue Dateien oder wenn ein kompletter kleiner Dateiinhalt sinnvoller ist.\n"
+        "file_patches.search muss exakt im Zielfile vorkommen; replace ist der neue Text fuer genau diesen Treffer.\n"
         "file_writes.content muss immer den vollständigen Ziel-Dateiinhalt enthalten.\n\n"
         f"PLAN:\n{plan_section}\n\n"
         f"BOSS SUMMARY:\n{boss_summary}\n\n"
@@ -3225,6 +3244,33 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding='utf-8')
         applied.append(f'{"modified" if existed else "created"} {rel}')
+
+    for item in coder_json.get('file_patches') or []:
+        if not isinstance(item, dict):
+            continue
+        path, rel = _safe_project_rel_path(project_root, str(item.get('path') or ''))
+        if not path:
+            if item.get('path'):
+                skipped.append(str(item.get('path')))
+            continue
+        if not path.exists() or not path.is_file():
+            skipped.append(f'{rel or item.get("path")} (missing patch target)')
+            continue
+        search = str(item.get('search') or '')
+        replace = str(item.get('replace') or '')
+        if not search:
+            skipped.append(f'{rel} (empty patch search)')
+            continue
+        content = path.read_text(encoding='utf-8', errors='ignore')
+        hits = content.count(search)
+        if hits != 1:
+            skipped.append(f'{rel} (patch search hits={hits})')
+            continue
+        updated = content.replace(search, replace, 1)
+        if updated == content:
+            continue
+        path.write_text(updated, encoding='utf-8')
+        applied.append(f'modified {rel}')
 
     for raw_file in coder_json.get('file_deletes') or []:
         path, rel = _safe_project_rel_path(project_root, str(raw_file))
@@ -3393,7 +3439,10 @@ def run_coder_with_fallback(
             agent_prompt = (
                 "WICHTIG FUER DIESEN LAUF:\n"
                 "- Du hast KEINEN direkten Workspace-Zugriff.\n"
-                "- Liefere deshalb zwingend strukturierte Dateioperationen in mkdirs, file_writes und file_deletes.\n"
+                "- Liefere deshalb strukturierte Dateioperationen in mkdirs, file_patches, file_writes und file_deletes.\n"
+                "- Bevorzuge file_patches fuer bestehende Dateien, damit dein JSON kompakt bleibt.\n"
+                "- Nutze file_writes nur fuer neue Dateien oder wenn eine kleine Datei komplett neu geschrieben werden soll.\n"
+                "- file_patches.search muss exakt aus der bestehenden Datei stammen; replace ist der neue Text fuer genau diesen Treffer.\n"
                 "- file_writes.content muss den vollständigen Dateiinhalt enthalten.\n"
                 "- Behaupte keine physische Dateierstellung, wenn du nur JSON lieferst.\n\n"
             ) + prompt

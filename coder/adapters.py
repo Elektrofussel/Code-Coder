@@ -1,4 +1,5 @@
 from __future__ import annotations
+import multiprocessing
 import os
 import shlex
 import shutil
@@ -359,6 +360,55 @@ def _extract_openai_reasoning(payload: dict) -> str:
     return ''
 
 
+def _looks_like_json_payload(text: str) -> bool:
+    stripped = (text or '').lstrip()
+    return stripped.startswith('{') or stripped.startswith('[')
+
+
+def _is_incomplete_json_payload(text: str) -> bool:
+    stripped = (text or '').strip()
+    if not _looks_like_json_payload(stripped):
+        return False
+    try:
+        json.loads(stripped)
+        return False
+    except Exception:
+        return True
+
+
+def _openai_request_worker(url: str, data: bytes, headers: dict[str, str], timeout: int, queue) -> None:
+    try:
+        req = urllib.request.Request(url, data=data, headers=headers, method='POST')
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode('utf-8', errors='ignore')
+        queue.put({'ok': True, 'raw': raw})
+    except urllib.error.HTTPError as e:
+        body_text = e.read().decode('utf-8', errors='ignore')
+        queue.put({'ok': False, 'kind': 'http', 'code': e.code, 'body': body_text[:600]})
+    except Exception as e:
+        queue.put({'ok': False, 'kind': 'error', 'error': str(e)})
+
+
+def _openai_request(url: str, data: bytes, headers: dict[str, str], timeout: int) -> str:
+    ctx = multiprocessing.get_context('fork')
+    queue = ctx.Queue()
+    proc = ctx.Process(target=_openai_request_worker, args=(url, data, headers, timeout, queue))
+    proc.start()
+    proc.join(timeout)
+    if proc.is_alive():
+        proc.terminate()
+        proc.join(5)
+        raise RuntimeError(f'timed out after {timeout} seconds')
+    if queue.empty():
+        raise RuntimeError('empty provider response')
+    result = queue.get()
+    if result.get('ok'):
+        return str(result.get('raw') or '')
+    if result.get('kind') == 'http':
+        raise RuntimeError(f"http={result.get('code')} {str(result.get('body') or '')[:600]}")
+    raise RuntimeError(str(result.get('error') or 'provider request failed'))
+
+
 def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
     prompt = _sanitize_prompt(prompt)
     env = build_env(agent)
@@ -371,53 +421,89 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
     if not base_url:
         raise RuntimeError(f'Agent {agent.name} failed: missing provider base url')
     url = f'{base_url}/chat/completions'
-    attempts = [
-        {
-            'max_tokens': 384,
-            'messages': [
-                {
-                    'role': 'system',
-                    'content': 'Return the final answer directly. Keep reasoning minimal. If JSON is requested, output only the final JSON object.',
-                },
-                {'role': 'user', 'content': prompt},
-            ],
-        },
-        {
-            'max_tokens': 1536,
-            'messages': [
-                {
-                    'role': 'system',
-                    'content': 'Return the final answer directly. Avoid long reasoning. If JSON is requested, output only the final JSON object.',
-                },
-                {'role': 'user', 'content': prompt},
-            ],
-        },
-    ]
+    if agent.execution_mode == 'api_structured_coder':
+        attempts = [
+            {
+                'max_tokens': 2048,
+                'messages': [
+                    {
+                        'role': 'system',
+                        'content': (
+                            'Return only the final answer as compact JSON. '
+                            'No markdown, no prose, no reasoning. '
+                            'If file operations are requested, keep JSON compact and include only the required keys.'
+                        ),
+                    },
+                    {'role': 'user', 'content': prompt},
+                ],
+            },
+            {
+                'max_tokens': 6144,
+                'messages': [
+                    {
+                        'role': 'system',
+                        'content': (
+                            'Return only the final answer as compact JSON. '
+                            'No markdown, no prose, no reasoning. '
+                            'A previous answer was incomplete or truncated; repeat the full JSON object from the beginning.'
+                        ),
+                    },
+                    {'role': 'user', 'content': prompt},
+                ],
+            },
+            {
+                'max_tokens': 12288,
+                'messages': [
+                    {
+                        'role': 'system',
+                        'content': (
+                            'Return only the final answer as compact JSON. '
+                            'No markdown, no prose, no reasoning. '
+                            'The entire JSON object must be complete and valid from the first character to the last.'
+                        ),
+                    },
+                    {'role': 'user', 'content': prompt},
+                ],
+            },
+        ]
+    else:
+        attempts = [
+            {
+                'max_tokens': 384,
+                'messages': [
+                    {
+                        'role': 'system',
+                        'content': 'Return the final answer directly. Keep reasoning minimal. If JSON is requested, output only the final JSON object.',
+                    },
+                    {'role': 'user', 'content': prompt},
+                ],
+            },
+            {
+                'max_tokens': 1536,
+                'messages': [
+                    {
+                        'role': 'system',
+                        'content': 'Return the final answer directly. Avoid long reasoning. If JSON is requested, output only the final JSON object.',
+                    },
+                    {'role': 'user', 'content': prompt},
+                ],
+            },
+        ]
     last_raw = ''
     last_err = ''
-    for payload in attempts:
+    for idx, payload in enumerate(attempts, start=1):
         body = {
             'model': agent.model or agent_default_model('zai'),
             'messages': payload['messages'],
             'max_tokens': payload['max_tokens'],
         }
         data = json.dumps(body, ensure_ascii=False).encode('utf-8')
-        req = urllib.request.Request(
-            url,
-            data=data,
-            headers={
-                'Authorization': f'Bearer {api_key}',
-                'Content-Type': 'application/json',
-            },
-            method='POST',
-        )
-
+        headers = {
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json',
+        }
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode('utf-8', errors='ignore')
-        except urllib.error.HTTPError as e:
-            body_text = e.read().decode('utf-8', errors='ignore')
-            raise RuntimeError(f'Agent {agent.name} failed: http={e.code} {body_text[:600]}') from e
+            raw = _openai_request(url, data, headers, timeout)
         except Exception as e:
             raise RuntimeError(f'Agent {agent.name} failed: {e}') from e
 
@@ -428,7 +514,13 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
 
         content = _extract_openai_content(parsed)
         if content:
-            return content
+            if _is_incomplete_json_payload(content):
+                last_raw = content[:400]
+                last_err = 'incomplete json content'
+                if idx < len(attempts):
+                    continue
+            else:
+                return content
         last_raw = raw[:400]
         finish_reason = ''
         try:

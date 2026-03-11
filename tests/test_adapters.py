@@ -105,30 +105,17 @@ class AdapterHelpersTest(TestCase):
         codex_mock.assert_not_called()
 
     @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
-    @patch('coder.adapters.urllib.request.urlopen')
+    @patch('coder.adapters._openai_request')
     def test_run_zai_agent_retries_after_reasoning_only_response(
         self,
-        urlopen_mock,
+        openai_request_mock,
         build_env_mock,
     ) -> None:
-        class FakeResponse:
-            def __init__(self, payload: str) -> None:
-                self.payload = payload.encode('utf-8')
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def read(self) -> bytes:
-                return self.payload
-
-        urlopen_mock.side_effect = [
-            FakeResponse(
+        openai_request_mock.side_effect = [
+            (
                 '{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"thinking"}}]}'
             ),
-            FakeResponse(
+            (
                 '{"choices":[{"finish_reason":"stop","message":{"content":"{\\"status\\":\\"implemented\\"}"}}]}'
             ),
         ]
@@ -143,7 +130,36 @@ class AdapterHelpersTest(TestCase):
         out = run_zai_agent(agent, 'Reply with JSON', timeout=5)
 
         self.assertEqual(out, '{"status":"implemented"}')
-        self.assertEqual(urlopen_mock.call_count, 2)
+        self.assertEqual(openai_request_mock.call_count, 2)
+
+    @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
+    @patch('coder.adapters._openai_request')
+    def test_run_zai_agent_retries_after_incomplete_json_content(
+        self,
+        openai_request_mock,
+        build_env_mock,
+    ) -> None:
+        openai_request_mock.side_effect = [
+            (
+                '{"choices":[{"finish_reason":"length","message":{"content":"{\\"loop\\":1,\\"status\\":\\"implemented\\",\\"changes\\":[\\"created README.md\\"],\\"tests\\":[\\"pytest\\"],\\"summary\\":\\"ok\\",\\"notes\\":\\"truncated"}}]}'
+            ),
+            (
+                '{"choices":[{"finish_reason":"stop","message":{"content":"{\\"loop\\":1,\\"status\\":\\"implemented\\",\\"changes\\":[\\"created README.md\\"],\\"tests\\":[\\"pytest\\"],\\"summary\\":\\"ok\\",\\"notes\\":\\"done\\"}"}}]}'
+            ),
+        ]
+
+        agent = AgentSpec(
+            name='zai',
+            cmd='python-zai',
+            model='glm-4.7',
+            execution_mode='api_structured_coder',
+            provider_base_url='https://api.z.ai/api/coding/paas/v4',
+            provider_env_key='ZAI_API_KEY',
+        )
+        out = run_zai_agent(agent, 'Reply with JSON', timeout=5)
+
+        self.assertEqual(out, '{"loop":1,"status":"implemented","changes":["created README.md"],"tests":["pytest"],"summary":"ok","notes":"done"}')
+        self.assertEqual(openai_request_mock.call_count, 2)
 
 
 if __name__ == '__main__':

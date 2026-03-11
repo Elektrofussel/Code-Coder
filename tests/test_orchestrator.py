@@ -362,6 +362,41 @@ line 2",
         self.assertIn('created src/app.py', applied)
         self.assertIn('created src/app.py', payload['changes'])
 
+    def test_apply_structured_coder_changes_applies_compact_patches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'src'
+            src.mkdir()
+            target = src / 'app.py'
+            target.write_text('VALUE = 1\nprint(VALUE)\n', encoding='utf-8')
+            payload = {
+                'status': 'implemented',
+                'changes': [],
+                'file_patches': [{'path': 'src/app.py', 'search': 'VALUE = 1', 'replace': 'VALUE = 2'}],
+            }
+
+            applied = apply_structured_coder_changes(root, payload)
+            self.assertEqual(target.read_text(encoding='utf-8'), 'VALUE = 2\nprint(VALUE)\n')
+
+        self.assertIn('modified src/app.py', applied)
+        self.assertIn('modified src/app.py', payload['changes'])
+
+    def test_validate_stage_payload_accepts_file_patches_as_structured_change(self) -> None:
+        payload = normalize_stage_payload(
+            'coder',
+            {
+                'loop': 1,
+                'status': 'implemented',
+                'changes': [],
+                'tests': [],
+                'summary': 'ok',
+                'notes': '',
+                'file_patches': [{'path': 'src/app.py', 'search': 'old', 'replace': 'new'}],
+            },
+            loop=1,
+        )
+        self.assertEqual(validate_stage_payload('coder', payload), [])
+
     def test_watchdog_snapshot_marks_stale_actor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
