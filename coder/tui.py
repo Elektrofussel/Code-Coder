@@ -322,6 +322,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'recovering': list(sup.get('recoveringActors') or []),
             'degraded': list(sup.get('degradedActors') or []),
             'lastRecovery': str((sup.get('watchdog') or {}).get('lastRecovery') or ''),
+            'lastDecision': dict((sup.get('recovery') or {}).get('lastDecision') or {}),
             'actors': dict(sup.get('actors') or {}),
         }
     except Exception:
@@ -358,6 +359,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'recovering': [],
             'degraded': [],
             'lastRecovery': raw.get('lastRecovery', ''),
+            'lastDecision': {},
             'actors': detailed,
         }
 
@@ -684,6 +686,12 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
         txt.append(f"Watchdog stuck: {', '.join(watchdog['stuck'])}\n", style='bold red')
     elif watchdog.get('lastRecovery'):
         txt.append(f"Recovery: {_compact_text(str(watchdog['lastRecovery']), 120)}\n", style='dim')
+    last_decision = watchdog.get('lastDecision') or {}
+    if last_decision:
+        txt.append(
+            f"Recovery-Entscheid: {last_decision.get('actor', '-')} -> {last_decision.get('action', '-')} ({last_decision.get('outcome', '-')})\n",
+            style='dim',
+        )
     if state.get('status') == 'resumeable':
         txt.append('Resume: letzter sichere Punkt verfügbar\n', style='bold yellow')
     if snap['goal']:

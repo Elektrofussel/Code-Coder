@@ -25,6 +25,7 @@ from coder.tui import (
     _run_bg,
     _save_git_cfg,
     _start_code_run,
+    _watchdog_snapshot,
     _windowed_tail,
     build_layout,
 )
@@ -199,6 +200,27 @@ class TuiHelpersTest(unittest.TestCase):
             protocol_lines = _humanize_protocol(root)
 
         self.assertIn('Segment 2', ' '.join(protocol_lines))
+
+    def test_watchdog_snapshot_exposes_last_recovery_decision(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('coder.tui.load_cfg', return_value={}):
+                with patch(
+                    'coder.orchestrator.supervisor_snapshot',
+                    return_value={
+                        'activeActors': [],
+                        'stuckActors': [],
+                        'recoveringActors': ['minimax'],
+                        'degradedActors': [],
+                        'actors': {},
+                        'watchdog': {'lastRecovery': 'retry'},
+                        'recovery': {'lastDecision': {'actor': 'minimax', 'action': 'retry_compact', 'outcome': 'recovering'}},
+                    },
+                ):
+                    snap = _watchdog_snapshot(root)
+
+        self.assertEqual(snap['recovering'], ['minimax'])
+        self.assertEqual(snap['lastDecision']['action'], 'retry_compact')
 
     @patch('coder.tui._yes', return_value=False)
     @patch('coder.tui._git_status_snapshot', return_value={'dirty': True, 'inside': True, 'branch': 'main', 'remote': 'origin', 'changes': [' M README.md']})

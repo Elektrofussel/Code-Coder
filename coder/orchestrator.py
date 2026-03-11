@@ -23,12 +23,15 @@ WATCHDOG_FILE = 'agent_watchdog.json'
 CURRENT_RUN_FILE = 'current_run.json'
 SUPERVISOR_FILE = 'supervisor_state.json'
 RESUME_POINTS_FILE = 'resume_points.json'
+RECOVERY_HISTORY_FILE = 'recovery_history.json'
 RUNS_DIR = 'runs'
 PROTOCOL_BASE = 'Projekt-Plan'
 PROTOCOL_ROTATE_BYTES = 1_000_000
 WATCHDOG_GRACE_SECONDS = 30
 WARMUP_DIRNAME = 'agent-handshakes'
 WARMUP_MAX_ATTEMPTS = 3
+RECOVERY_HISTORY_LIMIT = 60
+RESUME_CHECKPOINT_LIMIT = 60
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
@@ -1105,6 +1108,142 @@ def resume_points_path(project_root: Path) -> Path:
     return project_root / '.coder' / RESUME_POINTS_FILE
 
 
+def recovery_history_path(project_root: Path) -> Path:
+    return project_root / '.coder' / RECOVERY_HISTORY_FILE
+
+
+def load_resume_points_state(project_root: Path) -> dict:
+    path = resume_points_path(project_root)
+    if not path.exists():
+        return {
+            'runId': '',
+            'latestLoop': 0,
+            'safePoint': 'none',
+            'resumeable': False,
+            'reason': '',
+            'pendingItems': [],
+            'lastReviewStatus': '',
+            'checkpoints': [],
+        }
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault('runId', '')
+    data.setdefault('latestLoop', 0)
+    data.setdefault('safePoint', 'none')
+    data.setdefault('resumeable', False)
+    data.setdefault('reason', '')
+    data.setdefault('pendingItems', [])
+    data.setdefault('lastReviewStatus', '')
+    data.setdefault('checkpoints', [])
+    return data
+
+
+def save_resume_points_state(project_root: Path, data: dict) -> None:
+    path = resume_points_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoints = list(data.get('checkpoints') or [])[-RESUME_CHECKPOINT_LIMIT:]
+    payload = dict(data)
+    payload['checkpoints'] = checkpoints
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding='utf-8')
+    _write_current_run_copy(project_root, f'.coder/{RESUME_POINTS_FILE}', text + '\n')
+
+
+def record_resume_checkpoint(
+    project_root: Path,
+    run_meta: dict,
+    loop: int,
+    safe_point: str,
+    *,
+    status: str = 'ok',
+    detail: str = '',
+    pending_items: list[str] | None = None,
+    review_status: str = '',
+) -> None:
+    data = load_resume_points_state(project_root)
+    checkpoint = {
+        'ts': ts(),
+        'runId': str(run_meta.get('runId') or data.get('runId') or ''),
+        'loop': int(loop or 0),
+        'safePoint': safe_point,
+        'status': status,
+        'detail': detail[:300],
+        'reviewStatus': review_status,
+    }
+    data['runId'] = checkpoint['runId']
+    data['latestLoop'] = max(int(data.get('latestLoop', 0) or 0), checkpoint['loop'])
+    data['safePoint'] = safe_point
+    data['pendingItems'] = [str(item) for item in (pending_items or data.get('pendingItems') or []) if str(item).strip()]
+    data['lastReviewStatus'] = review_status or str(data.get('lastReviewStatus') or '')
+    checkpoints = list(data.get('checkpoints') or [])
+    checkpoints.append(checkpoint)
+    data['checkpoints'] = checkpoints[-RESUME_CHECKPOINT_LIMIT:]
+    save_resume_points_state(project_root, data)
+
+
+def load_recovery_history(project_root: Path) -> dict:
+    path = recovery_history_path(project_root)
+    if not path.exists():
+        return {'updatedAt': '', 'lastEvent': {}, 'events': []}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault('updatedAt', '')
+    data.setdefault('lastEvent', {})
+    data.setdefault('events', [])
+    return data
+
+
+def save_recovery_history(project_root: Path, data: dict) -> None:
+    path = recovery_history_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = dict(data)
+    payload['events'] = list(payload.get('events') or [])[-RECOVERY_HISTORY_LIMIT:]
+    payload['updatedAt'] = payload.get('updatedAt') or ts()
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding='utf-8')
+    _write_current_run_copy(project_root, f'.coder/{RECOVERY_HISTORY_FILE}', text + '\n')
+
+
+def record_recovery_event(
+    project_root: Path,
+    actor: str,
+    phase: str,
+    action: str,
+    outcome: str,
+    *,
+    detail: str = '',
+    retries: int = 0,
+    loop: int = 0,
+) -> dict:
+    history = load_recovery_history(project_root)
+    event = {
+        'ts': ts(),
+        'runId': str(load_current_run(project_root).get('runId') or ''),
+        'actor': actor,
+        'phase': phase,
+        'loop': int(loop or 0),
+        'action': action,
+        'outcome': outcome,
+        'retries': int(retries or 0),
+        'detail': detail.replace('\x00', ' ')[:400],
+    }
+    events = list(history.get('events') or [])
+    events.append(event)
+    history['events'] = events[-RECOVERY_HISTORY_LIMIT:]
+    history['lastEvent'] = event
+    history['updatedAt'] = event['ts']
+    save_recovery_history(project_root, history)
+    return event
+
+
 def load_supervisor_state(project_root: Path) -> dict:
     path = supervisor_state_path(project_root)
     if not path.exists():
@@ -1123,10 +1262,9 @@ def save_supervisor_state(project_root: Path, data: dict) -> None:
     path.write_text(text, encoding='utf-8')
     _write_current_run_copy(project_root, f'.coder/{SUPERVISOR_FILE}', text + '\n')
     resume = data.get('resume') or {}
-    resume_text = json.dumps(resume, ensure_ascii=False, indent=2)
-    rp = resume_points_path(project_root)
-    rp.write_text(resume_text, encoding='utf-8')
-    _write_current_run_copy(project_root, f'.coder/{RESUME_POINTS_FILE}', resume_text + '\n')
+    resume_state = load_resume_points_state(project_root)
+    resume_state.update(resume)
+    save_resume_points_state(project_root, resume_state)
 
 
 def current_run_dir(project_root: Path) -> Path | None:
@@ -1177,6 +1315,7 @@ def _runtime_root_paths(project_root: Path) -> list[Path]:
         project_root / '.coder' / WATCHDOG_FILE,
         project_root / '.coder' / SUPERVISOR_FILE,
         project_root / '.coder' / RESUME_POINTS_FILE,
+        project_root / '.coder' / RECOVERY_HISTORY_FILE,
     ]
 
 
@@ -1652,14 +1791,31 @@ def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> di
         if pid and not _pid_alive(pid):
             resumeable = True
             reason = reason or f'run pid {pid} is not alive'
+    stored = load_resume_points_state(project_root)
+    stored_run_id = str(stored.get('runId') or '')
+    current_run_id = str(run_meta.get('runId') or stored_run_id)
+    if stored_run_id and current_run_id and stored_run_id == current_run_id:
+        latest_loop = max(latest_loop, int(stored.get('latestLoop', 0) or 0))
+        stored_safe_point = str(stored.get('safePoint') or '').strip()
+        if stored_safe_point:
+            safe_point = stored_safe_point
+        if stored.get('pendingItems'):
+            loop_pending = [str(item) for item in (stored.get('pendingItems') or []) if str(item).strip()]
+        else:
+            loop_pending = [str(item) for item in (loop_state.get('pending_items') or []) if str(item).strip()]
+        last_review_status = str(stored.get('lastReviewStatus') or str((review or {}).get('status') or '')).lower()
+    else:
+        loop_pending = [str(item) for item in (loop_state.get('pending_items') or []) if str(item).strip()]
+        last_review_status = str((review or {}).get('status') or '').lower()
     return {
-        'runId': str(run_meta.get('runId') or ''),
+        'runId': current_run_id,
         'latestLoop': latest_loop,
         'safePoint': safe_point,
         'resumeable': resumeable,
         'reason': reason,
-        'pendingItems': [str(item) for item in (loop_state.get('pending_items') or []) if str(item).strip()],
-        'lastReviewStatus': str((review or {}).get('status') or '').lower(),
+        'pendingItems': loop_pending,
+        'lastReviewStatus': last_review_status,
+        'checkpoints': list(stored.get('checkpoints') or [])[-8:],
     }
 
 
@@ -1698,6 +1854,7 @@ def build_supervisor_state(
     run_meta = run_meta or load_current_run(project_root)
     watch = watch or watchdog_snapshot(project_root)
     loop_state = load_loop_state(project_root)
+    recovery = load_recovery_history(project_root)
     roles = state.get('roles') or run_meta.get('roles') or cfg.get('roles', {})
 
     actors: dict[str, dict] = {}
@@ -1754,6 +1911,11 @@ def build_supervisor_state(
             'updatedAt': watch.get('updatedAt', ''),
             'lastRecovery': watch.get('lastRecovery', ''),
         },
+        'recovery': {
+            'updatedAt': recovery.get('updatedAt', ''),
+            'lastDecision': recovery.get('lastEvent') or {},
+            'events': list(recovery.get('events') or [])[-10:],
+        },
         'resume': resume,
         'loopState': {
             'lastLoop': int(loop_state.get('last_loop', 0) or 0),
@@ -1778,7 +1940,8 @@ def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bo
             'recoveringActors': [],
             'blockedActors': [],
             'watchdog': {'updatedAt': '', 'lastRecovery': ''},
-            'resume': {'runId': '', 'latestLoop': 0, 'safePoint': 'none', 'resumeable': False, 'reason': '', 'pendingItems': [], 'lastReviewStatus': ''},
+            'recovery': {'updatedAt': '', 'lastDecision': {}, 'events': []},
+            'resume': {'runId': '', 'latestLoop': 0, 'safePoint': 'none', 'resumeable': False, 'reason': '', 'pendingItems': [], 'lastReviewStatus': '', 'checkpoints': []},
             'loopState': {'lastLoop': 0, 'pendingItems': []},
         }
     data = build_supervisor_state(project_root, cfg=cfg)
@@ -1886,6 +2049,100 @@ def normalize_review_result(review_json: dict | None, verifier_json: dict | None
         review_json['decision'] = 'Coder meldet Blocker/Partial; done wurde auf continue überschrieben.'
         return review_json
     return review_json
+
+
+def _failure_kind(detail: str, parsed: dict | None = None) -> str:
+    if parsed and str(parsed.get('status', '')).lower() == 'blocked':
+        return 'blocked'
+    low = str(detail or '').lower()
+    if 'timed out' in low or 'timeout' in low:
+        return 'timeout'
+    if 'kein parsebares json' in low or 'no parseable json' in low or 'parsebares json' in low:
+        return 'parse'
+    if 'http=' in low or 'unauthorized' in low or 'forbidden' in low or 'missing api key' in low:
+        return 'provider'
+    return 'unknown'
+
+
+def boss_recovery_policy(stage: str, detail: str, attempt: int, max_attempts: int, parsed: dict | None = None) -> dict:
+    kind = _failure_kind(detail, parsed)
+    if attempt < max_attempts:
+        action = 'retry'
+        summary = f'Boss-{stage} wird erneut versucht ({attempt}/{max_attempts})'
+    elif stage == 'init':
+        action = 'fallback_plan'
+        summary = 'Boss-Init bleibt fehlerhaft; Fallback-Plan wird verwendet'
+    else:
+        action = 'block'
+        summary = f'Boss-{stage} bleibt fehlerhaft; Lauf wird blockiert'
+    return {
+        'actor': 'boss',
+        'stage': stage,
+        'kind': kind,
+        'action': action,
+        'summary': summary,
+        'detail': str(detail or ''),
+        'retries': int(attempt),
+    }
+
+
+def coder_recovery_policy(
+    agent_name: str,
+    detail: str,
+    attempt: int,
+    total_attempts: int,
+    parsed: dict | None = None,
+) -> dict:
+    status = str((parsed or {}).get('status', '')).lower()
+    if status in ('implemented', 'accepted', 'done', 'ok'):
+        action = 'accept'
+        summary = f'{agent_name} hat einen verwertbaren Coder-Output geliefert'
+    elif status in ('partial', 'partial_success', 'degraded'):
+        action = 'accept_partial'
+        summary = f'{agent_name} liefert nur Teilfortschritt; Ergebnis wird als partial akzeptiert'
+    elif attempt < total_attempts:
+        action = 'fallback'
+        summary = f'{agent_name} bleibt fehlerhaft; naechster Coder-Versuch startet'
+    else:
+        action = 'block'
+        summary = f'{agent_name} bleibt fehlerhaft; kein weiterer Coder verfuegbar'
+    return {
+        'actor': agent_name,
+        'stage': 'coder',
+        'kind': _failure_kind(detail, parsed),
+        'action': action,
+        'summary': summary,
+        'detail': str(detail or status or ''),
+        'retries': int(attempt),
+    }
+
+
+def verifier_recovery_policy(detail: str, attempt: int, max_attempts: int, parsed: dict | None = None) -> dict:
+    if parsed:
+        return {
+            'actor': 'verifier',
+            'stage': 'verifier',
+            'kind': 'ok',
+            'action': 'accept',
+            'summary': 'Verifier-Review ist verwertbar',
+            'detail': '',
+            'retries': int(attempt),
+        }
+    if attempt < max_attempts:
+        action = 'retry_compact'
+        summary = f'Verifier wird mit kompakterem Kontext erneut gestartet ({attempt}/{max_attempts})'
+    else:
+        action = 'block'
+        summary = 'Verifier konnte keinen verlässlichen Review liefern'
+    return {
+        'actor': 'verifier',
+        'stage': 'verifier',
+        'kind': _failure_kind(detail, parsed),
+        'action': action,
+        'summary': summary,
+        'detail': str(detail or ''),
+        'retries': int(attempt),
+    }
 
 
 def coder_fallback_name(cfg: dict) -> str | None:
@@ -2359,37 +2616,100 @@ def run_coder_with_fallback(
                 "- Behaupte keine physische Dateierstellung, wenn du nur JSON lieferst.\n\n"
             ) + prompt
         try:
-            watchdog_begin(project_root, name, f'coder-loop-{loop}', timeout, detail='Coder-Auftrag gestartet')
+            phase = f'coder-loop-{loop}-attempt-{idx + 1}'
+            watchdog_begin(project_root, name, phase, timeout, detail='Coder-Auftrag gestartet')
             raw = run_agent(agent, agent_prompt, project_root, timeout=timeout)
             parsed = extract_json(raw)
-            status = str(parsed.get('status', '')).lower() if parsed else ''
-            if parsed and status != 'blocked':
-                watchdog_end(project_root, name, f'coder-loop-{loop}', status or 'implemented', detail=str(parsed.get('summary', '')))
+            reason = 'kein parsebares JSON' if not parsed else f"status={str(parsed.get('status', '')).lower() or '-'}"
+            policy = coder_recovery_policy(name, reason, idx + 1, len(attempts), parsed)
+            if policy['action'] in ('accept', 'accept_partial'):
+                status = str(parsed.get('status', '')).lower() if parsed else ''
+                end_status = 'partial_success' if policy['action'] == 'accept_partial' else (status or 'implemented')
+                watchdog_end(project_root, name, phase, end_status, detail=str((parsed or {}).get('summary', '') or policy['summary']))
+                if policy['action'] == 'accept_partial':
+                    record_recovery_event(
+                        project_root,
+                        name,
+                        phase,
+                        policy['action'],
+                        'degraded',
+                        detail=policy['detail'],
+                        retries=policy['retries'],
+                        loop=loop,
+                    )
                 return raw, parsed, name
             last_raw, last_json, last_agent = raw, parsed, name
-            reason = 'kein parsebares JSON' if not parsed else f'status={status or "-"}'
-            watchdog_recover(
-                project_root,
-                name,
-                f'coder-loop-{loop}',
-                timeout,
-                detail=reason,
-                recovery=f'fallback vorbereitet ({idx + 1}/{len(attempts)})' if idx == 0 and fallback_name else 'Coder-Ausgabe unbrauchbar',
-                retries=idx + 1,
-            )
-            append_protocol(project_root, 'system', f'coder-{name}-failed', reason)
+            if policy['action'] == 'fallback':
+                watchdog_recover(
+                    project_root,
+                    name,
+                    phase,
+                    timeout,
+                    detail=policy['detail'],
+                    recovery=policy['summary'],
+                    retries=policy['retries'],
+                )
+                record_recovery_event(
+                    project_root,
+                    name,
+                    phase,
+                    policy['action'],
+                    'recovering',
+                    detail=policy['detail'],
+                    retries=policy['retries'],
+                    loop=loop,
+                )
+                append_protocol(project_root, 'system', f'coder-{name}-failed', policy['detail'])
+            else:
+                watchdog_end(project_root, name, phase, 'blocked', detail=policy['summary'])
+                record_recovery_event(
+                    project_root,
+                    name,
+                    phase,
+                    policy['action'],
+                    'blocked',
+                    detail=policy['detail'],
+                    retries=policy['retries'],
+                    loop=loop,
+                )
+                append_protocol(project_root, 'system', f'coder-{name}-failed', policy['detail'])
         except Exception as e:
+            phase = f'coder-loop-{loop}-attempt-{idx + 1}'
             last_raw, last_json, last_agent = f'[coder {name} failed] {e}', None, name
-            watchdog_recover(
-                project_root,
-                name,
-                f'coder-loop-{loop}',
-                timeout,
-                detail=str(e),
-                recovery=f'fallback vorbereitet ({idx + 1}/{len(attempts)})' if idx == 0 and fallback_name else 'Coder-Fehler protokolliert',
-                retries=idx + 1,
-            )
-            append_protocol(project_root, 'system', f'coder-{name}-failed', str(e))
+            policy = coder_recovery_policy(name, str(e), idx + 1, len(attempts))
+            if policy['action'] == 'fallback':
+                watchdog_recover(
+                    project_root,
+                    name,
+                    phase,
+                    timeout,
+                    detail=policy['detail'],
+                    recovery=policy['summary'],
+                    retries=policy['retries'],
+                )
+                record_recovery_event(
+                    project_root,
+                    name,
+                    phase,
+                    policy['action'],
+                    'recovering',
+                    detail=policy['detail'],
+                    retries=policy['retries'],
+                    loop=loop,
+                )
+            else:
+                watchdog_end(project_root, name, phase, 'blocked', detail=policy['summary'])
+                record_recovery_event(
+                    project_root,
+                    name,
+                    phase,
+                    policy['action'],
+                    'blocked',
+                    detail=policy['detail'],
+                    retries=policy['retries'],
+                    loop=loop,
+                )
+            append_protocol(project_root, 'system', f'coder-{name}-failed', policy['detail'])
 
         if idx == 0 and fallback_name:
             append_protocol(project_root, 'system', f'coder-fallback-{loop}', f'Wechsle von {primary_name} auf {fallback_name}')
@@ -2421,12 +2741,24 @@ def run_verifier_with_retry(
     retry_timeout = max(45, min(180, int(base_timeout * 0.75)))
     for idx, prompt in enumerate(prompts, start=1):
         timeout = base_timeout if idx == 1 else retry_timeout
+        phase = f'verifier-loop-{loop}-attempt-{idx}'
         try:
-            watchdog_begin(project_root, roles['verifier'], f'verifier-loop-{loop}-attempt-{idx}', timeout, detail='Verifier-Prüfung gestartet')
+            watchdog_begin(project_root, roles['verifier'], phase, timeout, detail='Verifier-Prüfung gestartet')
             raw = run_agent(verifier, prompt, project_root, timeout=timeout)
             parsed = extract_json(raw)
             if parsed:
-                watchdog_end(project_root, roles['verifier'], f'verifier-loop-{loop}-attempt-{idx}', str(parsed.get('status', 'accepted')).lower(), detail=str(parsed.get('summary', '')))
+                watchdog_end(project_root, roles['verifier'], phase, str(parsed.get('status', 'accepted')).lower(), detail=str(parsed.get('summary', '')))
+                if idx > 1:
+                    record_recovery_event(
+                        project_root,
+                        roles['verifier'],
+                        phase,
+                        'retry_compact',
+                        'recovered',
+                        detail='Verifier nach kompaktem Retry wiederhergestellt',
+                        retries=idx,
+                        loop=loop,
+                    )
                 return raw, parsed
             last_raw, last_json = raw, parsed
             last_error = 'Verifier lieferte kein parsebares JSON'
@@ -2435,18 +2767,43 @@ def run_verifier_with_retry(
             if len(last_error) > 600:
                 last_error = last_error[:600] + '...'
             last_raw = f'[verifier execution failed] {last_error}'
-        watchdog_recover(
+        policy = verifier_recovery_policy(last_error, idx, len(prompts), last_json)
+        if policy['action'] == 'retry_compact':
+            watchdog_recover(
+                project_root,
+                roles['verifier'],
+                phase,
+                timeout,
+                detail=policy['detail'],
+                recovery=policy['summary'],
+                retries=policy['retries'],
+            )
+            record_recovery_event(
+                project_root,
+                roles['verifier'],
+                phase,
+                policy['action'],
+                'recovering',
+                detail=policy['detail'],
+                retries=policy['retries'],
+                loop=loop,
+            )
+            append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', policy['detail'])
+            time.sleep(idx)
+            continue
+        watchdog_end(project_root, roles['verifier'], phase, 'blocked', detail=policy['summary'])
+        record_recovery_event(
             project_root,
             roles['verifier'],
-            f'verifier-loop-{loop}-attempt-{idx}',
-            timeout,
-            detail=last_error,
-            recovery=f'Retry {idx + 1} vorbereitet' if idx < len(prompts) else 'Verifier bleibt fehlerhaft',
-            retries=idx,
+            phase,
+            policy['action'],
+            'blocked',
+            detail=policy['detail'],
+            retries=policy['retries'],
+            loop=loop,
         )
-        append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', last_error)
-        if idx < len(prompts):
-            time.sleep(idx)
+        append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', policy['detail'])
+        break
     failure = build_verifier_failure_result(loop, last_error or 'Verifier blieb fehlerhaft.')
     return json.dumps(failure, ensure_ascii=False, indent=2), failure
 
@@ -2477,6 +2834,107 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
         (d / f).touch(exist_ok=True)
     if not loop_state_path(project_root).exists():
         save_loop_state(project_root, {'last_loop': 0, 'pending_items': [], 'history': []})
+
+
+def build_boss_stage_failure_result(loop: int, stage: str, detail: str) -> dict:
+    clean = str(detail or '').replace('\x00', ' ')[:600]
+    if stage == 'init':
+        return {
+            'loop': int(loop),
+            'status': 'blocked',
+            'summary': 'Boss-Initialanalyse blieb fehlerhaft.',
+            'notes': clean or 'Boss-Initialanalyse blieb fehlerhaft.',
+        }
+    if stage == 'dispatch':
+        return {
+            'loop': int(loop),
+            'status': 'blocked',
+            'goal': '',
+            'summary': 'Boss-Dispatch blieb fehlerhaft und wurde blockiert.',
+            'coder_prompt': '',
+            'verifier_focus': [],
+            'done_when': [],
+            'notes': clean or 'Boss-Dispatch blieb fehlerhaft.',
+        }
+    return {
+        'loop': int(loop),
+        'status': 'blocked',
+        'decision': 'Boss-Review blieb fehlerhaft und blockiert den Lauf.',
+        'changes_required': [],
+        'summary': clean or 'Boss-Review blieb fehlerhaft.',
+    }
+
+
+def run_boss_stage_with_policy(
+    boss: AgentSpec,
+    project_root: Path,
+    boss_name: str,
+    stage: str,
+    loop: int,
+    prompt: str,
+    timeout: int,
+) -> tuple[str, dict | None]:
+    last_detail = ''
+    last_raw = ''
+    max_attempts = 2
+    for attempt in range(1, max_attempts + 1):
+        phase = f'boss-{stage}-{loop}-attempt-{attempt}'
+        try:
+            watchdog_begin(project_root, boss_name, phase, timeout, detail=f'Boss-{stage} gestartet')
+            raw = run_agent(boss, prompt, project_root, timeout=timeout)
+            parsed = extract_json(raw)
+            if parsed:
+                status = str(parsed.get('status', '')).lower() or 'ok'
+                watchdog_end(project_root, boss_name, phase, status, detail=str(parsed.get('summary', '') or parsed.get('decision', '')))
+                if attempt > 1:
+                    record_recovery_event(
+                        project_root,
+                        boss_name,
+                        phase,
+                        'retry',
+                        'recovered',
+                        detail=f'Boss-{stage} nach Retry wiederhergestellt',
+                        retries=attempt,
+                        loop=loop,
+                    )
+                return raw, parsed
+            last_detail = 'Boss lieferte kein parsebares JSON'
+            last_raw = raw
+        except Exception as e:
+            last_detail = str(e).replace('\x00', ' ')
+            last_raw = f'[boss {stage} failed] {last_detail}'
+
+        policy = boss_recovery_policy(stage, last_detail, attempt, max_attempts)
+        record_recovery_event(
+            project_root,
+            boss_name,
+            phase,
+            policy['action'],
+            'recovering' if policy['action'] == 'retry' else 'blocked',
+            detail=policy['detail'],
+            retries=policy['retries'],
+            loop=loop,
+        )
+        if policy['action'] == 'retry':
+            watchdog_recover(
+                project_root,
+                boss_name,
+                phase,
+                timeout,
+                detail=policy['detail'],
+                recovery=policy['summary'],
+                retries=policy['retries'],
+            )
+            append_protocol(project_root, 'system', f'boss-{stage}-retry-{loop}-{attempt}', policy['detail'])
+            time.sleep(attempt)
+            continue
+
+        watchdog_end(project_root, boss_name, phase, 'blocked', detail=policy['summary'])
+        failure = build_boss_stage_failure_result(loop, stage, last_detail)
+        return last_raw or json.dumps(failure, ensure_ascii=False, indent=2), failure
+
+    failure = build_boss_stage_failure_result(loop, stage, last_detail or f'Boss-{stage} blieb fehlerhaft.')
+    return last_raw or json.dumps(failure, ensure_ascii=False, indent=2), failure
 
 
 def open_boss_live(cfg: dict, project_root: Path, mode: str, attach: bool = True) -> None:
@@ -2554,9 +3012,17 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
 
     if not no_agents:
         try:
-            watchdog_begin(project_root, roles['boss'], 'init-analysis', 1200, detail='Boss analysiert Projektanforderungen')
-            boss_raw = run_agent(boss, assignment, project_root, timeout=1200)
-            parsed = extract_json(boss_raw)
+            boss_raw, parsed = run_boss_stage_with_policy(
+                boss,
+                project_root,
+                roles['boss'],
+                'init',
+                0,
+                assignment,
+                1200,
+            )
+            if parsed and str(parsed.get('status', '')).lower() == 'blocked':
+                raise RuntimeError(parsed.get('notes') or parsed.get('summary') or 'Boss-Initialanalyse blieb fehlerhaft')
             if parsed:
                 (project_root / '.coder').mkdir(exist_ok=True)
                 (project_root / '.coder' / 'boss_init.json').write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -2586,10 +3052,19 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
                         )
             else:
                 plan = boss_raw
-            watchdog_end(project_root, roles['boss'], 'init-analysis', 'ok', detail='Boss-Initialanalyse abgeschlossen')
             append_protocol(project_root, 'boss', 'init-analysis', boss_raw[:4000])
             log('init: boss assignment processed by agent')
         except Exception as e:
+            policy = boss_recovery_policy('init', str(e), 2, 2)
+            record_recovery_event(
+                project_root,
+                roles['boss'],
+                'init-analysis',
+                policy['action'],
+                'blocked',
+                detail=policy['detail'],
+                retries=policy['retries'],
+            )
             watchdog_recover(project_root, roles['boss'], 'init-analysis', 1200, detail=str(e), recovery='Fallback-Plan aktiviert', retries=1)
             append_protocol(project_root, 'system', 'init-fallback', str(e))
             log(f'init: fallback plan (reason: {e})')
@@ -2657,6 +3132,7 @@ def run(
     supervisor_snapshot(project_root, cfg=cfg, persist=True)
     log(f"run started | root={project_root}")
     append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
+    record_resume_checkpoint(project_root, run_meta, 0, 'plan_ready', status='ok', detail='Run vorbereitet')
 
     # Boss orchestrates the entire flow
     boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
@@ -2686,6 +3162,7 @@ def run(
                 warmup_profiles = ensure_warmup_profiles(cfg, project_root, refresh=warmup_refresh)
                 run_meta['warmupStatus'] = 'ready'
                 save_current_run(project_root, run_meta)
+                record_resume_checkpoint(project_root, run_meta, 0, 'warmup_ready', status='ok', detail='Warm-up erfolgreich')
                 set_state({
                     'status': 'running',
                     'started': run_meta['startedAt'],
@@ -2721,17 +3198,15 @@ def run(
                 i,
                 f"# Boss Handoff Loop {i}\n\nOpen items:\n{pending_items_text(open_items)}\n\nPlan:\n{plan}\n",
             )
-            try:
-                watchdog_begin(project_root, roles['boss'], f'boss-dispatch-{i}', 1800, detail='Boss formuliert naechsten Loop')
-                dispatch_raw = run_agent(boss, dispatch_prompt, project_root, timeout=1800)
-            except Exception as e:
-                dispatch_raw = f'[boss dispatch failed] {e}'
-                watchdog_recover(project_root, roles['boss'], f'boss-dispatch-{i}', 1800, detail=str(e), recovery='Dispatch als Fehler markiert', retries=1)
-            else:
-                dispatch_json = extract_json(dispatch_raw)
-                dispatch_state = str((dispatch_json or {}).get('status', '')).lower() or 'ok'
-                watchdog_end(project_root, roles['boss'], f'boss-dispatch-{i}', dispatch_state, detail=str((dispatch_json or {}).get('summary', '')))
-            dispatch_json = extract_json(dispatch_raw)
+            dispatch_raw, dispatch_json = run_boss_stage_with_policy(
+                boss,
+                project_root,
+                roles['boss'],
+                'dispatch',
+                i,
+                dispatch_prompt,
+                1800,
+            )
             write_loop_artifacts(project_root, 'boss_dispatch', i, dispatch_raw, dispatch_json)
             append_agent_log(project_root, 'boss_live.log', f'LOOP {i} DISPATCH', dispatch_raw)
             append_protocol(project_root, 'boss', f'loop-{i}-dispatch', json.dumps(dispatch_json, ensure_ascii=False) if dispatch_json else dispatch_raw[:2500])
@@ -2742,11 +3217,14 @@ def run(
 
             dispatch_status = str(dispatch_json.get('status', '')).lower()
             if dispatch_status == 'done':
+                record_resume_checkpoint(project_root, run_meta, i, 'after_dispatch', status='done', detail=dispatch_json.get('summary') or 'Projekt abgeschlossen', pending_items=[])
                 append_protocol(project_root, 'boss', f'loop-{i}-accepted', dispatch_json.get('summary') or 'Projekt abgeschlossen')
                 break
             if dispatch_status == 'blocked':
+                record_resume_checkpoint(project_root, run_meta, i, 'after_dispatch', status='blocked', detail=dispatch_json.get('notes') or dispatch_json.get('summary') or 'Boss meldet Blocker', pending_items=open_items)
                 append_protocol(project_root, 'boss', f'loop-{i}-blocked', dispatch_json.get('notes') or dispatch_json.get('summary') or 'Boss meldet Blocker')
                 break
+            record_resume_checkpoint(project_root, run_meta, i, 'after_dispatch', status=dispatch_status or 'ok', detail=dispatch_json.get('summary') or '', pending_items=open_items)
 
             coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json, open_items, warmup_profiles=warmup_profiles)
             write_handoff(
@@ -2772,6 +3250,15 @@ def run(
             write_loop_artifacts(project_root, 'coder_loop', i, coder_raw, coder_json)
             append_agent_log(project_root, 'coder_live.log', f'LOOP {i} [{coder_used}]', coder_raw)
             append_protocol(project_root, 'coder', f'loop-{i}-result', f"agent={coder_used}\n" + (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500]))
+            record_resume_checkpoint(
+                project_root,
+                run_meta,
+                i,
+                'after_coder',
+                status=str((coder_json or {}).get('status') or 'blocked').lower(),
+                detail=str((coder_json or {}).get('summary') or (coder_json or {}).get('notes') or ''),
+                pending_items=open_items,
+            )
 
             write_handoff(
                 project_root,
@@ -2797,6 +3284,16 @@ def run(
             write_loop_artifacts(project_root, 'verifier_loop', i, verifier_raw, verifier_json)
             append_agent_log(project_root, 'verifier_live.log', f'LOOP {i}', verifier_raw)
             append_protocol(project_root, 'verifier', f'loop-{i}-review', json.dumps(verifier_json, ensure_ascii=False) if verifier_json else verifier_raw[:2500])
+            record_resume_checkpoint(
+                project_root,
+                run_meta,
+                i,
+                'after_verifier',
+                status=str((verifier_json or {}).get('status') or 'blocked').lower(),
+                detail=str((verifier_json or {}).get('summary') or ''),
+                pending_items=open_items,
+                review_status=str((verifier_json or {}).get('status') or '').lower(),
+            )
 
             review_prompt = build_boss_review_prompt(
                 plan,
@@ -2809,17 +3306,15 @@ def run(
                 protocol_excerpt(project_root),
                 open_items,
             )
-            try:
-                watchdog_begin(project_root, roles['boss'], f'boss-review-{i}', 1800, detail='Boss bewertet Loop-Ergebnisse')
-                review_raw = run_agent(boss, review_prompt, project_root, timeout=1800)
-            except Exception as e:
-                review_raw = f'[boss review failed] {e}'
-                watchdog_recover(project_root, roles['boss'], f'boss-review-{i}', 1800, detail=str(e), recovery='Review auf continue gesetzt', retries=1)
-            else:
-                preview_json = extract_json(review_raw)
-                preview_state = str((preview_json or {}).get('status', '')).lower() or 'ok'
-                watchdog_end(project_root, roles['boss'], f'boss-review-{i}', preview_state, detail=str((preview_json or {}).get('summary', '')))
-            review_json = extract_json(review_raw)
+            review_raw, review_json = run_boss_stage_with_policy(
+                boss,
+                project_root,
+                roles['boss'],
+                'review',
+                i,
+                review_prompt,
+                1800,
+            )
             review_json = normalize_review_result(review_json, verifier_json, coder_json)
             write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))
             append_agent_log(project_root, 'boss_live.log', f'LOOP {i} REVIEW', review_raw)
@@ -2842,6 +3337,16 @@ def run(
                 }])[-20:],
             }
             save_loop_state(project_root, loop_state)
+            record_resume_checkpoint(
+                project_root,
+                run_meta,
+                i,
+                'after_review',
+                status=str((review_json or {}).get('status') or '').lower() or 'ok',
+                detail=str((review_json or {}).get('summary') or (review_json or {}).get('decision') or ''),
+                pending_items=loop_state.get('pending_items') or [],
+                review_status=str((review_json or {}).get('status') or '').lower(),
+            )
 
             review_status = str(review_json.get('status', '')).lower()
             if review_status == 'done':
@@ -2891,6 +3396,7 @@ def status() -> None:
                 ('degraded', ', '.join(snap.get('degradedActors') or []) or '-'),
                 ('stuck', ', '.join(snap.get('stuckActors') or []) or '-'),
                 ('lastRecovery', str((snap.get('watchdog') or {}).get('lastRecovery') or '-')),
+                ('lastDecision', str(((snap.get('recovery') or {}).get('lastDecision') or {}).get('action') or '-')),
                 ('resumeable', str((snap.get('resume') or {}).get('resumeable') or False)),
                 ('safePoint', str((snap.get('resume') or {}).get('safePoint') or '-')),
             ],
@@ -3079,6 +3585,9 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         print(f"supervisor.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
         if (w_snap.get('watchdog') or {}).get('lastRecovery'):
             print(f"supervisor.lastRecovery: {(w_snap.get('watchdog') or {}).get('lastRecovery')}")
+        last_decision = (w_snap.get('recovery') or {}).get('lastDecision') or {}
+        if last_decision:
+            print(f"supervisor.lastDecision: {last_decision.get('actor', '-')} | {last_decision.get('action', '-')} | {last_decision.get('outcome', '-')}")
         if not proto_files:
             warnings.append(f'missing protocol: {proto}')
         if not c_log.exists():

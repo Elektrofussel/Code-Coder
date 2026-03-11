@@ -9,11 +9,13 @@ from coder.orchestrator import (
     agent_from_name,
     append_protocol,
     bash_completion_script,
+    boss_recovery_policy,
     build_verifier_prompt,
     build_warmup_prompt,
     build_parser,
     classify_provider_issue,
     collect_pending_items,
+    coder_recovery_policy,
     _agent_spec_fingerprint,
     ensure_warmup_profiles,
     export_config_bundle,
@@ -23,6 +25,8 @@ from coder.orchestrator import (
     load_warmup_profile,
     load_warmup_profiles,
     load_current_run,
+    load_recovery_history,
+    load_resume_points_state,
     load_supervisor_state,
     normalize_review_result,
     protocol_path,
@@ -36,6 +40,9 @@ from coder.orchestrator import (
     stop_active_run,
     supervisor_snapshot,
     extract_json,
+    record_resume_checkpoint,
+    record_recovery_event,
+    verifier_recovery_policy,
     watchdog_snapshot,
     workspace_snapshot_text,
     global_warmup_dir,
@@ -170,6 +177,27 @@ line 2",
     def test_doctor_suggestions_for_watchdog_issue(self) -> None:
         hints = doctor_suggestions(['watchdog.coder stuck'], {})
         self.assertIn('Watchdog prüfen', hints[0])
+
+    def test_boss_recovery_policy_retries_then_blocks(self) -> None:
+        first = boss_recovery_policy('dispatch', 'timed out after 60 seconds', 1, 2)
+        second = boss_recovery_policy('dispatch', 'timed out after 60 seconds', 2, 2)
+
+        self.assertEqual(first['action'], 'retry')
+        self.assertEqual(second['action'], 'block')
+
+    def test_coder_recovery_policy_prefers_fallback_then_partial(self) -> None:
+        fallback = coder_recovery_policy('codex', 'kein parsebares JSON', 1, 2, None)
+        partial = coder_recovery_policy('zai', 'status=partial_success', 1, 1, {'status': 'partial_success'})
+
+        self.assertEqual(fallback['action'], 'fallback')
+        self.assertEqual(partial['action'], 'accept_partial')
+
+    def test_verifier_recovery_policy_uses_retry_compact_then_block(self) -> None:
+        retry = verifier_recovery_policy('timed out after 45 seconds', 1, 2)
+        block = verifier_recovery_policy('timed out after 45 seconds', 2, 2)
+
+        self.assertEqual(retry['action'], 'retry_compact')
+        self.assertEqual(block['action'], 'block')
 
     def test_normalize_review_result_overrides_done_when_verifier_needs_fix(self) -> None:
         normalized = normalize_review_result(
@@ -371,6 +399,30 @@ line 2",
         self.assertIn('coder', snap['stuckActors'])
         self.assertEqual(persisted['state']['status'], 'resumeable')
         self.assertTrue(resume_exists)
+
+    def test_resume_checkpoints_survive_supervisor_persist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prepare_run_workspace(root, {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 2)
+            run_meta = load_current_run(root)
+
+            record_resume_checkpoint(root, run_meta, 1, 'after_dispatch', status='ok', detail='dispatch ok')
+            supervisor_snapshot(root, cfg={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}}, persist=True)
+            stored = load_resume_points_state(root)
+
+        self.assertEqual(stored['safePoint'], 'after_dispatch')
+        self.assertEqual(stored['checkpoints'][-1]['safePoint'], 'after_dispatch')
+
+    def test_record_recovery_event_persists_last_event(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            event = record_recovery_event(root, 'minimax', 'verifier-loop-1-attempt-1', 'retry_compact', 'recovering', detail='timeout', retries=1, loop=1)
+            history = load_recovery_history(root)
+
+        self.assertEqual(history['lastEvent']['action'], 'retry_compact')
+        self.assertEqual(history['lastEvent']['loop'], 1)
+        self.assertEqual(event['outcome'], 'recovering')
 
     def test_workspace_snapshot_skips_binary_cache_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
