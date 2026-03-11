@@ -550,6 +550,33 @@ def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[st
     if not coder_json:
         return []
     focus: list[str] = []
+    for bucket in ('file_writes', 'file_patches'):
+        for item in coder_json.get(bucket) or []:
+            if not isinstance(item, dict):
+                continue
+            candidate = str(item.get('path') or '').strip().lstrip('./')
+            if not candidate:
+                continue
+            path = (project_root / candidate).resolve()
+            try:
+                rel_path = path.relative_to(project_root)
+            except ValueError:
+                continue
+            rel_text = str(rel_path)
+            if rel_text not in focus:
+                focus.append(rel_text)
+    for raw_file in coder_json.get('file_deletes') or []:
+        candidate = str(raw_file or '').strip().lstrip('./')
+        if not candidate:
+            continue
+        path = (project_root / candidate).resolve()
+        try:
+            rel_path = path.relative_to(project_root)
+        except ValueError:
+            continue
+        rel_text = str(rel_path)
+        if rel_text not in focus:
+            focus.append(rel_text)
     for change in coder_json.get('changes') or []:
         if not isinstance(change, str):
             continue
@@ -3221,6 +3248,9 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
 
     applied: list[str] = []
     skipped: list[str] = []
+    structured_requested = any(
+        coder_json.get(key) for key in ('mkdirs', 'file_writes', 'file_patches', 'file_deletes')
+    )
 
     for raw_dir in coder_json.get('mkdirs') or []:
         path, rel = _safe_project_rel_path(project_root, str(raw_dir))
@@ -3294,6 +3324,15 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
         note = f"Übersprungene strukturierte Pfade: {', '.join(skipped[:6])}"
         existing_note = str(coder_json.get('notes') or '').strip()
         coder_json['notes'] = f"{existing_note}\n{note}".strip() if existing_note else note
+
+    status = str(coder_json.get('status') or '').lower()
+    if structured_requested and skipped and not applied and status in ('implemented', 'partial_success'):
+        coder_json['status'] = 'blocked'
+        summary = str(coder_json.get('summary') or '').strip()
+        failure_note = 'Keine strukturierten Änderungen konnten im Workspace angewendet werden.'
+        coder_json['summary'] = f'{summary} {failure_note}'.strip() if summary else failure_note
+    elif structured_requested and skipped and applied and status == 'implemented':
+        coder_json['status'] = 'partial_success'
 
     return applied
 

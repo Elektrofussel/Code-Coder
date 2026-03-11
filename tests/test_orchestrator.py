@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from coder.orchestrator import (
     apply_structured_coder_changes,
+    _extract_focus_paths,
     agent_from_name,
     append_protocol,
     bash_completion_script,
@@ -381,6 +382,32 @@ line 2",
         self.assertIn('modified src/app.py', applied)
         self.assertIn('modified src/app.py', payload['changes'])
 
+    def test_apply_structured_coder_changes_blocks_when_requested_patch_cannot_apply(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'Projekt-Plan.md'
+            target.write_text('bestehender inhalt\n', encoding='utf-8')
+            payload = {
+                'status': 'implemented',
+                'changes': ['Projekt-Plan.md: Added analysis section'],
+                'summary': 'Added detailed analysis',
+                'notes': '',
+                'file_patches': [
+                    {
+                        'path': 'Projekt-Plan.md',
+                        'search': 'nicht vorhanden',
+                        'replace': 'ersetzt',
+                    }
+                ],
+            }
+
+            applied = apply_structured_coder_changes(root, payload)
+
+        self.assertEqual(applied, [])
+        self.assertEqual(payload['status'], 'blocked')
+        self.assertIn('Keine strukturierten Änderungen konnten im Workspace angewendet werden.', payload['summary'])
+        self.assertIn('patch search hits=0', payload['notes'])
+
     def test_validate_stage_payload_accepts_file_patches_as_structured_change(self) -> None:
         payload = normalize_stage_payload(
             'coder',
@@ -396,6 +423,21 @@ line 2",
             loop=1,
         )
         self.assertEqual(validate_stage_payload('coder', payload), [])
+
+    def test_extract_focus_paths_prefers_structured_file_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'Projekt-Plan.md'
+            target.write_text('inhalt\n', encoding='utf-8')
+            payload = {
+                'status': 'implemented',
+                'changes': ['generic summary'],
+                'file_patches': [{'path': 'Projekt-Plan.md', 'search': 'inhalt', 'replace': 'neu'}],
+            }
+
+            focus = _extract_focus_paths(root, payload)
+
+        self.assertEqual(focus, ['Projekt-Plan.md'])
 
     def test_watchdog_snapshot_marks_stale_actor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
