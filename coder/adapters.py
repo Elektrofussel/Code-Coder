@@ -166,6 +166,16 @@ def _sanitize_prompt(prompt: str) -> str:
     return prompt.replace('\x00', '')
 
 
+def _compact_error_text(exc: Exception, fallback_timeout: int = 0) -> str:
+    if isinstance(exc, subprocess.TimeoutExpired):
+        timeout = int(exc.timeout or fallback_timeout or 0)
+        return f'timed out after {timeout} seconds'
+    text = str(exc).replace('\x00', '')
+    if len(text) > 800:
+        text = text[:800] + '...'
+    return text
+
+
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
     prompt = _sanitize_prompt(prompt)
     if agent.name == 'zai':
@@ -199,8 +209,10 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
             if p.returncode == 0 and (p.stdout.strip() or p.stderr.strip()):
                 return (p.stdout + '\n' + p.stderr).strip()
             last_err = f"rc={p.returncode} {p.stderr[-400:]}"
+        except subprocess.TimeoutExpired as e:
+            last_err = _compact_error_text(e, timeout)
         except Exception as e:
-            last_err = str(e)
+            last_err = _compact_error_text(e, timeout)
     raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
 
 
@@ -295,9 +307,9 @@ def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int =
                 changes = _workspace_changes(before, after)
                 if changes:
                     return _synthesize_codex_result(changes, f'Codex timeout after workspace changes: {changes}')
-                last_err = f'timeout: {e}'
+                last_err = _compact_error_text(e, timeout)
             except Exception as e:
-                last_err = str(e)
+                last_err = _compact_error_text(e, timeout)
     finally:
         try:
             out_path.unlink(missing_ok=True)

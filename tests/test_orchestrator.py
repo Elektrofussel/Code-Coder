@@ -7,6 +7,7 @@ from coder.orchestrator import (
     agent_from_name,
     append_protocol,
     bash_completion_script,
+    build_verifier_prompt,
     build_parser,
     classify_provider_issue,
     collect_pending_items,
@@ -170,11 +171,38 @@ line 2",
         run_agent_mock.side_effect = [RuntimeError('timeout'), '{"status":"accepted","summary":"ok"}']
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / 'README.md').write_text('Hallo ' * 200, encoding='utf-8')
+            (root / 'src').mkdir()
+            (root / 'src' / 'app.py').write_text('print("ok")\n' * 80, encoding='utf-8')
+            raw, parsed = run_verifier_with_retry(
+                AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.1'),
+                'PLAN\n' + ('Schritt\n' * 300),
+                1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {'status': 'implemented', 'changes': ['created src/app.py']},
+                ['open item'] * 12,
+            )
+        self.assertEqual(parsed['status'], 'accepted')
+        self.assertIn('accepted', raw)
+        self.assertEqual(run_agent_mock.call_count, 2)
+        first_prompt = run_agent_mock.call_args_list[0].args[1]
+        second_prompt = run_agent_mock.call_args_list[1].args[1]
+        self.assertIn('FOKUS-DATEIEN', first_prompt)
+        self.assertIn('src/app.py', first_prompt)
+        self.assertLess(len(second_prompt), len(first_prompt))
+
+    @patch('coder.orchestrator.run_agent', side_effect=RuntimeError('timed out after 75 seconds'))
+    def test_verifier_retry_returns_blocked_json_when_all_attempts_fail(self, run_agent_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
             (root / 'README.md').write_text('Hallo', encoding='utf-8')
             raw, parsed = run_verifier_with_retry(
                 AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.1'),
                 'PLAN',
-                1,
+                2,
                 {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
                 root,
                 {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
@@ -182,9 +210,10 @@ line 2",
                 {'status': 'implemented'},
                 ['open item'],
             )
-        self.assertEqual(parsed['status'], 'accepted')
-        self.assertIn('accepted', raw)
         self.assertEqual(run_agent_mock.call_count, 2)
+        self.assertEqual(parsed['status'], 'blocked')
+        self.assertIn('Verifier konnte keinen verlässlichen Review liefern', parsed['summary'])
+        self.assertIn('"status": "blocked"', raw)
 
     def test_watchdog_snapshot_marks_stale_actor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -212,6 +241,39 @@ line 2",
         self.assertIn('README.md', snapshot)
         self.assertNotIn('__pycache__', snapshot)
         self.assertNotIn('\x00', snapshot)
+
+    def test_workspace_snapshot_prefers_changed_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'A.txt').write_text('A', encoding='utf-8')
+            (root / 'src').mkdir()
+            (root / 'src' / 'focus.py').write_text('print("focus")\n', encoding='utf-8')
+
+            snapshot = workspace_snapshot_text(root, limit=2, preview_bytes=40, preferred_paths=['src/focus.py'])
+            lines = snapshot.splitlines()
+
+        self.assertTrue(lines[0].startswith('- src/focus.py'))
+
+    def test_build_verifier_prompt_uses_changed_file_focus(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'README.md').write_text('readme\n', encoding='utf-8')
+            (root / 'tests').mkdir()
+            (root / 'tests' / 'test_focus.py').write_text('def test_ok():\n    assert True\n', encoding='utf-8')
+            prompt = build_verifier_prompt(
+                'PLAN\n1. tests\n',
+                3,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                {'goal': 'Tests prüfen', 'verifier_focus': ['tests'], 'done_when': ['tests passen']},
+                '{"status":"implemented"}',
+                {'status': 'implemented', 'changes': ['created tests/test_focus.py']},
+                ['open item'],
+                compact=False,
+            )
+
+        self.assertIn('FOKUS-DATEIEN', prompt)
+        self.assertIn('tests/test_focus.py', prompt)
 
     @patch('coder.orchestrator.os.getpid', return_value=4242)
     def test_prepare_run_workspace_archives_legacy_runtime_and_sets_current_run(self, getpid_mock) -> None:

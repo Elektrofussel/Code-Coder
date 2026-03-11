@@ -430,6 +430,13 @@ def protocol_excerpt(project_root: Path, limit: int = 8000) -> str:
     return text[-limit:]
 
 
+def _trim_text(text: str, limit: int) -> str:
+    clean = (text or '').replace('\x00', '')
+    if len(clean) <= limit:
+        return clean
+    return clean[:limit] + '\n...(gekürzt)...'
+
+
 def _is_previewable_text_file(path: Path, sample_bytes: int = 4096) -> bool:
     try:
         data = path.read_bytes()[:sample_bytes]
@@ -448,24 +455,75 @@ def _is_previewable_text_file(path: Path, sample_bytes: int = 4096) -> bool:
             return False
 
 
-def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: int = 160) -> str:
+def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[str]:
+    if not coder_json:
+        return []
+    focus: list[str] = []
+    for change in coder_json.get('changes') or []:
+        if not isinstance(change, str):
+            continue
+        candidate = ''
+        stripped = change.strip()
+        match = re.search(r'(?:created|modified|deleted|updated|added)\s+([^\s,]+)', stripped, flags=re.I)
+        if match:
+            candidate = match.group(1)
+        elif ':' in stripped:
+            candidate = stripped.split(':', 1)[0].strip()
+        else:
+            generic = re.search(r'([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)', stripped)
+            if generic:
+                candidate = generic.group(1)
+        if not candidate:
+            continue
+        rel = candidate.strip().lstrip('./')
+        path = (project_root / rel).resolve()
+        try:
+            rel_path = path.relative_to(project_root)
+        except ValueError:
+            continue
+        if not path.exists() or not path.is_file():
+            continue
+        rel_text = str(rel_path)
+        if rel_text not in focus:
+            focus.append(rel_text)
+    return focus
+
+
+def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: int = 160, preferred_paths: list[str] | None = None) -> str:
     rows: list[str] = []
     skip_roots = {'.coder', 'Coder', 'Verifier', '.git', '.claude', '.codex', '__pycache__', '.pytest_cache', '.mypy_cache'}
-    for path in sorted(project_root.rglob('*')):
+    seen: set[str] = set()
+
+    def add_path(path: Path) -> None:
+        nonlocal rows
         try:
             rel = path.relative_to(project_root)
         except ValueError:
-            continue
-        if not rel.parts:
-            continue
-        if any(part in skip_roots for part in rel.parts) or not path.is_file():
-            continue
+            return
+        rel_text = str(rel)
+        if rel_text in seen:
+            return
+        if not rel.parts or not path.is_file():
+            return
+        if any(part in skip_roots for part in rel.parts):
+            return
         if path.suffix in {'.pyc', '.pyo', '.so', '.o', '.a', '.bin'}:
-            continue
+            return
         if not _is_previewable_text_file(path):
-            continue
+            return
         snippet = path.read_text(encoding='utf-8', errors='ignore')[:preview_bytes].replace('\n', '\\n')
         rows.append(f'- {rel} | {snippet}')
+        seen.add(rel_text)
+
+    for rel_text in preferred_paths or []:
+        path = (project_root / rel_text).resolve()
+        if path.exists():
+            add_path(path)
+        if len(rows) >= limit:
+            break
+
+    for path in sorted(project_root.rglob('*')):
+        add_path(path)
         if len(rows) >= limit:
             break
     return '\n'.join(rows) if rows else '(keine Projektdateien gefunden)'
@@ -473,8 +531,8 @@ def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: 
 
 def compact_agent_output(parsed: dict | None, raw: str, limit: int = 1800) -> str:
     if parsed:
-        return json.dumps(parsed, ensure_ascii=False, indent=2)[:limit]
-    return raw[:limit]
+        return _trim_text(json.dumps(parsed, ensure_ascii=False, indent=2), limit)
+    return _trim_text(raw, limit)
 
 
 def append_agent_log(project_root: Path, log_file: str, section: str, content: str) -> None:
@@ -1331,19 +1389,34 @@ def build_verifier_prompt(
         "risk_level": "low|medium|high",
         "summary": "string",
     }
-    coder_section = compact_agent_output(coder_json, coder_raw, limit=1000 if compact else 2200)
-    workspace_section = workspace_snapshot_text(project_root, limit=8 if compact else 12, preview_bytes=120 if compact else 180)
+    focus_paths = _extract_focus_paths(project_root, coder_json)
+    coder_section = compact_agent_output(coder_json, coder_raw, limit=700 if compact else 1400)
+    workspace_section = workspace_snapshot_text(
+        project_root,
+        limit=5 if compact else 8,
+        preview_bytes=100 if compact else 160,
+        preferred_paths=focus_paths,
+    )
+    plan_section = _trim_text(plan_text, 1200 if compact else 2200)
+    goal_section = _trim_text(str(dispatch.get('goal', '')), 500)
+    open_items_section = pending_items_text((open_items or [])[:6] if compact else open_items)
+    focus_section = pending_items_text(focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
     return (
         f"# LOOP {loop} - VERIFIER REVIEW\n\n"
         f"Du bist der Verifier-Agent {roles['verifier']}.\n"
         f"Arbeitsverzeichnis: {project_root}\n"
         "Prüfe den TATSÄCHLICHEN Workspace und den Coder-Output.\n"
         "Bewerte Vollständigkeit, Fehler, Risiken und Testabdeckung.\n\n"
-        f"PLAN:\n{plan_text}\n\n"
-        f"BOSS GOAL:\n{dispatch.get('goal', '')}\n\n"
+        "PRIORITAET:\n"
+        "1. Prüfe zuerst die konkret geänderten Dateien.\n"
+        "2. Prüfe danach die Loop-Akzeptanzkriterien.\n"
+        "3. Beurteile nur das, was im Workspace real sichtbar ist.\n\n"
+        f"PLAN:\n{plan_section}\n\n"
+        f"BOSS GOAL:\n{goal_section}\n\n"
         f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
         f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
-        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{open_items_section}\n\n"
+        f"FOKUS-DATEIEN:\n{focus_section}\n\n"
         f"WORKSPACE-SNAPSHOT:\n{workspace_section}\n\n"
         f"CODER-OUTPUT:\n{coder_section}\n\n"
         "FORMATREGELN:\n"
@@ -1352,6 +1425,17 @@ def build_verifier_prompt(
         "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
+
+
+def build_verifier_failure_result(loop: int, error_text: str) -> dict:
+    return {
+        'loop': loop,
+        'status': 'blocked',
+        'must_fix': ['Verifier-Lauf wiederholen oder Modell/Provider prüfen.'],
+        'findings': [error_text],
+        'risk_level': 'high',
+        'summary': f'Verifier konnte keinen verlässlichen Review liefern: {error_text}',
+    }
 
 
 def build_boss_review_prompt(
@@ -1481,8 +1565,10 @@ def run_verifier_with_retry(
             last_raw, last_json = raw, parsed
             last_error = 'Verifier lieferte kein parsebares JSON'
         except Exception as e:
-            last_raw = f'[verifier execution failed] {e}'
-            last_error = str(e)
+            last_error = str(e).replace('\x00', '')
+            if len(last_error) > 600:
+                last_error = last_error[:600] + '...'
+            last_raw = f'[verifier execution failed] {last_error}'
         watchdog_recover(
             project_root,
             roles['verifier'],
@@ -1495,7 +1581,8 @@ def run_verifier_with_retry(
         append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', last_error)
         if idx < len(prompts):
             time.sleep(idx)
-    return last_raw, last_json
+    failure = build_verifier_failure_result(loop, last_error or 'Verifier blieb fehlerhaft.')
+    return json.dumps(failure, ensure_ascii=False, indent=2), failure
 
 
 def write_control_files(project_root: Path, roles: dict, plan: str, requirements: str, assignment: str, boss_raw: str) -> None:
