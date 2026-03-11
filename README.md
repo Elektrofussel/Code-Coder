@@ -105,6 +105,9 @@ coder init Projekt.md
 coder code
 coder code --warmup
 coder code --warmup-refresh
+coder resume
+coder retry verifier --loop 2
+coder restart-loop --loop 2
 ```
 
 Optional ohne Live-Einstieg:
@@ -775,6 +778,9 @@ Shortcuts in TUI:
 - `w` = startet den kompletten `coder code`-Lauf im Hintergrund
 - `W` = startet `coder code --warmup`
 - `R` = startet `coder code --warmup-refresh`
+- `e` = setzt vom letzten sicheren Punkt fort
+- `y` = startet gezielt Boss, Coder oder Verifier eines Loops erneut
+- `l` = startet den gewählten Loop komplett neu ab Boss-Dispatch
 - `b` = startet nur die Boss-tmux-Session, ohne Coding-Loop
 - `a` = an die laufende Boss-tmux-Session anhängen
 - `x` = stoppt den aktuellen Code-Lauf und beendet die Boss-tmux-Session

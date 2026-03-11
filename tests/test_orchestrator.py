@@ -34,6 +34,7 @@ from coder.orchestrator import (
     prepare_run_workspace,
     provider_probe,
     reconcile_runtime_state,
+    resolve_runtime_recovery_action,
     render_warmup_record,
     run_verifier_with_retry,
     role_validation_error,
@@ -75,7 +76,7 @@ class OrchestratorHelpersTest(TestCase):
     def test_bash_completion_script_lists_core_commands(self) -> None:
         script = bash_completion_script()
         self.assertIn('complete -F _coder_completion coder', script)
-        self.assertIn('setup init run code uninstall update config', script)
+        self.assertIn('setup init run code resume retry restart-loop uninstall update config', script)
         self.assertIn('completion)', script)
 
     def test_build_parser_help_explains_completion_and_setup(self) -> None:
@@ -99,6 +100,8 @@ class OrchestratorHelpersTest(TestCase):
         run_help = parser._subparsers._group_actions[0].choices['run'].format_help()
         self.assertIn('--warmup', run_help)
         self.assertIn('--warmup-refresh', run_help)
+        self.assertIn('resume', help_text)
+        self.assertIn('restart-loop', help_text)
 
     def test_role_validation_allows_zai_coder(self) -> None:
         roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}
@@ -423,6 +426,50 @@ line 2",
         self.assertEqual(history['lastEvent']['action'], 'retry_compact')
         self.assertEqual(history['lastEvent']['loop'], 1)
         self.assertEqual(event['outcome'], 'recovering')
+
+    def test_resolve_runtime_recovery_action_for_resume_after_coder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'resume_points.json').write_text(
+                json.dumps({'runId': 'run-1', 'latestLoop': 2, 'safePoint': 'after_coder', 'resumeable': True, 'pendingItems': ['fix tests'], 'lastReviewStatus': ''}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'loop_state.json').write_text(
+                json.dumps({'last_loop': 1, 'pending_items': ['fix tests'], 'history': [{'loop': 1, 'coder': 'codex'}]}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'boss_dispatch_2.json').write_text('{"status":"dispatch","goal":"goal"}', encoding='utf-8')
+            (root / '.coder' / 'boss_dispatch_2.md').write_text('{"status":"dispatch","goal":"goal"}', encoding='utf-8')
+            (root / '.coder' / 'coder_loop_2.json').write_text('{"status":"implemented","summary":"ok"}', encoding='utf-8')
+            (root / '.coder' / 'coder_loop_2.md').write_text('{"status":"implemented","summary":"ok"}', encoding='utf-8')
+
+            plan = resolve_runtime_recovery_action(root, 'resume')
+
+        self.assertTrue(plan['ok'])
+        self.assertEqual(plan['resumeStage'], 'verifier')
+        self.assertEqual(plan['startLoop'], 2)
+        self.assertIn('dispatch_json', plan['cachedArtifacts'])
+        self.assertIn('coder_json', plan['cachedArtifacts'])
+
+    def test_resolve_runtime_recovery_action_for_restart_loop_filters_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'resume_points.json').write_text(
+                json.dumps({'runId': 'run-2', 'latestLoop': 3, 'safePoint': 'after_review', 'resumeable': True, 'pendingItems': ['x'], 'lastReviewStatus': 'continue'}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'loop_state.json').write_text(
+                json.dumps({'last_loop': 3, 'pending_items': ['x'], 'history': [{'loop': 1}, {'loop': 2}, {'loop': 3}]}),
+                encoding='utf-8',
+            )
+
+            plan = resolve_runtime_recovery_action(root, 'restart', loop=3)
+
+        self.assertTrue(plan['ok'])
+        self.assertEqual(plan['resumeStage'], 'dispatch')
+        self.assertEqual(plan['seedLoopState']['history'], [{'loop': 1}, {'loop': 2}])
 
     def test_workspace_snapshot_skips_binary_cache_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

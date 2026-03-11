@@ -25,6 +25,9 @@ from coder.tui import (
     _run_bg,
     _save_git_cfg,
     _start_code_run,
+    _start_restart_loop,
+    _start_resume_run,
+    _start_retry_actor,
     _watchdog_snapshot,
     _windowed_tail,
     build_layout,
@@ -52,6 +55,7 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertEqual(_parse_palette_command('run 2'), ('code', '2'))
         self.assertEqual(_parse_palette_command('setup'), ('setup', ''))
         self.assertEqual(_parse_palette_command('focus verifier'), ('focus', 'verifier'))
+        self.assertEqual(_parse_palette_command('restart 2'), ('restart-loop', '2'))
 
     def test_parse_code_run_args_understands_warmup_modes(self) -> None:
         self.assertEqual(_parse_code_run_args('2'), (2, 'off'))
@@ -76,6 +80,24 @@ class TuiHelpersTest(unittest.TestCase):
         _start_code_run(1, warmup_mode='refresh')
         refresh_cmd = run_bg_mock.call_args.args[0]
         self.assertIn('--warmup-refresh', refresh_cmd)
+
+    @patch('coder.tui._run_bg', return_value=('started', None))
+    def test_start_resume_run_builds_resume_command(self, run_bg_mock) -> None:
+        _start_resume_run(2)
+        cmd = run_bg_mock.call_args.args[0]
+        self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'resume', '--no-live', '--max-loops', '2'])
+
+    @patch('coder.tui._run_bg', return_value=('started', None))
+    def test_start_retry_actor_builds_retry_command(self, run_bg_mock) -> None:
+        _start_retry_actor('verifier', loop=3, max_loops=1)
+        cmd = run_bg_mock.call_args.args[0]
+        self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'retry', 'verifier', '--no-live', '--max-loops', '1', '--loop', '3'])
+
+    @patch('coder.tui._run_bg', return_value=('started', None))
+    def test_start_restart_loop_builds_restart_command(self, run_bg_mock) -> None:
+        _start_restart_loop(loop=4, max_loops=1)
+        cmd = run_bg_mock.call_args.args[0]
+        self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'restart-loop', '--no-live', '--max-loops', '1', '--loop', '4'])
 
     def test_build_auth_url_injects_oauth2_token(self) -> None:
         url = _build_auth_url('https://git.example.com/user/repo.git', 'secret-token')

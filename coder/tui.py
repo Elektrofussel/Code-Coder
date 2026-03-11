@@ -833,15 +833,19 @@ def _help_panel() -> Panel:
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- W startet den ersten Code-Lauf mit Warm-up-Cache\n')
     txt.append('- R startet einen Code-Lauf mit Warm-up-Refresh\n')
+    txt.append('- e resume  y retry actor  l restart loop\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- w startet den kompletten Boss->Coder->Verifier-Lauf im Hintergrund\n')
     txt.append('- W startet zuerst den Boss-Agent-Warm-up und danach den Run\n')
     txt.append('- R erzwingt einen frischen Warm-up-Handshake fuer alle aktiven Agenten\n')
+    txt.append('- e setzt vom letzten sicheren Punkt fort\n')
+    txt.append('- y startet gezielt Boss, Coder oder Verifier eines Loops erneut\n')
+    txt.append('- l startet den gewaehlten Loop komplett neu ab Boss-Dispatch\n')
     txt.append('- b startet nur die Boss-tmux-Session, ohne Code-Loop\n')
     txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session\n')
     txt.append('- a attach  b boss start  x stop run/boss\n')
     txt.append('- d doctor  s status  G git menu\n')
-    txt.append('- : palette, z.B. `code 2`, `code warmup 1`, `warmup-refresh 1`, `git branch`, `git history`, `page review`\n\n', style='dim')
+    txt.append('- : palette, z.B. `code 2`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
@@ -851,7 +855,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[W]warmup-run [R]warmup-refresh [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[W]warmup-run [R]warmup-refresh [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -1221,6 +1225,7 @@ def _actions_panel() -> Panel:
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
     txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
+    txt.append('[e] resume safe point  [y] retry actor  [l] restart loop\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
@@ -1238,6 +1243,7 @@ def _parse_palette_command(cmd: str) -> tuple[str, str]:
     aliases = {
         '?': 'help',
         'run': 'code',
+        'restart': 'restart-loop',
     }
     return (aliases.get(head, head), tail)
 
@@ -1268,6 +1274,25 @@ def _start_code_run(max_loops: int, warmup_mode: str = 'off') -> tuple[str, int 
         cmd,
         cwd=_repo_root(),
     )
+
+
+def _start_resume_run(max_loops: int = 1) -> tuple[str, int | None]:
+    loops = max(1, max_loops)
+    return _run_bg(['python3', '-m', 'coder.orchestrator', 'resume', '--no-live', '--max-loops', str(loops)], cwd=_repo_root())
+
+
+def _start_retry_actor(actor: str, loop: int = 0, max_loops: int = 1) -> tuple[str, int | None]:
+    cmd = ['python3', '-m', 'coder.orchestrator', 'retry', actor, '--no-live', '--max-loops', str(max(1, max_loops))]
+    if loop > 0:
+        cmd.extend(['--loop', str(loop)])
+    return _run_bg(cmd, cwd=_repo_root())
+
+
+def _start_restart_loop(loop: int = 0, max_loops: int = 1) -> tuple[str, int | None]:
+    cmd = ['python3', '-m', 'coder.orchestrator', 'restart-loop', '--no-live', '--max-loops', str(max(1, max_loops))]
+    if loop > 0:
+        cmd.extend(['--loop', str(loop)])
+    return _run_bg(cmd, cwd=_repo_root())
 
 
 def _activate_live_match(
@@ -1431,7 +1456,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops|warmup|warmup-refresh],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops|warmup|warmup-refresh],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1506,6 +1531,31 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         except Exception:
             return ('invalid code arguments', 1, {})
         m, rc = _start_code_run(loops, warmup_mode=warmup_mode)
+        return (m, rc, {})
+    if action == 'resume':
+        try:
+            loops = max(1, int(arg)) if arg else 1
+        except Exception:
+            return ('invalid resume loop count', 1, {})
+        m, rc = _start_resume_run(loops)
+        return (m, rc, {})
+    if action == 'retry':
+        parts = arg.split()
+        if not parts or parts[0] not in ('boss', 'coder', 'verifier'):
+            return ('retry expects: boss|coder|verifier [loop]', 1, {})
+        actor = parts[0]
+        try:
+            loop = int(parts[1]) if len(parts) > 1 else 0
+        except Exception:
+            return ('invalid retry loop', 1, {})
+        m, rc = _start_retry_actor(actor, loop=loop, max_loops=1)
+        return (m, rc, {})
+    if action == 'restart-loop':
+        try:
+            loop = int(arg) if arg else 0
+        except Exception:
+            return ('invalid restart-loop value', 1, {})
+        m, rc = _start_restart_loop(loop=loop, max_loops=1)
         return (m, rc, {})
     if action == 'warmup':
         try:
@@ -1773,6 +1823,50 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _start_code_run(loops, warmup_mode='refresh')
                     last_action='warmup refresh run'; last_rc=0 if rc is None else rc
                     toast_msg = f'Warm-up refresh run requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'e':
+                    raw = _prompt_line(live, fd, old, 'Max loops fuer Resume-Run', '1')
+                    try:
+                        loops = max(1, int(raw))
+                    except Exception:
+                        status_msg = 'ungueltige loop-Anzahl'
+                        last_action='resume'; last_rc=1
+                        continue
+                    status_msg, rc = _start_resume_run(loops)
+                    last_action='resume'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Resume requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'y':
+                    raw = _prompt_line(live, fd, old, 'Retry actor [boss|coder|verifier] [loop]', 'verifier')
+                    parts = raw.split()
+                    if not parts or parts[0] not in ('boss', 'coder', 'verifier'):
+                        status_msg = 'ungueltiger retry actor'
+                        last_action='retry actor'; last_rc=1
+                        continue
+                    actor = parts[0]
+                    try:
+                        loop = int(parts[1]) if len(parts) > 1 else 0
+                    except Exception:
+                        status_msg = 'ungueltiger retry loop'
+                        last_action='retry actor'; last_rc=1
+                        continue
+                    status_msg, rc = _start_retry_actor(actor, loop=loop, max_loops=1)
+                    last_action=f'retry {actor}'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Retry requested ({actor}{f" loop={loop}" if loop else ""})'; toast_ts = time.time()
+                elif ch == 'l':
+                    default_loop = '0'
+                    try:
+                        default_loop = str(_pipeline_snapshot(_current_project_root(), load_cfg(), _runtime_state(load_cfg())).get('loop') or 0)
+                    except Exception:
+                        default_loop = '0'
+                    raw = _prompt_line(live, fd, old, 'Loop neu starten (0 = letzter relevanter)', default_loop)
+                    try:
+                        loop = int(raw) if raw else 0
+                    except Exception:
+                        status_msg = 'ungueltiger Loop'
+                        last_action='restart loop'; last_rc=1
+                        continue
+                    status_msg, rc = _start_restart_loop(loop=loop, max_loops=1)
+                    last_action='restart loop'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Loop restart requested ({loop or "latest"})'; toast_ts = time.time()
                 elif ch == 'a':
                     if shutil.which('tmux') is None:
                         status_msg, rc = _tmux_missing()

@@ -75,6 +75,34 @@ Optional startet vorher ein strukturierter Warm-up-Handshake fuer Coder, Verifie
 
 Alias fuer `coder code`.
 
+### `coder resume`
+
+```bash
+coder resume
+coder resume --max-loops 2 --no-live
+```
+
+Setzt einen unterbrochenen Lauf vom letzten sicheren Punkt fort.
+
+### `coder retry`
+
+```bash
+coder retry boss
+coder retry coder --loop 2 --no-live
+coder retry verifier --loop 3
+```
+
+Startet gezielt einen Actor fuer den relevanten oder expliziten Loop erneut.
+
+### `coder restart-loop`
+
+```bash
+coder restart-loop
+coder restart-loop --loop 2 --no-live
+```
+
+Startet einen Loop erneut ab dem Boss-Dispatch.
+
 ## Boss-Session
 
 ### `coder boss`

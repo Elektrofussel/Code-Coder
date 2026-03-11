@@ -76,6 +76,9 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `w`: startet den kompletten `coder code`-Lauf im Hintergrund
 - `W`: startet `coder code --warmup`
 - `R`: startet `coder code --warmup-refresh`
+- `e`: startet `coder resume`
+- `y`: startet gezielt `coder retry boss|coder|verifier`
+- `l`: startet `coder restart-loop`
 - `c`: `coder config --wizard`
 - `u`: `coder update --wizard`
 - `n`: `coder uninstall --wizard`
@@ -84,6 +87,9 @@ Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
 - `W` startet zuerst den Warm-up-Handshake und danach den Lauf
 - `R` erzwingt einen frischen Warm-up-Handshake und startet danach den Lauf
+- `e` setzt vom letzten sicheren Punkt fort
+- `y` startet gezielt Boss, Coder oder Verifier eines Loops erneut
+- `l` startet den gewaehlten Loop komplett neu ab Boss-Dispatch
 - `b` startet nur die Boss-Session
 - `a` haengt sich an die Boss-Session
 - `x` stoppt den aktuellen Run und die Boss-Session
@@ -135,6 +141,14 @@ Wichtig:
 5. mit `G` Git-Status, Commit und Push erledigen
 6. mit `x` einen laufenden Run kontrolliert stoppen
 
+Bei Recovery-Faellen:
+
+1. `coder tui`
+2. Project-Panel lesen: `safe point`, `Recovery`, `last decision`
+3. `e` fuer normales Fortsetzen
+4. `y` wenn nur ein bestimmter Actor erneut laufen soll
+5. `l` wenn der komplette Loop neu aufgebaut werden soll
+
 ## Projektstatus lesen
 
 Wichtige Statuswerte:
@@ -149,6 +163,8 @@ Die TUI zeigt zusaetzlich:
 - aktive Rolle
 - offene Punkte
 - Watchdog-Status
+- letzte Recovery-Entscheidung
+- Resume-Hinweis, wenn ein sicherer Wiederaufnahmepunkt existiert
 
 ## Wenn etwas komisch aussieht
 

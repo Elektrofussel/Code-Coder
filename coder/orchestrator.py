@@ -37,6 +37,9 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
     'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
     'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
+    'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
+    'retry': ['boss', 'coder', 'verifier', '--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
+    'restart-loop': ['--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'uninstall': ['--wizard', '-h', '--help'],
     'update': ['--wizard', '-h', '--help'],
     'config': ['--wizard', '--no-strict', '--export', '--import', '--with-secrets', '-h', '--help'],
@@ -161,6 +164,39 @@ def build_parser() -> argparse.ArgumentParser:
     s_code.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
     s_code.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
     s_code.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
+
+    s_resume = sub.add_parser(
+        'resume',
+        help='Setzt einen unterbrochenen Lauf vom letzten sicheren Punkt fort.',
+        description='Ermittelt den letzten sicheren Resume-Punkt und setzt den Run kontrolliert ab dort fort.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_resume.add_argument('--max-loops', type=int, default=1, help='Wie viele Loops ab dem Resume-Punkt maximal laufen sollen.')
+    s_resume.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+    s_resume.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+
+    s_retry = sub.add_parser(
+        'retry',
+        help='Startet gezielt einen Actor eines Loops erneut.',
+        description='Wiederholt nur Boss, Coder oder Verifier fuer den relevanten oder expliziten Loop.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_retry.add_argument('actor', choices=['boss', 'coder', 'verifier'], help='Actor, der erneut gestartet werden soll.')
+    s_retry.add_argument('--loop', type=int, default=0, help='Expliziter Loop. Standard ist der letzte relevante Loop.')
+    s_retry.add_argument('--max-loops', type=int, default=1, help='Wie viele Loops ab dem Retry-Punkt maximal laufen sollen.')
+    s_retry.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+    s_retry.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+
+    s_restart = sub.add_parser(
+        'restart-loop',
+        help='Startet einen Loop erneut ab Boss-Dispatch.',
+        description='Verwirft den teilweise ausgefuehrten Ziel-Loop und startet ihn erneut ab dem Boss-Dispatch.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_restart.add_argument('--loop', type=int, default=0, help='Expliziter Loop. Standard ist der letzte relevante Loop.')
+    s_restart.add_argument('--max-loops', type=int, default=1, help='Wie viele Loops ab dem Neustart maximal laufen sollen.')
+    s_restart.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+    s_restart.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
 
     s_uninstall = sub.add_parser(
         'uninstall',
@@ -1350,7 +1386,7 @@ def _reset_runtime_files(project_root: Path) -> None:
             pass
 
 
-def prepare_run_workspace(project_root: Path, roles: dict, max_loops: int) -> dict:
+def prepare_run_workspace(project_root: Path, roles: dict, max_loops: int, initial_loop_state: dict | None = None) -> dict:
     run_id = datetime.now().strftime('%Y%m%dT%H%M%S')
     _archive_runtime_paths(project_root, run_id)
     _reset_runtime_files(project_root)
@@ -1371,7 +1407,7 @@ def prepare_run_workspace(project_root: Path, roles: dict, max_loops: int) -> di
     for name in ('boss_live.log', 'coder_live.log', 'verifier_live.log'):
         (coder_dir / name).touch()
         _write_current_run_copy(project_root, f'.coder/{name}', '')
-    save_loop_state(project_root, {'last_loop': 0, 'pending_items': [], 'history': []})
+    save_loop_state(project_root, initial_loop_state or {'last_loop': 0, 'pending_items': [], 'history': []})
     return meta
 
 
@@ -1762,6 +1798,151 @@ def _latest_runtime_artifact_json(project_root: Path, stem: str) -> tuple[int, d
                 data = None
             latest_data = data if isinstance(data, dict) else None
     return latest_loop, latest_data
+
+
+def load_loop_artifact(project_root: Path, stem: str, loop: int) -> tuple[str, dict | None]:
+    coder_dir = project_root / '.coder'
+    raw_path = coder_dir / f'{stem}_{loop}.md'
+    json_path = coder_dir / f'{stem}_{loop}.json'
+    raw = raw_path.read_text(encoding='utf-8', errors='ignore') if raw_path.exists() else ''
+    parsed: dict | None = None
+    if json_path.exists():
+        try:
+            data = json.loads(json_path.read_text(encoding='utf-8', errors='ignore'))
+        except Exception:
+            data = None
+        parsed = data if isinstance(data, dict) else None
+    elif raw:
+        parsed = extract_json(raw)
+    return raw, parsed
+
+
+def _history_before_loop(history: list[dict], loop: int) -> list[dict]:
+    trimmed: list[dict] = []
+    for entry in history:
+        try:
+            entry_loop = int(entry.get('loop', 0) or 0)
+        except Exception:
+            entry_loop = 0
+        if entry_loop and entry_loop < loop:
+            trimmed.append(entry)
+    return trimmed
+
+
+def resolve_runtime_recovery_action(
+    project_root: Path,
+    action: str,
+    *,
+    actor: str = '',
+    loop: int = 0,
+) -> dict:
+    cfg = load_cfg()
+    resume = load_resume_points_state(project_root)
+    loop_state = load_loop_state(project_root)
+    current = load_current_run(project_root)
+    latest_loop = int(loop or resume.get('latestLoop') or loop_state.get('last_loop', 0) or 0)
+    safe_point = str(resume.get('safePoint') or 'none')
+    pending_items = [str(item) for item in (loop_state.get('pending_items') or []) if str(item).strip()]
+    history = list(loop_state.get('history') or [])
+    run_id = str(current.get('runId') or resume.get('runId') or '')
+    last_review_status = str(resume.get('lastReviewStatus') or '').lower()
+    start_loop = max(1, latest_loop or 1)
+    resume_stage = 'dispatch'
+    cached: dict[str, object] = {}
+    note = ''
+
+    if action == 'resume':
+        if safe_point == 'after_review':
+            if last_review_status == 'done':
+                return {
+                    'ok': False,
+                    'message': 'Projekt ist bereits abgeschlossen; kein Resume noetig.',
+                }
+            start_loop = max(1, latest_loop + 1)
+            resume_stage = 'dispatch'
+            note = f'Resume ab Loop {start_loop} nach abgeschlossenem Review von Loop {latest_loop}'
+            seed_history = history
+        elif safe_point == 'after_verifier':
+            resume_stage = 'review'
+            note = f'Resume fuer Boss-Review von Loop {start_loop}'
+            seed_history = _history_before_loop(history, start_loop)
+        elif safe_point == 'after_coder':
+            resume_stage = 'verifier'
+            note = f'Resume fuer Verifier von Loop {start_loop}'
+            seed_history = _history_before_loop(history, start_loop)
+        elif safe_point == 'after_dispatch':
+            resume_stage = 'coder'
+            note = f'Resume fuer Coder von Loop {start_loop}'
+            seed_history = _history_before_loop(history, start_loop)
+        else:
+            resume_stage = 'dispatch'
+            note = f'Resume startet Loop {start_loop} neu ab Dispatch'
+            seed_history = _history_before_loop(history, start_loop)
+    elif action == 'restart':
+        start_loop = max(1, loop or latest_loop or 1)
+        resume_stage = 'dispatch'
+        note = f'Loop {start_loop} wird komplett neu gestartet'
+        seed_history = _history_before_loop(history, start_loop)
+    elif action == 'retry':
+        start_loop = max(1, loop or latest_loop or 1)
+        if actor == 'coder':
+            resume_stage = 'coder'
+            note = f'Coder fuer Loop {start_loop} wird erneut gestartet'
+        elif actor == 'verifier':
+            resume_stage = 'verifier'
+            note = f'Verifier fuer Loop {start_loop} wird erneut gestartet'
+        else:
+            resume_stage = 'review' if safe_point in ('after_verifier', 'after_review') else 'dispatch'
+            note = f'Boss fuer Loop {start_loop} wird erneut gestartet ({resume_stage})'
+        seed_history = _history_before_loop(history, start_loop)
+    else:
+        return {'ok': False, 'message': f'Unbekannte Recovery-Aktion: {action}'}
+
+    if resume_stage in ('coder', 'verifier', 'review'):
+        dispatch_raw, dispatch_json = load_loop_artifact(project_root, 'boss_dispatch', start_loop)
+        if not dispatch_json:
+            return {'ok': False, 'message': f'Kein Boss-Dispatch fuer Loop {start_loop} gefunden.'}
+        cached['dispatch_raw'] = dispatch_raw
+        cached['dispatch_json'] = dispatch_json
+    if resume_stage in ('verifier', 'review'):
+        coder_raw, coder_json = load_loop_artifact(project_root, 'coder_loop', start_loop)
+        if not coder_json:
+            return {'ok': False, 'message': f'Kein Coder-Ergebnis fuer Loop {start_loop} gefunden.'}
+        cached['coder_raw'] = coder_raw
+        cached['coder_json'] = coder_json
+        cached['coder_used'] = str(next((item.get('coder') for item in history if int(item.get('loop', 0) or 0) == start_loop and item.get('coder')), cfg.get('roles', {}).get('coder', '')))
+    if resume_stage == 'review':
+        verifier_raw, verifier_json = load_loop_artifact(project_root, 'verifier_loop', start_loop)
+        if not verifier_json:
+            return {'ok': False, 'message': f'Kein Verifier-Ergebnis fuer Loop {start_loop} gefunden.'}
+        cached['verifier_raw'] = verifier_raw
+        cached['verifier_json'] = verifier_json
+
+    seed_last_loop = 0
+    if seed_history:
+        try:
+            seed_last_loop = max(int(entry.get('loop', 0) or 0) for entry in seed_history)
+        except Exception:
+            seed_last_loop = max(0, start_loop - 1)
+    elif action == 'resume' and resume_stage == 'dispatch' and start_loop > 1:
+        seed_last_loop = start_loop - 1
+
+    return {
+        'ok': True,
+        'action': action,
+        'actor': actor,
+        'startLoop': start_loop,
+        'resumeStage': resume_stage,
+        'seedLoopState': {
+            'last_loop': seed_last_loop,
+            'pending_items': pending_items,
+            'history': seed_history[-20:],
+        },
+        'cachedArtifacts': cached,
+        'note': note,
+        'sourceRunId': run_id,
+        'safePoint': safe_point,
+    }
 
 
 def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> dict:
@@ -2987,6 +3168,93 @@ def stop() -> None:
     print(f"Lauf gestoppt | project={result.get('projectRoot')} | pids={killed}")
 
 
+def resume_run(max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
+    cfg = load_cfg()
+    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    plan = resolve_runtime_recovery_action(project_root, 'resume')
+    if not plan.get('ok'):
+        raise SystemExit(str(plan.get('message') or 'Resume nicht moeglich'))
+    append_protocol(project_root, 'system', 'resume-requested', str(plan.get('note') or 'Resume angefordert'))
+    record_recovery_event(
+        project_root,
+        'supervisor',
+        'resume',
+        'resume',
+        'requested',
+        detail=str(plan.get('note') or ''),
+        loop=int(plan.get('startLoop') or 0),
+    )
+    run(
+        cfg.get('lastProjectFile'),
+        max_loops=max_loops,
+        no_agents=no_agents,
+        live=live,
+        start_loop=int(plan['startLoop']),
+        resume_stage=str(plan['resumeStage']),
+        seed_loop_state=dict(plan['seedLoopState']),
+        cached_artifacts=dict(plan.get('cachedArtifacts') or {}),
+        runtime_action_note=str(plan.get('note') or ''),
+    )
+
+
+def retry_actor_run(actor: str, loop: int = 0, max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
+    cfg = load_cfg()
+    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    plan = resolve_runtime_recovery_action(project_root, 'retry', actor=actor, loop=loop)
+    if not plan.get('ok'):
+        raise SystemExit(str(plan.get('message') or 'Retry nicht moeglich'))
+    append_protocol(project_root, 'system', 'retry-requested', str(plan.get('note') or f'{actor} retry angefordert'))
+    record_recovery_event(
+        project_root,
+        actor,
+        'retry',
+        'retry',
+        'requested',
+        detail=str(plan.get('note') or ''),
+        loop=int(plan.get('startLoop') or 0),
+    )
+    run(
+        cfg.get('lastProjectFile'),
+        max_loops=max_loops,
+        no_agents=no_agents,
+        live=live,
+        start_loop=int(plan['startLoop']),
+        resume_stage=str(plan['resumeStage']),
+        seed_loop_state=dict(plan['seedLoopState']),
+        cached_artifacts=dict(plan.get('cachedArtifacts') or {}),
+        runtime_action_note=str(plan.get('note') or ''),
+    )
+
+
+def restart_loop_run(loop: int = 0, max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
+    cfg = load_cfg()
+    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    plan = resolve_runtime_recovery_action(project_root, 'restart', loop=loop)
+    if not plan.get('ok'):
+        raise SystemExit(str(plan.get('message') or 'Loop-Neustart nicht moeglich'))
+    append_protocol(project_root, 'system', 'restart-loop-requested', str(plan.get('note') or 'Loop-Neustart angefordert'))
+    record_recovery_event(
+        project_root,
+        'supervisor',
+        'restart-loop',
+        'restart_loop',
+        'requested',
+        detail=str(plan.get('note') or ''),
+        loop=int(plan.get('startLoop') or 0),
+    )
+    run(
+        cfg.get('lastProjectFile'),
+        max_loops=max_loops,
+        no_agents=no_agents,
+        live=live,
+        start_loop=int(plan['startLoop']),
+        resume_stage=str(plan['resumeStage']),
+        seed_loop_state=dict(plan['seedLoopState']),
+        cached_artifacts=dict(plan.get('cachedArtifacts') or {}),
+        runtime_action_note=str(plan.get('note') or ''),
+    )
+
+
 def init_project(project_file: str, no_agents: bool = False, live: bool = True) -> None:
     cfg = load_cfg()
     if not cfg:
@@ -3086,12 +3354,17 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
 
 
 def run(
-    project_file: str,
+    project_file: str | None,
     max_loops: int = 3,
     no_agents: bool = False,
     live: bool = True,
     warmup: bool = False,
     warmup_refresh: bool = False,
+    start_loop: int = 1,
+    resume_stage: str = 'dispatch',
+    seed_loop_state: dict | None = None,
+    cached_artifacts: dict | None = None,
+    runtime_action_note: str = '',
 ) -> None:
     cfg = load_cfg()
     if not cfg:
@@ -3101,7 +3374,10 @@ def run(
     if not project_root.exists():
         raise SystemExit(f'Projekt-Root nicht gefunden: {project_root}')
 
-    req_path = Path(project_file).expanduser()
+    req_value = project_file or cfg.get('lastProjectFile') or ''
+    if not req_value:
+        raise SystemExit('Keine Projektdatei bekannt. Bitte zuerst: coder init <Projekt.md>')
+    req_path = Path(req_value).expanduser()
     if not req_path.is_absolute():
         req_path = Path(cfg.get('lastProjectFile', project_file)).expanduser()
     req_path = req_path.resolve()
@@ -3116,10 +3392,13 @@ def run(
 
     roles = cfg['roles']
     reconcile_runtime_state(cfg, repair=True)
-    run_meta = prepare_run_workspace(project_root, roles, max_loops)
+    run_meta = prepare_run_workspace(project_root, roles, max_loops, initial_loop_state=seed_loop_state)
     if warmup_refresh:
         warmup = True
     run_meta['warmupMode'] = 'refresh' if warmup_refresh else ('warmup' if warmup else 'off')
+    run_meta['startLoop'] = int(start_loop)
+    run_meta['resumeStage'] = resume_stage
+    run_meta['runtimeActionNote'] = runtime_action_note[:200]
     save_current_run(project_root, run_meta)
     set_state({
         'status': 'warmup' if warmup and not no_agents else 'running',
@@ -3131,7 +3410,7 @@ def run(
     })
     supervisor_snapshot(project_root, cfg=cfg, persist=True)
     log(f"run started | root={project_root}")
-    append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
+    append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}\nstart_loop={start_loop}\nresume_stage={resume_stage}\n{runtime_action_note}".strip())
     record_resume_checkpoint(project_root, run_meta, 0, 'plan_ready', status='ok', detail='Run vorbereitet')
 
     # Boss orchestrates the entire flow
@@ -3189,7 +3468,8 @@ def run(
                 append_protocol(project_root, 'system', 'warmup-blocked', str(e))
                 print(f'Warm-up fehlgeschlagen: {e}')
                 return
-        for i in range(1, max_loops + 1):
+        for i in range(start_loop, start_loop + max_loops):
+            loop_resume_stage = resume_stage if i == start_loop else 'dispatch'
             open_items = loop_state.get('pending_items', []) or []
             dispatch_prompt = build_boss_dispatch_prompt(plan, i, roles, project_root, protocol_excerpt(project_root), open_items, warmup_profiles=warmup_profiles)
             write_handoff(
@@ -3198,15 +3478,23 @@ def run(
                 i,
                 f"# Boss Handoff Loop {i}\n\nOpen items:\n{pending_items_text(open_items)}\n\nPlan:\n{plan}\n",
             )
-            dispatch_raw, dispatch_json = run_boss_stage_with_policy(
-                boss,
-                project_root,
-                roles['boss'],
-                'dispatch',
-                i,
-                dispatch_prompt,
-                1800,
-            )
+            if loop_resume_stage == 'dispatch':
+                dispatch_raw, dispatch_json = run_boss_stage_with_policy(
+                    boss,
+                    project_root,
+                    roles['boss'],
+                    'dispatch',
+                    i,
+                    dispatch_prompt,
+                    1800,
+                )
+            else:
+                dispatch_raw = str((cached_artifacts or {}).get('dispatch_raw') or '')
+                dispatch_json = (cached_artifacts or {}).get('dispatch_json')
+                if not isinstance(dispatch_json, dict):
+                    append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber boss_dispatch_{i}.json fehlt fuer Stage {loop_resume_stage}')
+                    break
+                append_protocol(project_root, 'system', f'loop-{i}-resume-dispatch', f'Nutze vorhandenen Boss-Dispatch fuer Resume Stage {loop_resume_stage}')
             write_loop_artifacts(project_root, 'boss_dispatch', i, dispatch_raw, dispatch_json)
             append_agent_log(project_root, 'boss_live.log', f'LOOP {i} DISPATCH', dispatch_raw)
             append_protocol(project_root, 'boss', f'loop-{i}-dispatch', json.dumps(dispatch_json, ensure_ascii=False) if dispatch_json else dispatch_raw[:2500])
@@ -3237,16 +3525,25 @@ def run(
                 f"Open items:\n{pending_items_text(open_items)}\n\n"
                 f"Done when:\n{pending_items_text(dispatch_json.get('done_when') or [])}\n",
             )
-            coder_raw, coder_json, coder_used = run_coder_with_fallback(
-                cfg,
-                project_root,
-                i,
-                coder_prompt,
-                warmup_profiles=warmup_profiles,
-            )
-            applied_changes = apply_structured_coder_changes(project_root, coder_json)
-            if applied_changes:
-                append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
+            if loop_resume_stage in ('dispatch', 'coder'):
+                coder_raw, coder_json, coder_used = run_coder_with_fallback(
+                    cfg,
+                    project_root,
+                    i,
+                    coder_prompt,
+                    warmup_profiles=warmup_profiles,
+                )
+                applied_changes = apply_structured_coder_changes(project_root, coder_json)
+                if applied_changes:
+                    append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
+            else:
+                coder_raw = str((cached_artifacts or {}).get('coder_raw') or '')
+                coder_json = (cached_artifacts or {}).get('coder_json')
+                coder_used = str((cached_artifacts or {}).get('coder_used') or roles['coder'])
+                if not isinstance(coder_json, dict):
+                    append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber coder_loop_{i}.json fehlt fuer Stage {loop_resume_stage}')
+                    break
+                append_protocol(project_root, 'system', f'loop-{i}-resume-coder', f'Nutze vorhandenes Coder-Ergebnis von {coder_used} fuer Resume Stage {loop_resume_stage}')
             write_loop_artifacts(project_root, 'coder_loop', i, coder_raw, coder_json)
             append_agent_log(project_root, 'coder_live.log', f'LOOP {i} [{coder_used}]', coder_raw)
             append_protocol(project_root, 'coder', f'loop-{i}-result', f"agent={coder_used}\n" + (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500]))
@@ -3269,18 +3566,26 @@ def run(
                 f"Verifier focus:\n{pending_items_text(dispatch_json.get('verifier_focus') or [])}\n\n"
                 f"Open items:\n{pending_items_text(open_items)}\n",
             )
-            verifier_raw, verifier_json = run_verifier_with_retry(
-                verifier,
-                plan,
-                i,
-                roles,
-                project_root,
-                dispatch_json,
-                coder_raw,
-                coder_json,
-                open_items,
-                warmup_profiles=warmup_profiles,
-            )
+            if loop_resume_stage in ('dispatch', 'coder', 'verifier'):
+                verifier_raw, verifier_json = run_verifier_with_retry(
+                    verifier,
+                    plan,
+                    i,
+                    roles,
+                    project_root,
+                    dispatch_json,
+                    coder_raw,
+                    coder_json,
+                    open_items,
+                    warmup_profiles=warmup_profiles,
+                )
+            else:
+                verifier_raw = str((cached_artifacts or {}).get('verifier_raw') or '')
+                verifier_json = (cached_artifacts or {}).get('verifier_json')
+                if not isinstance(verifier_json, dict):
+                    append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber verifier_loop_{i}.json fehlt fuer Stage {loop_resume_stage}')
+                    break
+                append_protocol(project_root, 'system', f'loop-{i}-resume-verifier', f'Nutze vorhandenes Verifier-Ergebnis fuer Resume Stage {loop_resume_stage}')
             write_loop_artifacts(project_root, 'verifier_loop', i, verifier_raw, verifier_json)
             append_agent_log(project_root, 'verifier_live.log', f'LOOP {i}', verifier_raw)
             append_protocol(project_root, 'verifier', f'loop-{i}-review', json.dumps(verifier_json, ensure_ascii=False) if verifier_json else verifier_raw[:2500])
@@ -3765,6 +4070,12 @@ def main() -> None:
             warmup=a.warmup or a.warmup_refresh,
             warmup_refresh=a.warmup_refresh,
         ); return
+    if a.cmd == 'resume':
+        resume_run(a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'retry':
+        retry_actor_run(a.actor, a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'restart-loop':
+        restart_loop_run(a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'boss':
         cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
     if a.cmd == 'attach':
