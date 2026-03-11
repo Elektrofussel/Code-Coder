@@ -313,39 +313,53 @@ def _load_watchdog(project_root: Path) -> dict:
 
 
 def _watchdog_snapshot(project_root: Path) -> dict:
-    raw = _load_watchdog(project_root)
-    actors = raw.get('actors') or {}
-    active: list[str] = []
-    stuck: list[str] = []
-    now = datetime.now()
-    detailed: dict[str, dict] = {}
-    for name, info in actors.items():
-        status = str(info.get('status', 'idle'))
-        heartbeat = str(info.get('heartbeatAt', '') or '')
-        timeout_s = int(info.get('timeoutSec') or 0)
-        age = 0
-        stale = False
-        if heartbeat:
-            try:
-                age = max(0, int((now - datetime.fromisoformat(heartbeat)).total_seconds()))
-            except Exception:
-                age = 0
-        if status in ('running', 'recovering') and timeout_s > 0 and age > timeout_s + 30:
-            stale = True
-        if status in ('running', 'recovering'):
-            active.append(name)
-        if stale:
-            stuck.append(name)
-        item = dict(info)
-        item['ageSec'] = age
-        item['stale'] = stale
-        detailed[name] = item
-    return {
-        'active': active,
-        'stuck': stuck,
-        'lastRecovery': raw.get('lastRecovery', ''),
-        'actors': detailed,
-    }
+    try:
+        from .orchestrator import supervisor_snapshot
+        sup = supervisor_snapshot(project_root, cfg=load_cfg(), persist=True)
+        return {
+            'active': list(sup.get('activeActors') or []),
+            'stuck': list(sup.get('stuckActors') or []),
+            'recovering': list(sup.get('recoveringActors') or []),
+            'degraded': list(sup.get('degradedActors') or []),
+            'lastRecovery': str((sup.get('watchdog') or {}).get('lastRecovery') or ''),
+            'actors': dict(sup.get('actors') or {}),
+        }
+    except Exception:
+        raw = _load_watchdog(project_root)
+        actors = raw.get('actors') or {}
+        active: list[str] = []
+        stuck: list[str] = []
+        now = datetime.now()
+        detailed: dict[str, dict] = {}
+        for name, info in actors.items():
+            status = str(info.get('status', 'idle'))
+            heartbeat = str(info.get('heartbeatAt', '') or '')
+            timeout_s = int(info.get('timeoutSec') or 0)
+            age = 0
+            stale = False
+            if heartbeat:
+                try:
+                    age = max(0, int((now - datetime.fromisoformat(heartbeat)).total_seconds()))
+                except Exception:
+                    age = 0
+            if status in ('running', 'recovering') and timeout_s > 0 and age > timeout_s + 30:
+                stale = True
+            if status in ('running', 'recovering'):
+                active.append(name)
+            if stale:
+                stuck.append(name)
+            item = dict(info)
+            item['ageSec'] = age
+            item['stale'] = stale
+            detailed[name] = item
+        return {
+            'active': active,
+            'stuck': stuck,
+            'recovering': [],
+            'degraded': [],
+            'lastRecovery': raw.get('lastRecovery', ''),
+            'actors': detailed,
+        }
 
 
 def _json_file(path: Path) -> dict | None:
@@ -621,6 +635,15 @@ def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
             active_role = roles.get('boss', '-')
             next_loop = latest_loop + 1 if latest_loop else 1
             activity = f'{active_role} plant Loop {next_loop}'
+    elif status in ('recovering', 'degraded', 'resumeable', 'blocked'):
+        project_state = status
+        activity_map = {
+            'recovering': 'Recovery läuft',
+            'degraded': 'Lauf nur eingeschränkt stabil',
+            'resumeable': 'Lauf kann vom letzten sicheren Punkt fortgesetzt werden',
+            'blocked': 'Blocker erkannt',
+        }
+        activity = activity_map.get(status, status)
     elif latest_loop:
         if review_status == 'continue':
             project_state = 'idle'
@@ -653,10 +676,16 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
     txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
     txt.append(f"Watchdog aktiv: {', '.join(watchdog['active']) if watchdog['active'] else '-'}\n")
+    if watchdog.get('recovering'):
+        txt.append(f"Recovery aktiv: {', '.join(watchdog['recovering'])}\n", style='yellow')
+    if watchdog.get('degraded'):
+        txt.append(f"Degraded: {', '.join(watchdog['degraded'])}\n", style='yellow')
     if watchdog['stuck']:
         txt.append(f"Watchdog stuck: {', '.join(watchdog['stuck'])}\n", style='bold red')
     elif watchdog.get('lastRecovery'):
         txt.append(f"Recovery: {_compact_text(str(watchdog['lastRecovery']), 120)}\n", style='dim')
+    if state.get('status') == 'resumeable':
+        txt.append('Resume: letzter sichere Punkt verfügbar\n', style='bold yellow')
     if snap['goal']:
         txt.append(f"Ziel: {snap['goal']}\n", style='dim')
     if snap['decision']:
@@ -877,8 +906,12 @@ def _repo_root() -> Path:
 def _current_project_root() -> Path:
     cfg = load_cfg()
     try:
-        from .orchestrator import reconcile_runtime_state
+        from .orchestrator import reconcile_runtime_state, supervisor_snapshot
         state = reconcile_runtime_state(cfg, repair=True)
+        project_root = Path(state.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+        if project_root.exists():
+            sup = supervisor_snapshot(project_root, cfg=cfg, persist=True)
+            state = sup.get('state') or state
     except Exception:
         state = get_state()
     return Path(state.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
@@ -887,8 +920,13 @@ def _current_project_root() -> Path:
 def _runtime_state(cfg: dict | None = None) -> dict:
     cfg = cfg or load_cfg()
     try:
-        from .orchestrator import reconcile_runtime_state
-        return reconcile_runtime_state(cfg, repair=True)
+        from .orchestrator import reconcile_runtime_state, supervisor_snapshot
+        state = reconcile_runtime_state(cfg, repair=True)
+        project_root = Path(state.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+        if project_root.exists():
+            sup = supervisor_snapshot(project_root, cfg=cfg, persist=True)
+            return sup.get('state') or state
+        return state
     except Exception:
         return get_state()
 

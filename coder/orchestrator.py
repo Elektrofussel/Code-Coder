@@ -21,6 +21,8 @@ CODER_HOME = Path.home() / '.coder'
 SECRETS_FILE = CODER_HOME / 'secrets.env'
 WATCHDOG_FILE = 'agent_watchdog.json'
 CURRENT_RUN_FILE = 'current_run.json'
+SUPERVISOR_FILE = 'supervisor_state.json'
+RESUME_POINTS_FILE = 'resume_points.json'
 RUNS_DIR = 'runs'
 PROTOCOL_BASE = 'Projekt-Plan'
 PROTOCOL_ROTATE_BYTES = 1_000_000
@@ -1064,6 +1066,10 @@ def save_loop_state(project_root: Path, state: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
     _write_current_run_copy(project_root, '.coder/loop_state.json', json.dumps(state, ensure_ascii=False, indent=2) + '\n')
+    try:
+        supervisor_snapshot(project_root, persist=True)
+    except Exception:
+        pass
 
 
 def current_run_path(project_root: Path) -> Path:
@@ -1085,6 +1091,42 @@ def save_current_run(project_root: Path, data: dict) -> None:
     path = current_run_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    try:
+        supervisor_snapshot(project_root, persist=True)
+    except Exception:
+        pass
+
+
+def supervisor_state_path(project_root: Path) -> Path:
+    return project_root / '.coder' / SUPERVISOR_FILE
+
+
+def resume_points_path(project_root: Path) -> Path:
+    return project_root / '.coder' / RESUME_POINTS_FILE
+
+
+def load_supervisor_state(project_root: Path) -> dict:
+    path = supervisor_state_path(project_root)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_supervisor_state(project_root: Path, data: dict) -> None:
+    path = supervisor_state_path(project_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(data, ensure_ascii=False, indent=2)
+    path.write_text(text, encoding='utf-8')
+    _write_current_run_copy(project_root, f'.coder/{SUPERVISOR_FILE}', text + '\n')
+    resume = data.get('resume') or {}
+    resume_text = json.dumps(resume, ensure_ascii=False, indent=2)
+    rp = resume_points_path(project_root)
+    rp.write_text(resume_text, encoding='utf-8')
+    _write_current_run_copy(project_root, f'.coder/{RESUME_POINTS_FILE}', resume_text + '\n')
 
 
 def current_run_dir(project_root: Path) -> Path | None:
@@ -1133,6 +1175,8 @@ def _runtime_root_paths(project_root: Path) -> list[Path]:
         project_root / '.coder' / 'verifier_live.log',
         project_root / '.coder' / 'loop_state.json',
         project_root / '.coder' / WATCHDOG_FILE,
+        project_root / '.coder' / SUPERVISOR_FILE,
+        project_root / '.coder' / RESUME_POINTS_FILE,
     ]
 
 
@@ -1359,6 +1403,8 @@ def reconcile_runtime_state(cfg: dict | None = None, repair: bool = True) -> dic
             run_meta['finishedAt'] = corrected['finished']
             run_meta['staleReason'] = reason
             save_current_run(project_root, run_meta)
+        if project_root.exists():
+            supervisor_snapshot(project_root, cfg=cfg, persist=True)
     return corrected
 
 
@@ -1397,6 +1443,8 @@ def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) ->
         run_meta['finishedAt'] = finished_at
         run_meta['stoppedPids'] = sorted(set(killed))[:20]
         save_current_run(project_root, run_meta)
+    if project_root.exists():
+        supervisor_snapshot(project_root, cfg=cfg, persist=True)
     return {'projectRoot': str(project_root), 'killedPids': sorted(set(killed))}
 
 
@@ -1426,6 +1474,10 @@ def save_watchdog(project_root: Path, data: dict) -> None:
     text = json.dumps(data, ensure_ascii=False, indent=2)
     path.write_text(text, encoding='utf-8')
     _write_current_run_copy(project_root, f'.coder/{WATCHDOG_FILE}', text + '\n')
+    try:
+        supervisor_snapshot(project_root, persist=True)
+    except Exception:
+        pass
 
 
 def _parse_ts(value: str) -> datetime | None:
@@ -1532,6 +1584,207 @@ def watchdog_snapshot(project_root: Path) -> dict:
         'activeActors': active,
         'stuckActors': stuck,
     }
+
+
+def _canonical_actor_status(raw_status: str, stale: bool) -> str:
+    status = str(raw_status or 'idle').strip().lower()
+    if stale:
+        return 'stuck'
+    if status in ('running', 'dispatch', 'warmup'):
+        return 'running'
+    if status in ('recovering', 'retrying'):
+        return 'recovering'
+    if status in ('partial', 'partial_success', 'degraded'):
+        return 'degraded'
+    if status in ('blocked', 'failed', 'stale'):
+        return 'blocked'
+    if status in ('accepted', 'implemented', 'done', 'ok', 'finished', 'idle', 'stopped'):
+        return 'finished'
+    return status or 'idle'
+
+
+def _latest_runtime_artifact_json(project_root: Path, stem: str) -> tuple[int, dict | None]:
+    coder_dir = project_root / '.coder'
+    pattern = re.compile(rf'^{re.escape(stem)}_(\d+)\.json$')
+    latest_loop = 0
+    latest_data: dict | None = None
+    if not coder_dir.exists():
+        return 0, None
+    for path in coder_dir.iterdir():
+        match = pattern.match(path.name)
+        if not match:
+            continue
+        loop = int(match.group(1))
+        if loop >= latest_loop:
+            latest_loop = loop
+            try:
+                data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+            except Exception:
+                data = None
+            latest_data = data if isinstance(data, dict) else None
+    return latest_loop, latest_data
+
+
+def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> dict:
+    dispatch_loop, _ = _latest_runtime_artifact_json(project_root, 'boss_dispatch')
+    coder_loop, _ = _latest_runtime_artifact_json(project_root, 'coder_loop')
+    verifier_loop, _ = _latest_runtime_artifact_json(project_root, 'verifier_loop')
+    review_loop, review = _latest_runtime_artifact_json(project_root, 'boss_review')
+    latest_loop = max(dispatch_loop, coder_loop, verifier_loop, review_loop, int(loop_state.get('last_loop', 0) or 0))
+    if review_loop:
+        safe_point = 'after_review'
+    elif verifier_loop:
+        safe_point = 'after_verifier'
+    elif coder_loop:
+        safe_point = 'after_coder'
+    elif dispatch_loop:
+        safe_point = 'after_dispatch'
+    elif (project_root / '.coder' / 'PLAN.md').exists():
+        safe_point = 'plan_ready'
+    else:
+        safe_point = 'none'
+
+    run_status = str(run_meta.get('status', '')).lower()
+    resumeable = run_status in ('stale', 'blocked', 'recovering')
+    reason = str(run_meta.get('staleReason') or '')
+    if run_status == 'running':
+        pid = int(run_meta.get('pid') or 0)
+        if pid and not _pid_alive(pid):
+            resumeable = True
+            reason = reason or f'run pid {pid} is not alive'
+    return {
+        'runId': str(run_meta.get('runId') or ''),
+        'latestLoop': latest_loop,
+        'safePoint': safe_point,
+        'resumeable': resumeable,
+        'reason': reason,
+        'pendingItems': [str(item) for item in (loop_state.get('pending_items') or []) if str(item).strip()],
+        'lastReviewStatus': str((review or {}).get('status') or '').lower(),
+    }
+
+
+def _supervisor_run_status(state: dict, run_meta: dict, actor_states: list[str], resume: dict) -> str:
+    base = str(state.get('status') or run_meta.get('status') or 'idle').lower()
+    if run_meta.get('status') == 'finished':
+        return 'finished'
+    if run_meta.get('status') == 'stopped':
+        return 'stopped'
+    if run_meta.get('status') == 'stale' or resume.get('resumeable'):
+        return 'resumeable'
+    if base == 'warmup':
+        return 'warmup'
+    if 'blocked' in actor_states:
+        return 'blocked'
+    if 'recovering' in actor_states or 'stuck' in actor_states:
+        return 'recovering'
+    if 'degraded' in actor_states:
+        return 'degraded'
+    if base == 'running' or run_meta.get('status') == 'running':
+        return 'running'
+    if base in ('blocked', 'stopped', 'finished', 'idle'):
+        return base
+    return base or 'idle'
+
+
+def build_supervisor_state(
+    project_root: Path,
+    cfg: dict | None = None,
+    state: dict | None = None,
+    run_meta: dict | None = None,
+    watch: dict | None = None,
+) -> dict:
+    cfg = cfg or load_cfg()
+    state = state or get_state()
+    run_meta = run_meta or load_current_run(project_root)
+    watch = watch or watchdog_snapshot(project_root)
+    loop_state = load_loop_state(project_root)
+    roles = state.get('roles') or run_meta.get('roles') or cfg.get('roles', {})
+
+    actors: dict[str, dict] = {}
+    active: list[str] = []
+    stuck: list[str] = []
+    degraded: list[str] = []
+    recovering: list[str] = []
+    blocked: list[str] = []
+    actor_states: list[str] = []
+    for actor, raw in (watch.get('actors') or {}).items():
+        canonical = _canonical_actor_status(str(raw.get('status', 'idle')), bool(raw.get('stale')))
+        item = dict(raw)
+        item['supervisorStatus'] = canonical
+        actors[actor] = item
+        actor_states.append(canonical)
+        if canonical in ('running', 'recovering'):
+            active.append(actor)
+        if canonical == 'stuck':
+            stuck.append(actor)
+        if canonical == 'degraded':
+            degraded.append(actor)
+        if canonical == 'recovering':
+            recovering.append(actor)
+        if canonical == 'blocked':
+            blocked.append(actor)
+
+    resume = _resume_snapshot(project_root, run_meta, loop_state)
+    run_status = _supervisor_run_status(state, run_meta, actor_states, resume)
+    run_pid = int(state.get('runPid') or run_meta.get('pid') or 0)
+    run_alive = bool(run_pid and _pid_alive(run_pid))
+
+    supervisor = {
+        'updatedAt': ts(),
+        'projectRoot': str(project_root),
+        'roles': roles,
+        'state': {
+            'status': run_status,
+            'projectRoot': str(project_root),
+            'roles': roles,
+            'runId': str(run_meta.get('runId') or state.get('runId') or ''),
+            'runPid': run_pid,
+            'runAlive': run_alive,
+            'staleRuntime': bool(state.get('staleRuntime')),
+            'staleReason': str(state.get('staleReason') or ''),
+        },
+        'run': run_meta,
+        'actors': actors,
+        'activeActors': active,
+        'stuckActors': stuck,
+        'degradedActors': degraded,
+        'recoveringActors': recovering,
+        'blockedActors': blocked,
+        'watchdog': {
+            'updatedAt': watch.get('updatedAt', ''),
+            'lastRecovery': watch.get('lastRecovery', ''),
+        },
+        'resume': resume,
+        'loopState': {
+            'lastLoop': int(loop_state.get('last_loop', 0) or 0),
+            'pendingItems': [str(item) for item in (loop_state.get('pending_items') or []) if str(item).strip()],
+        },
+    }
+    return supervisor
+
+
+def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bool = False) -> dict:
+    if not project_root.exists():
+        return {
+            'updatedAt': '',
+            'projectRoot': str(project_root),
+            'roles': (cfg or load_cfg()).get('roles', {}),
+            'state': {'status': 'idle', 'projectRoot': str(project_root), 'roles': (cfg or load_cfg()).get('roles', {})},
+            'run': {},
+            'actors': {},
+            'activeActors': [],
+            'stuckActors': [],
+            'degradedActors': [],
+            'recoveringActors': [],
+            'blockedActors': [],
+            'watchdog': {'updatedAt': '', 'lastRecovery': ''},
+            'resume': {'runId': '', 'latestLoop': 0, 'safePoint': 'none', 'resumeable': False, 'reason': '', 'pendingItems': [], 'lastReviewStatus': ''},
+            'loopState': {'lastLoop': 0, 'pendingItems': []},
+        }
+    data = build_supervisor_state(project_root, cfg=cfg)
+    if persist:
+        save_supervisor_state(project_root, data)
+    return data
 
 
 def export_config_bundle(path_str: str, with_secrets: bool = False) -> Path:
@@ -2349,6 +2602,7 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
     save_cfg(cfg)
 
     set_state({'status': 'idle', 'lastInit': ts(), 'projectRoot': str(project_root), 'roles': roles})
+    supervisor_snapshot(project_root, cfg=cfg, persist=True)
     log(f'init finished | project={project_root}')
     print(f"Init abgeschlossen: {project_root}")
 
@@ -2400,6 +2654,7 @@ def run(
         'runId': run_meta['runId'],
         'runPid': run_meta['pid'],
     })
+    supervisor_snapshot(project_root, cfg=cfg, persist=True)
     log(f"run started | root={project_root}")
     append_protocol(project_root, 'system', 'run-start', f"loops={max_loops}")
 
@@ -2439,6 +2694,7 @@ def run(
                     'runId': run_meta['runId'],
                     'runPid': run_meta['pid'],
                 })
+                supervisor_snapshot(project_root, cfg=cfg, persist=True)
             except Exception as e:
                 finished_at = ts()
                 run_meta['status'] = 'blocked'
@@ -2452,6 +2708,7 @@ def run(
                     'roles': roles,
                     'runId': run_meta['runId'],
                 })
+                supervisor_snapshot(project_root, cfg=cfg, persist=True)
                 append_protocol(project_root, 'system', 'warmup-blocked', str(e))
                 print(f'Warm-up fehlgeschlagen: {e}')
                 return
@@ -2605,6 +2862,7 @@ def run(
     run_meta['status'] = 'finished'
     run_meta['finishedAt'] = finished_at
     save_current_run(project_root, run_meta)
+    supervisor_snapshot(project_root, cfg=cfg, persist=True)
     for actor in {roles.get('boss'), roles.get('coder'), roles.get('verifier')}:
         if actor:
             watchdog_end(project_root, actor, 'run-finished', 'idle', detail='Run abgeschlossen')
@@ -2614,17 +2872,29 @@ def run(
 
 
 def status() -> None:
-    st = reconcile_runtime_state(load_cfg(), repair=True)
+    cfg = load_cfg()
+    st = reconcile_runtime_state(cfg, repair=True)
     print_header('coder status')
     items=[(k, str(v)) for k,v in st.items()]
     print_kv('Session State', items if items else [('state','empty')])
-    cfg = load_cfg()
-    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     if pr.exists():
-        snap = watchdog_snapshot(pr)
-        actors = ', '.join(snap['activeActors']) if snap['activeActors'] else '-'
-        stuck = ', '.join(snap['stuckActors']) if snap['stuckActors'] else '-'
-        print_kv('Watchdog', [('active', actors), ('stuck', stuck), ('lastRecovery', snap.get('lastRecovery') or '-')])
+        snap = supervisor_snapshot(pr, cfg=cfg, persist=True)
+        sup_state = snap.get('state') or {}
+        print_kv(
+            'Supervisor',
+            [
+                ('status', str(sup_state.get('status', 'idle'))),
+                ('runId', str(sup_state.get('runId') or '-')),
+                ('active', ', '.join(snap.get('activeActors') or []) or '-'),
+                ('recovering', ', '.join(snap.get('recoveringActors') or []) or '-'),
+                ('degraded', ', '.join(snap.get('degradedActors') or []) or '-'),
+                ('stuck', ', '.join(snap.get('stuckActors') or []) or '-'),
+                ('lastRecovery', str((snap.get('watchdog') or {}).get('lastRecovery') or '-')),
+                ('resumeable', str((snap.get('resume') or {}).get('resumeable') or False)),
+                ('safePoint', str((snap.get('resume') or {}).get('safePoint') or '-')),
+            ],
+        )
 
 
 def logs(lines: int = 80) -> None:
@@ -2791,18 +3061,24 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
     if pr.exists():
+        supervisor = supervisor_snapshot(pr, cfg=cfg, persist=True)
+        print(f"supervisor.status: {supervisor.get('state', {}).get('status', 'idle')}")
+        print(f"supervisor.resumeable: {supervisor.get('resume', {}).get('resumeable', False)}")
+        print(f"supervisor.safePoint: {supervisor.get('resume', {}).get('safePoint', '-')}")
         proto_files = protocol_paths(pr)
         proto = proto_files[-1] if proto_files else protocol_path(pr)
         c_log = pr / '.coder' / 'coder_live.log'
         v_log = pr / '.coder' / 'verifier_live.log'
-        w_snap = watchdog_snapshot(pr)
+        w_snap = supervisor
         print(f"protocol: {proto} | {'OK' if proto_files else 'MISSING'} | files={len(proto_files)}")
         print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
         print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
-        print(f"watchdog.active: {', '.join(w_snap['activeActors']) if w_snap['activeActors'] else '-'}")
-        print(f"watchdog.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
-        if w_snap.get('lastRecovery'):
-            print(f"watchdog.lastRecovery: {w_snap['lastRecovery']}")
+        print(f"supervisor.active: {', '.join(w_snap['activeActors']) if w_snap['activeActors'] else '-'}")
+        print(f"supervisor.recovering: {', '.join(w_snap['recoveringActors']) if w_snap['recoveringActors'] else '-'}")
+        print(f"supervisor.degraded: {', '.join(w_snap['degradedActors']) if w_snap['degradedActors'] else '-'}")
+        print(f"supervisor.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
+        if (w_snap.get('watchdog') or {}).get('lastRecovery'):
+            print(f"supervisor.lastRecovery: {(w_snap.get('watchdog') or {}).get('lastRecovery')}")
         if not proto_files:
             warnings.append(f'missing protocol: {proto}')
         if not c_log.exists():
@@ -2811,6 +3087,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             warnings.append(f'missing verifier_log: {v_log}')
         for actor in w_snap['stuckActors']:
             issues.append(f'watchdog.{actor} stuck')
+        for actor in w_snap.get('degradedActors', []):
+            warnings.append(f'watchdog.{actor} degraded')
         if fix:
             (pr / '.coder').mkdir(exist_ok=True)
             if not proto_files:

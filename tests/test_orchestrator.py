@@ -23,6 +23,7 @@ from coder.orchestrator import (
     load_warmup_profile,
     load_warmup_profiles,
     load_current_run,
+    load_supervisor_state,
     normalize_review_result,
     protocol_path,
     protocol_paths,
@@ -33,6 +34,7 @@ from coder.orchestrator import (
     run_verifier_with_retry,
     role_validation_error,
     stop_active_run,
+    supervisor_snapshot,
     extract_json,
     watchdog_snapshot,
     workspace_snapshot_text,
@@ -314,6 +316,61 @@ line 2",
 
         self.assertEqual(snap['activeActors'], ['coder'])
         self.assertEqual(snap['stuckActors'], ['coder'])
+
+    @patch('coder.orchestrator.get_state')
+    @patch('coder.orchestrator._pid_alive', return_value=False)
+    def test_supervisor_snapshot_persists_resumeable_state(self, pid_alive_mock, get_state_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps(
+                    {
+                        'runId': 'run-1',
+                        'pid': 999,
+                        'status': 'running',
+                        'projectRoot': str(root),
+                        'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                    }
+                ),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                json.dumps(
+                    {
+                        'updatedAt': '',
+                        'lastRecovery': '',
+                        'actors': {
+                            'coder': {
+                                'status': 'running',
+                                'phase': 'coder-loop-1',
+                                'timeoutSec': 5,
+                                'heartbeatAt': '2000-01-01T00:00:00',
+                                'updatedAt': '2000-01-01T00:00:00',
+                            }
+                        },
+                    }
+                ),
+                encoding='utf-8',
+            )
+            get_state_mock.return_value = {
+                'status': 'running',
+                'projectRoot': str(root),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'runId': 'run-1',
+                'runPid': 999,
+            }
+
+            snap = supervisor_snapshot(root, cfg={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}}, persist=True)
+            persisted = load_supervisor_state(root)
+            resume_exists = (root / '.coder' / 'resume_points.json').exists()
+
+        self.assertEqual(snap['state']['status'], 'resumeable')
+        self.assertTrue(snap['resume']['resumeable'])
+        self.assertEqual(snap['resume']['runId'], 'run-1')
+        self.assertIn('coder', snap['stuckActors'])
+        self.assertEqual(persisted['state']['status'], 'resumeable')
+        self.assertTrue(resume_exists)
 
     def test_workspace_snapshot_skips_binary_cache_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
