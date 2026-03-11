@@ -156,6 +156,116 @@ class EndToEndFlowTest(TestCase):
             self.assertEqual(loop_state['history'][-1]['review_status'], 'done')
             self.assertEqual(dispatch_count['value'], 2)
 
+    def test_run_auto_recovers_blocked_boss_review_inline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project_root = Path(tmp) / 'demo'
+            project_root.mkdir(parents=True, exist_ok=True)
+            project_file = project_root / 'Projekt.md'
+            project_file.write_text('Baue eine kleine Demo-App.', encoding='utf-8')
+
+            cfg = {
+                'workspace': str(project_root),
+                'lastProjectRoot': str(project_root),
+                'lastProjectFile': str(project_file),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'fallbacks': {'coder': 'zai'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6', 'oauthReady': True, 'available': True},
+                    'codex': {'cmd': 'codex', 'model': '', 'oauthReady': True, 'available': True},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1', 'oauthReady': True, 'available': True},
+                    'zai': {'cmd': 'codex', 'model': 'glm-4.7', 'oauthReady': True, 'available': True},
+                },
+            }
+
+            review_calls = {'value': 0}
+
+            def fake_run_agent(agent, prompt, workdir, timeout=600):
+                text = str(prompt)
+                if '# DU BIST DER BOSS/ORCHESTRATOR' in text:
+                    return json.dumps({
+                        'summary': 'Plan erstellt',
+                        'project_name': 'demo',
+                        'structure': ['src', 'README.md'],
+                        'plan_steps': [{'id': 'S1', 'title': 'Erste Version bauen', 'goal': 'Grundgerüst erstellen'}],
+                        'init_commands': [],
+                    })
+                if '# LOOP 1 - BOSS DISPATCH' in text:
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'dispatch',
+                        'summary': 'Erste Implementierung',
+                        'goal': 'README und App-Datei anlegen',
+                        'coder_prompt': 'Erstelle README.md und src/app.txt',
+                        'verifier_focus': ['README vorhanden', 'src/app.txt vorhanden'],
+                        'done_when': ['README.md existiert', 'src/app.txt existiert'],
+                        'notes': '',
+                    })
+                if '# LOOP 1 - CODER EXECUTION' in text:
+                    (workdir / 'src').mkdir(exist_ok=True)
+                    (workdir / 'README.md').write_text('Demo\n', encoding='utf-8')
+                    (workdir / 'src' / 'app.txt').write_text('hello\n', encoding='utf-8')
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'implemented',
+                        'changes': ['README.md: erstellt', 'src/app.txt: erstellt'],
+                        'tests': ['none'],
+                        'summary': 'Basisdateien erstellt',
+                        'notes': '',
+                    })
+                if '# LOOP 1 - VERIFIER REVIEW' in text:
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'accepted',
+                        'must_fix': [],
+                        'findings': [],
+                        'risk_level': 'low',
+                        'summary': 'Akzeptiert',
+                    })
+                if '# LOOP 1 - BOSS REVIEW' in text:
+                    review_calls['value'] += 1
+                    if review_calls['value'] == 1:
+                        return json.dumps({
+                            'loop': 1,
+                            'status': 'blocked',
+                            'summary': 'Boss-Review braucht Retry',
+                            'decision': 'blocked',
+                            'changes_required': [],
+                            'next_goal': '',
+                            'notes': 'Temporärer Boss-Blocker',
+                        })
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'done',
+                        'summary': 'Projekt abgeschlossen',
+                        'decision': 'done',
+                        'changes_required': [],
+                        'next_goal': '',
+                        'notes': '',
+                    })
+                raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
+
+            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+                patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
+                patch('coder.orchestrator.set_state'), \
+                patch('coder.orchestrator.append_log'), \
+                patch('coder.orchestrator.open_boss_live'), \
+                patch('coder.orchestrator.run_agent', side_effect=fake_run_agent):
+                from coder.orchestrator import init_project, run
+
+                init_project(str(project_file), no_agents=False, live=False)
+                run(str(project_file), max_loops=1, no_agents=False, live=False)
+
+            review_one = json.loads((project_root / '.coder' / 'boss_review_1.json').read_text(encoding='utf-8'))
+            self.assertEqual(review_one['status'], 'done')
+            self.assertEqual(review_calls['value'], 2)
+
+            protocol = (project_root / 'Projekt-Plan.md').read_text(encoding='utf-8')
+            self.assertIn('loop-1-auto-recover', protocol)
+
+            recovery = json.loads((project_root / '.coder' / 'recovery_history.json').read_text(encoding='utf-8'))
+            actions = [str(event.get('action') or '') for event in recovery.get('events') or []]
+            self.assertIn('auto_retry', actions)
+
 
 if __name__ == '__main__':
     import unittest

@@ -32,6 +32,7 @@ WARMUP_DIRNAME = 'agent-handshakes'
 WARMUP_MAX_ATTEMPTS = 3
 RECOVERY_HISTORY_LIMIT = 60
 RESUME_CHECKPOINT_LIMIT = 60
+INLINE_AUTO_RECOVERY_LIMIT = 1
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
@@ -2075,6 +2076,60 @@ def recommend_runtime_recovery(project_root: Path, cfg: dict | None = None) -> d
     return {'ok': False, 'message': 'Supervisor konnte keine sinnvolle Recovery-Aktion ableiten.'}
 
 
+def plan_inline_auto_recovery(
+    project_root: Path,
+    cfg: dict,
+    current_loop: int,
+    used_counts: dict[int, int],
+) -> dict | None:
+    recommendation = recommend_runtime_recovery(project_root, cfg=cfg)
+    if not recommendation.get('ok'):
+        return None
+    action = str(recommendation.get('action') or '')
+    actor = str(recommendation.get('actor') or '')
+    target_loop = int(recommendation.get('loop') or current_loop or 0)
+    if target_loop != current_loop:
+        return None
+    if used_counts.get(current_loop, 0) >= INLINE_AUTO_RECOVERY_LIMIT:
+        return None
+    plan = resolve_runtime_recovery_action(project_root, action, actor=actor, loop=target_loop)
+    if not plan.get('ok'):
+        return None
+    merged = dict(plan)
+    merged['recommendation'] = recommendation
+    return merged
+
+
+def apply_inline_auto_recovery(
+    project_root: Path,
+    loop: int,
+    plan: dict,
+    used_counts: dict[int, int],
+) -> str:
+    recommendation = plan.get('recommendation') or {}
+    action = str(recommendation.get('action') or plan.get('action') or '')
+    actor = str(recommendation.get('actor') or '')
+    reason = str(recommendation.get('reason') or plan.get('note') or '').strip()
+    used_counts[loop] = used_counts.get(loop, 0) + 1
+    append_protocol(
+        project_root,
+        'system',
+        f'loop-{loop}-auto-recover',
+        f"action={action}\nactor={actor or '-'}\nreason={reason or '-'}",
+    )
+    record_recovery_event(
+        project_root,
+        actor or 'supervisor',
+        f'loop-{loop}-auto-recover',
+        f'auto_{action or "recover"}',
+        'requested',
+        detail=reason or f'Inline-Recovery fuer Loop {loop}',
+        retries=used_counts[loop],
+        loop=loop,
+    )
+    return reason or f'Auto-Recovery: {action} fuer Loop {loop}'
+
+
 def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> dict:
     dispatch_loop, _ = _latest_runtime_artifact_json(project_root, 'boss_dispatch')
     coder_loop, _ = _latest_runtime_artifact_json(project_root, 'coder_loop')
@@ -2166,7 +2221,7 @@ def build_supervisor_state(
     watch = watch or watchdog_snapshot(project_root)
     loop_state = load_loop_state(project_root)
     recovery = load_recovery_history(project_root)
-    roles = state.get('roles') or run_meta.get('roles') or cfg.get('roles', {})
+    roles = run_meta.get('roles') or state.get('roles') or cfg.get('roles', {})
 
     actors: dict[str, dict] = {}
     active: list[str] = []
@@ -3482,6 +3537,7 @@ def run(
     live: bool = True,
     warmup: bool = False,
     warmup_refresh: bool = False,
+    auto_recover: bool = True,
     start_loop: int = 1,
     resume_stage: str = 'dispatch',
     seed_loop_state: dict | None = None,
@@ -3590,8 +3646,14 @@ def run(
                 append_protocol(project_root, 'system', 'warmup-blocked', str(e))
                 print(f'Warm-up fehlgeschlagen: {e}')
                 return
-        for i in range(start_loop, start_loop + max_loops):
-            loop_resume_stage = resume_stage if i == start_loop else 'dispatch'
+        loop_resume_stage_map: dict[int, str] = {int(start_loop): resume_stage}
+        loop_cached_artifacts_map: dict[int, dict] = {int(start_loop): dict(cached_artifacts or {})}
+        auto_recovery_counts: dict[int, int] = {}
+        i = int(start_loop)
+        final_loop = int(start_loop) + max(0, int(max_loops)) - 1
+        while i <= final_loop:
+            loop_resume_stage = loop_resume_stage_map.get(i, 'dispatch')
+            loop_cached_artifacts = dict(loop_cached_artifacts_map.get(i) or {})
             open_items = loop_state.get('pending_items', []) or []
             dispatch_prompt = build_boss_dispatch_prompt(plan, i, roles, project_root, protocol_excerpt(project_root), open_items, warmup_profiles=warmup_profiles)
             write_handoff(
@@ -3611,8 +3673,8 @@ def run(
                     1800,
                 )
             else:
-                dispatch_raw = str((cached_artifacts or {}).get('dispatch_raw') or '')
-                dispatch_json = (cached_artifacts or {}).get('dispatch_json')
+                dispatch_raw = str(loop_cached_artifacts.get('dispatch_raw') or '')
+                dispatch_json = loop_cached_artifacts.get('dispatch_json')
                 if not isinstance(dispatch_json, dict):
                     append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber boss_dispatch_{i}.json fehlt fuer Stage {loop_resume_stage}')
                     break
@@ -3622,7 +3684,28 @@ def run(
             append_protocol(project_root, 'boss', f'loop-{i}-dispatch', json.dumps(dispatch_json, ensure_ascii=False) if dispatch_json else dispatch_raw[:2500])
 
             if not dispatch_json:
+                record_resume_checkpoint(
+                    project_root,
+                    run_meta,
+                    i,
+                    'after_dispatch',
+                    status='blocked',
+                    detail='Boss-Dispatch lieferte kein parsebares JSON',
+                    pending_items=open_items,
+                )
                 append_protocol(project_root, 'system', f'loop-{i}-blocked', 'Boss-Dispatch lieferte kein parsebares JSON')
+                if auto_recover:
+                    recovery_plan = plan_inline_auto_recovery(project_root, cfg, i, auto_recovery_counts)
+                    if recovery_plan:
+                        runtime_note = apply_inline_auto_recovery(project_root, i, recovery_plan, auto_recovery_counts)
+                        loop_resume_stage_map[i] = str(recovery_plan.get('resumeStage') or 'dispatch')
+                        loop_cached_artifacts_map[i] = dict(recovery_plan.get('cachedArtifacts') or {})
+                        loop_state = dict(recovery_plan.get('seedLoopState') or loop_state)
+                        save_loop_state(project_root, loop_state)
+                        run_meta['runtimeActionNote'] = runtime_note[:200]
+                        save_current_run(project_root, run_meta)
+                        supervisor_snapshot(project_root, cfg=cfg, persist=True)
+                        continue
                 break
 
             dispatch_status = str(dispatch_json.get('status', '')).lower()
@@ -3633,6 +3716,18 @@ def run(
             if dispatch_status == 'blocked':
                 record_resume_checkpoint(project_root, run_meta, i, 'after_dispatch', status='blocked', detail=dispatch_json.get('notes') or dispatch_json.get('summary') or 'Boss meldet Blocker', pending_items=open_items)
                 append_protocol(project_root, 'boss', f'loop-{i}-blocked', dispatch_json.get('notes') or dispatch_json.get('summary') or 'Boss meldet Blocker')
+                if auto_recover:
+                    recovery_plan = plan_inline_auto_recovery(project_root, cfg, i, auto_recovery_counts)
+                    if recovery_plan:
+                        runtime_note = apply_inline_auto_recovery(project_root, i, recovery_plan, auto_recovery_counts)
+                        loop_resume_stage_map[i] = str(recovery_plan.get('resumeStage') or 'dispatch')
+                        loop_cached_artifacts_map[i] = dict(recovery_plan.get('cachedArtifacts') or {})
+                        loop_state = dict(recovery_plan.get('seedLoopState') or loop_state)
+                        save_loop_state(project_root, loop_state)
+                        run_meta['runtimeActionNote'] = runtime_note[:200]
+                        save_current_run(project_root, run_meta)
+                        supervisor_snapshot(project_root, cfg=cfg, persist=True)
+                        continue
                 break
             record_resume_checkpoint(project_root, run_meta, i, 'after_dispatch', status=dispatch_status or 'ok', detail=dispatch_json.get('summary') or '', pending_items=open_items)
 
@@ -3659,9 +3754,9 @@ def run(
                 if applied_changes:
                     append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
             else:
-                coder_raw = str((cached_artifacts or {}).get('coder_raw') or '')
-                coder_json = (cached_artifacts or {}).get('coder_json')
-                coder_used = str((cached_artifacts or {}).get('coder_used') or roles['coder'])
+                coder_raw = str(loop_cached_artifacts.get('coder_raw') or '')
+                coder_json = loop_cached_artifacts.get('coder_json')
+                coder_used = str(loop_cached_artifacts.get('coder_used') or roles['coder'])
                 if not isinstance(coder_json, dict):
                     append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber coder_loop_{i}.json fehlt fuer Stage {loop_resume_stage}')
                     break
@@ -3702,8 +3797,8 @@ def run(
                     warmup_profiles=warmup_profiles,
                 )
             else:
-                verifier_raw = str((cached_artifacts or {}).get('verifier_raw') or '')
-                verifier_json = (cached_artifacts or {}).get('verifier_json')
+                verifier_raw = str(loop_cached_artifacts.get('verifier_raw') or '')
+                verifier_json = loop_cached_artifacts.get('verifier_json')
                 if not isinstance(verifier_json, dict):
                     append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber verifier_loop_{i}.json fehlt fuer Stage {loop_resume_stage}')
                     break
@@ -3748,7 +3843,28 @@ def run(
             append_protocol(project_root, 'boss', f'loop-{i}-review', json.dumps(review_json, ensure_ascii=False) if review_json else review_raw[:2500])
 
             if not review_json:
+                record_resume_checkpoint(
+                    project_root,
+                    run_meta,
+                    i,
+                    'after_review',
+                    status='blocked',
+                    detail='Boss-Review lieferte kein parsebares JSON',
+                    pending_items=loop_state.get('pending_items') or open_items,
+                )
                 append_protocol(project_root, 'system', f'loop-{i}-blocked', 'Boss-Review lieferte kein parsebares JSON')
+                if auto_recover:
+                    recovery_plan = plan_inline_auto_recovery(project_root, cfg, i, auto_recovery_counts)
+                    if recovery_plan:
+                        runtime_note = apply_inline_auto_recovery(project_root, i, recovery_plan, auto_recovery_counts)
+                        loop_resume_stage_map[i] = str(recovery_plan.get('resumeStage') or 'dispatch')
+                        loop_cached_artifacts_map[i] = dict(recovery_plan.get('cachedArtifacts') or {})
+                        loop_state = dict(recovery_plan.get('seedLoopState') or loop_state)
+                        save_loop_state(project_root, loop_state)
+                        run_meta['runtimeActionNote'] = runtime_note[:200]
+                        save_current_run(project_root, run_meta)
+                        supervisor_snapshot(project_root, cfg=cfg, persist=True)
+                        continue
                 break
 
             loop_state = {
@@ -3781,7 +3897,22 @@ def run(
                 break
             if review_status == 'blocked':
                 append_protocol(project_root, 'boss', f'loop-{i}-blocked', review_json.get('decision') or review_json.get('summary') or 'Boss meldet Blocker')
+                if auto_recover:
+                    recovery_plan = plan_inline_auto_recovery(project_root, cfg, i, auto_recovery_counts)
+                    if recovery_plan:
+                        runtime_note = apply_inline_auto_recovery(project_root, i, recovery_plan, auto_recovery_counts)
+                        loop_resume_stage_map[i] = str(recovery_plan.get('resumeStage') or 'dispatch')
+                        loop_cached_artifacts_map[i] = dict(recovery_plan.get('cachedArtifacts') or {})
+                        loop_state = dict(recovery_plan.get('seedLoopState') or loop_state)
+                        save_loop_state(project_root, loop_state)
+                        run_meta['runtimeActionNote'] = runtime_note[:200]
+                        save_current_run(project_root, run_meta)
+                        supervisor_snapshot(project_root, cfg=cfg, persist=True)
+                        continue
                 break
+            loop_resume_stage_map.pop(i, None)
+            loop_cached_artifacts_map.pop(i, None)
+            i += 1
 
     finished_at = ts()
     set_state({
