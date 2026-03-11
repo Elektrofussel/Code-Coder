@@ -28,6 +28,9 @@ RUNS_DIR = 'runs'
 PROTOCOL_BASE = 'Projekt-Plan'
 PROTOCOL_ROTATE_BYTES = 1_000_000
 WATCHDOG_GRACE_SECONDS = 30
+WATCHDOG_STARTING_SECONDS = 3
+WATCHDOG_SLOW_RATIO = 0.6
+WATCHDOG_SLOW_MIN_SECONDS = 20
 WARMUP_DIRNAME = 'agent-handshakes'
 WARMUP_MAX_ATTEMPTS = 3
 RECOVERY_HISTORY_LIMIT = 60
@@ -1751,18 +1754,30 @@ def watchdog_snapshot(project_root: Path) -> dict:
     actors_out: dict[str, dict] = {}
     active: list[str] = []
     stuck: list[str] = []
+    starting: list[str] = []
+    slow: list[str] = []
     for actor, raw in (data.get('actors') or {}).items():
         status = str(raw.get('status', 'idle'))
         heartbeat = _parse_ts(str(raw.get('heartbeatAt', '')))
         age = max(0, int((now - heartbeat).total_seconds())) if heartbeat else 0
         timeout_s = int(raw.get('timeoutSec') or 0)
-        stale = status in ('running', 'recovering') and timeout_s > 0 and age > timeout_s + WATCHDOG_GRACE_SECONDS
+        active_status = status in ('running', 'recovering', 'dispatch', 'warmup', 'starting', 'slow')
+        stale = active_status and timeout_s > 0 and age > timeout_s + WATCHDOG_GRACE_SECONDS
+        starting_now = active_status and age <= WATCHDOG_STARTING_SECONDS
+        slow_threshold = max(WATCHDOG_SLOW_MIN_SECONDS, int(timeout_s * WATCHDOG_SLOW_RATIO)) if timeout_s > 0 else 0
+        slow_now = active_status and not stale and not starting_now and timeout_s > 0 and age >= slow_threshold
         item = dict(raw)
         item['ageSec'] = age
         item['stale'] = stale
+        item['starting'] = starting_now
+        item['slow'] = slow_now
         actors_out[actor] = item
-        if status in ('running', 'recovering'):
+        if active_status:
             active.append(actor)
+        if starting_now:
+            starting.append(actor)
+        if slow_now:
+            slow.append(actor)
         if stale:
             stuck.append(actor)
     return {
@@ -1770,14 +1785,20 @@ def watchdog_snapshot(project_root: Path) -> dict:
         'lastRecovery': data.get('lastRecovery', ''),
         'actors': actors_out,
         'activeActors': active,
+        'startingActors': starting,
+        'slowActors': slow,
         'stuckActors': stuck,
     }
 
 
-def _canonical_actor_status(raw_status: str, stale: bool) -> str:
+def _canonical_actor_status(raw_status: str, stale: bool, slow: bool = False, starting: bool = False) -> str:
     status = str(raw_status or 'idle').strip().lower()
     if stale:
         return 'stuck'
+    if status == 'starting' or starting:
+        return 'starting'
+    if status == 'slow' or slow:
+        return 'slow'
     if status in ('running', 'dispatch', 'warmup'):
         return 'running'
     if status in ('recovering', 'retrying'):
@@ -2226,18 +2247,29 @@ def build_supervisor_state(
     actors: dict[str, dict] = {}
     active: list[str] = []
     stuck: list[str] = []
+    starting: list[str] = []
+    slow: list[str] = []
     degraded: list[str] = []
     recovering: list[str] = []
     blocked: list[str] = []
     actor_states: list[str] = []
     for actor, raw in (watch.get('actors') or {}).items():
-        canonical = _canonical_actor_status(str(raw.get('status', 'idle')), bool(raw.get('stale')))
+        canonical = _canonical_actor_status(
+            str(raw.get('status', 'idle')),
+            bool(raw.get('stale')),
+            slow=bool(raw.get('slow')),
+            starting=bool(raw.get('starting')),
+        )
         item = dict(raw)
         item['supervisorStatus'] = canonical
         actors[actor] = item
         actor_states.append(canonical)
-        if canonical in ('running', 'recovering'):
+        if canonical in ('starting', 'running', 'slow', 'recovering'):
             active.append(actor)
+        if canonical == 'starting':
+            starting.append(actor)
+        if canonical == 'slow':
+            slow.append(actor)
         if canonical == 'stuck':
             stuck.append(actor)
         if canonical == 'degraded':
@@ -2269,6 +2301,8 @@ def build_supervisor_state(
         'run': run_meta,
         'actors': actors,
         'activeActors': active,
+        'startingActors': starting,
+        'slowActors': slow,
         'stuckActors': stuck,
         'degradedActors': degraded,
         'recoveringActors': recovering,
@@ -2301,6 +2335,8 @@ def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bo
             'run': {},
             'actors': {},
             'activeActors': [],
+            'startingActors': [],
+            'slowActors': [],
             'stuckActors': [],
             'degradedActors': [],
             'recoveringActors': [],
@@ -3950,6 +3986,8 @@ def status() -> None:
                 ('status', str(sup_state.get('status', 'idle'))),
                 ('runId', str(sup_state.get('runId') or '-')),
                 ('active', ', '.join(snap.get('activeActors') or []) or '-'),
+                ('starting', ', '.join(snap.get('startingActors') or []) or '-'),
+                ('slow', ', '.join(snap.get('slowActors') or []) or '-'),
                 ('recovering', ', '.join(snap.get('recoveringActors') or []) or '-'),
                 ('degraded', ', '.join(snap.get('degradedActors') or []) or '-'),
                 ('stuck', ', '.join(snap.get('stuckActors') or []) or '-'),
@@ -4028,9 +4066,9 @@ def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
         return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
 
 
-def doctor_suggestions(issues: list[str], cfg: dict) -> list[str]:
+def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
     hints: list[str] = []
-    for issue in issues:
+    for issue in diagnostics:
         if issue == 'workspace missing':
             hints.append('Workspace fehlt: `coder config --wizard` oder `coder setup --wizard` und gültigen Workspace setzen.')
         elif issue.startswith('invalid role.') or issue == 'all roles identical':
@@ -4055,6 +4093,8 @@ def doctor_suggestions(issues: list[str], cfg: dict) -> list[str]:
                 hints.append('z.ai Zugang reparieren: `coder config --wizard` und API-Key im z.ai-Schritt neu setzen.')
             else:
                 hints.append('z.ai prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im z.ai-Schritt neu testen.')
+        elif issue.startswith('watchdog.') and issue.endswith(' slow'):
+            hints.append('Agent läuft auffällig langsam: `coder tui` prüfen, ggf. Auto-Recovery mit `E` oder CLI `coder recover` nutzen.')
         elif issue.startswith('watchdog.'):
             hints.append('Watchdog prüfen: `coder status` oder `coder tui`; bei hängendem Boss ggf. `coder stop` und danach `coder code` neu starten.')
         elif issue.startswith('supervisor.recover suggest '):
@@ -4151,6 +4191,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         print(f"coder_log: {c_log} | {'OK' if c_log.exists() else 'MISSING'}")
         print(f"verifier_log: {v_log} | {'OK' if v_log.exists() else 'MISSING'}")
         print(f"supervisor.active: {', '.join(w_snap['activeActors']) if w_snap['activeActors'] else '-'}")
+        print(f"supervisor.starting: {', '.join(w_snap.get('startingActors', [])) if w_snap.get('startingActors') else '-'}")
+        print(f"supervisor.slow: {', '.join(w_snap.get('slowActors', [])) if w_snap.get('slowActors') else '-'}")
         print(f"supervisor.recovering: {', '.join(w_snap['recoveringActors']) if w_snap['recoveringActors'] else '-'}")
         print(f"supervisor.degraded: {', '.join(w_snap['degradedActors']) if w_snap['degradedActors'] else '-'}")
         print(f"supervisor.stuck: {', '.join(w_snap['stuckActors']) if w_snap['stuckActors'] else '-'}")
@@ -4171,6 +4213,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             warnings.append(f'missing verifier_log: {v_log}')
         for actor in w_snap['stuckActors']:
             issues.append(f'watchdog.{actor} stuck')
+        for actor in w_snap.get('slowActors', []):
+            warnings.append(f'watchdog.{actor} slow')
         for actor in w_snap.get('degradedActors', []):
             warnings.append(f'watchdog.{actor} degraded')
         if recommendation.get('ok'):
@@ -4201,7 +4245,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         for a in actions:
             print('-', a)
 
-    hints = doctor_suggestions(issues, cfg)
+    hints = doctor_suggestions(issues + warnings, cfg)
     if hints:
         print('HINTS:')
         for hint in hints:

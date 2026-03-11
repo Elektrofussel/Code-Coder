@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 import json
+from datetime import datetime, timedelta
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -350,6 +351,31 @@ line 2",
         self.assertEqual(snap['activeActors'], ['coder'])
         self.assertEqual(snap['stuckActors'], ['coder'])
 
+    def test_watchdog_snapshot_marks_slow_actor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            heartbeat = (datetime.now() - timedelta(seconds=25)).isoformat(timespec='seconds')
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                json.dumps(
+                    {
+                        'actors': {
+                            'coder': {
+                                'status': 'running',
+                                'heartbeatAt': heartbeat,
+                                'timeoutSec': 40,
+                            }
+                        }
+                    }
+                ),
+                encoding='utf-8',
+            )
+            snap = watchdog_snapshot(root)
+
+        self.assertEqual(snap['slowActors'], ['coder'])
+        self.assertEqual(snap['stuckActors'], [])
+        self.assertTrue(snap['actors']['coder']['slow'])
+
     @patch('coder.orchestrator.get_state')
     @patch('coder.orchestrator._pid_alive', return_value=False)
     def test_supervisor_snapshot_persists_resumeable_state(self, pid_alive_mock, get_state_mock) -> None:
@@ -404,6 +430,46 @@ line 2",
         self.assertIn('coder', snap['stuckActors'])
         self.assertEqual(persisted['state']['status'], 'resumeable')
         self.assertTrue(resume_exists)
+
+    def test_supervisor_snapshot_surfaces_slow_actor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            heartbeat = (datetime.now() - timedelta(seconds=25)).isoformat(timespec='seconds')
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps(
+                    {
+                        'runId': 'run-2',
+                        'pid': 123,
+                        'status': 'running',
+                        'projectRoot': str(root),
+                        'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                    }
+                ),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                json.dumps(
+                    {
+                        'actors': {
+                            'codex': {
+                                'status': 'running',
+                                'phase': 'coder-loop-1',
+                                'timeoutSec': 40,
+                                'heartbeatAt': heartbeat,
+                                'updatedAt': heartbeat,
+                            }
+                        }
+                    }
+                ),
+                encoding='utf-8',
+            )
+            with patch('coder.orchestrator.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'runId': 'run-2', 'runPid': 123}), \
+                patch('coder.orchestrator._pid_alive', return_value=True):
+                snap = supervisor_snapshot(root, cfg={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}}, persist=True)
+
+        self.assertEqual(snap['slowActors'], ['codex'])
+        self.assertEqual(snap['actors']['codex']['supervisorStatus'], 'slow')
 
     def test_resume_checkpoints_survive_supervisor_persist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

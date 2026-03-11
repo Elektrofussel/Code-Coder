@@ -238,6 +238,8 @@ class TuiHelpersTest(unittest.TestCase):
                     'coder.orchestrator.supervisor_snapshot',
                     return_value={
                         'activeActors': [],
+                        'startingActors': [],
+                        'slowActors': ['claude'],
                         'stuckActors': [],
                         'recoveringActors': ['minimax'],
                         'degradedActors': [],
@@ -249,6 +251,7 @@ class TuiHelpersTest(unittest.TestCase):
                     snap = _watchdog_snapshot(root)
 
         self.assertEqual(snap['recovering'], ['minimax'])
+        self.assertEqual(snap['slow'], ['claude'])
         self.assertEqual(snap['lastDecision']['action'], 'retry_compact')
 
     @patch('coder.tui._yes', return_value=False)

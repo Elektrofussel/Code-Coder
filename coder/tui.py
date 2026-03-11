@@ -319,6 +319,8 @@ def _watchdog_snapshot(project_root: Path) -> dict:
         recommendation = recommend_runtime_recovery(project_root, cfg=load_cfg())
         return {
             'active': list(sup.get('activeActors') or []),
+            'starting': list(sup.get('startingActors') or []),
+            'slow': list(sup.get('slowActors') or []),
             'stuck': list(sup.get('stuckActors') or []),
             'recovering': list(sup.get('recoveringActors') or []),
             'degraded': list(sup.get('degradedActors') or []),
@@ -331,6 +333,8 @@ def _watchdog_snapshot(project_root: Path) -> dict:
         raw = _load_watchdog(project_root)
         actors = raw.get('actors') or {}
         active: list[str] = []
+        starting: list[str] = []
+        slow: list[str] = []
         stuck: list[str] = []
         now = datetime.now()
         detailed: dict[str, dict] = {}
@@ -340,6 +344,8 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             timeout_s = int(info.get('timeoutSec') or 0)
             age = 0
             stale = False
+            starting_now = False
+            slow_now = False
             if heartbeat:
                 try:
                     age = max(0, int((now - datetime.fromisoformat(heartbeat)).total_seconds()))
@@ -349,14 +355,24 @@ def _watchdog_snapshot(project_root: Path) -> dict:
                 stale = True
             if status in ('running', 'recovering'):
                 active.append(name)
+                starting_now = age <= 3
+                slow_now = not stale and not starting_now and timeout_s > 0 and age >= max(20, int(timeout_s * 0.6))
+            if starting_now:
+                starting.append(name)
+            if slow_now:
+                slow.append(name)
             if stale:
                 stuck.append(name)
             item = dict(info)
             item['ageSec'] = age
             item['stale'] = stale
+            item['starting'] = starting_now
+            item['slow'] = slow_now
             detailed[name] = item
         return {
             'active': active,
+            'starting': starting,
+            'slow': slow,
             'stuck': stuck,
             'recovering': [],
             'degraded': [],
@@ -681,6 +697,10 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
     txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
     txt.append(f"Watchdog aktiv: {', '.join(watchdog['active']) if watchdog['active'] else '-'}\n")
+    if watchdog.get('starting'):
+        txt.append(f"Watchdog startet: {', '.join(watchdog['starting'])}\n", style='yellow')
+    if watchdog.get('slow'):
+        txt.append(f"Watchdog langsam: {', '.join(watchdog['slow'])}\n", style='yellow')
     if watchdog.get('recovering'):
         txt.append(f"Recovery aktiv: {', '.join(watchdog['recovering'])}\n", style='yellow')
     if watchdog.get('degraded'):
