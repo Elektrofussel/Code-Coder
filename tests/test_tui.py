@@ -24,6 +24,7 @@ from coder.tui import (
     _read_key,
     _run_bg,
     _save_git_cfg,
+    _start_auto_recover,
     _start_code_run,
     _start_restart_loop,
     _start_resume_run,
@@ -86,6 +87,12 @@ class TuiHelpersTest(unittest.TestCase):
         _start_resume_run(2)
         cmd = run_bg_mock.call_args.args[0]
         self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'resume', '--no-live', '--max-loops', '2'])
+
+    @patch('coder.tui._run_bg', return_value=('started', None))
+    def test_start_auto_recover_builds_recover_command(self, run_bg_mock) -> None:
+        _start_auto_recover(2)
+        cmd = run_bg_mock.call_args.args[0]
+        self.assertEqual(cmd, ['python3', '-m', 'coder.orchestrator', 'recover', '--no-live', '--max-loops', '2'])
 
     @patch('coder.tui._run_bg', return_value=('started', None))
     def test_start_retry_actor_builds_retry_command(self, run_bg_mock) -> None:

@@ -76,6 +76,7 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `w`: startet den kompletten `coder code`-Lauf im Hintergrund
 - `W`: startet `coder code --warmup`
 - `R`: startet `coder code --warmup-refresh`
+- `E`: startet `coder recover`
 - `e`: startet `coder resume`
 - `y`: startet gezielt `coder retry boss|coder|verifier`
 - `l`: startet `coder restart-loop`
@@ -87,6 +88,7 @@ Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
 - `W` startet zuerst den Warm-up-Handshake und danach den Lauf
 - `R` erzwingt einen frischen Warm-up-Handshake und startet danach den Lauf
+- `E` laesst den Supervisor automatisch zwischen `resume`, `retry` und `restart-loop` entscheiden
 - `e` setzt vom letzten sicheren Punkt fort
 - `y` startet gezielt Boss, Coder oder Verifier eines Loops erneut
 - `l` startet den gewaehlten Loop komplett neu ab Boss-Dispatch
@@ -145,9 +147,10 @@ Bei Recovery-Faellen:
 
 1. `coder tui`
 2. Project-Panel lesen: `safe point`, `Recovery`, `last decision`
-3. `e` fuer normales Fortsetzen
-4. `y` wenn nur ein bestimmter Actor erneut laufen soll
-5. `l` wenn der komplette Loop neu aufgebaut werden soll
+3. `E` fuer automatische Supervisor-Entscheidung
+4. `e` fuer normales Fortsetzen
+5. `y` wenn nur ein bestimmter Actor erneut laufen soll
+6. `l` wenn der komplette Loop neu aufgebaut werden soll
 
 ## Projektstatus lesen
 
@@ -164,6 +167,7 @@ Die TUI zeigt zusaetzlich:
 - offene Punkte
 - Watchdog-Status
 - letzte Recovery-Entscheidung
+- empfohlene Auto-Recovery-Aktion
 - Resume-Hinweis, wenn ein sicherer Wiederaufnahmepunkt existiert
 
 ## Wenn etwas komisch aussieht

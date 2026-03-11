@@ -314,8 +314,9 @@ def _load_watchdog(project_root: Path) -> dict:
 
 def _watchdog_snapshot(project_root: Path) -> dict:
     try:
-        from .orchestrator import supervisor_snapshot
+        from .orchestrator import supervisor_snapshot, recommend_runtime_recovery
         sup = supervisor_snapshot(project_root, cfg=load_cfg(), persist=True)
+        recommendation = recommend_runtime_recovery(project_root, cfg=load_cfg())
         return {
             'active': list(sup.get('activeActors') or []),
             'stuck': list(sup.get('stuckActors') or []),
@@ -323,6 +324,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'degraded': list(sup.get('degradedActors') or []),
             'lastRecovery': str((sup.get('watchdog') or {}).get('lastRecovery') or ''),
             'lastDecision': dict((sup.get('recovery') or {}).get('lastDecision') or {}),
+            'recommendedAction': recommendation if isinstance(recommendation, dict) else {},
             'actors': dict(sup.get('actors') or {}),
         }
     except Exception:
@@ -360,6 +362,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'degraded': [],
             'lastRecovery': raw.get('lastRecovery', ''),
             'lastDecision': {},
+            'recommendedAction': {},
             'actors': detailed,
         }
 
@@ -692,6 +695,12 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
             f"Recovery-Entscheid: {last_decision.get('actor', '-')} -> {last_decision.get('action', '-')} ({last_decision.get('outcome', '-')})\n",
             style='dim',
         )
+    recommendation = watchdog.get('recommendedAction') or {}
+    if recommendation.get('ok'):
+        txt.append(
+            f"Auto-Recovery: {recommendation.get('action', '-')} {recommendation.get('actor', '')} loop={recommendation.get('loop', '-')}\n",
+            style='dim',
+        )
     if state.get('status') == 'resumeable':
         txt.append('Resume: letzter sichere Punkt verfügbar\n', style='bold yellow')
     if snap['goal']:
@@ -833,6 +842,7 @@ def _help_panel() -> Panel:
     txt.append('- g setup  i init  w code-run\n')
     txt.append('- W startet den ersten Code-Lauf mit Warm-up-Cache\n')
     txt.append('- R startet einen Code-Lauf mit Warm-up-Refresh\n')
+    txt.append('- E startet die vom Supervisor empfohlene Recovery-Aktion automatisch\n')
     txt.append('- e resume  y retry actor  l restart loop\n')
     txt.append('- c config  u update  n uninstall\n')
     txt.append('- w startet den kompletten Boss->Coder->Verifier-Lauf im Hintergrund\n')
@@ -845,7 +855,7 @@ def _help_panel() -> Panel:
     txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session\n')
     txt.append('- a attach  b boss start  x stop run/boss\n')
     txt.append('- d doctor  s status  G git menu\n')
-    txt.append('- : palette, z.B. `code 2`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
+    txt.append('- : palette, z.B. `code 2`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
@@ -855,7 +865,7 @@ def _help_panel() -> Panel:
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[W]warmup-run [R]warmup-refresh [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('\n[W]warmup-run [R]warmup-refresh [E]auto-recover [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -1225,7 +1235,7 @@ def _actions_panel() -> Panel:
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
     txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
-    txt.append('[e] resume safe point  [y] retry actor  [l] restart loop\n')
+    txt.append('[E] auto-recover  [e] resume safe point  [y] retry actor  [l] restart loop\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
@@ -1279,6 +1289,11 @@ def _start_code_run(max_loops: int, warmup_mode: str = 'off') -> tuple[str, int 
 def _start_resume_run(max_loops: int = 1) -> tuple[str, int | None]:
     loops = max(1, max_loops)
     return _run_bg(['python3', '-m', 'coder.orchestrator', 'resume', '--no-live', '--max-loops', str(loops)], cwd=_repo_root())
+
+
+def _start_auto_recover(max_loops: int = 1) -> tuple[str, int | None]:
+    loops = max(1, max_loops)
+    return _run_bg(['python3', '-m', 'coder.orchestrator', 'recover', '--no-live', '--max-loops', str(loops)], cwd=_repo_root())
 
 
 def _start_retry_actor(actor: str, loop: int = 0, max_loops: int = 1) -> tuple[str, int | None]:
@@ -1456,7 +1471,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops|warmup|warmup-refresh],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops|warmup|warmup-refresh],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1531,6 +1546,13 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         except Exception:
             return ('invalid code arguments', 1, {})
         m, rc = _start_code_run(loops, warmup_mode=warmup_mode)
+        return (m, rc, {})
+    if action == 'recover':
+        try:
+            loops = max(1, int(arg)) if arg else 1
+        except Exception:
+            return ('invalid recover loop count', 1, {})
+        m, rc = _start_auto_recover(loops)
         return (m, rc, {})
     if action == 'resume':
         try:
@@ -1823,6 +1845,17 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _start_code_run(loops, warmup_mode='refresh')
                     last_action='warmup refresh run'; last_rc=0 if rc is None else rc
                     toast_msg = f'Warm-up refresh run requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'E':
+                    raw = _prompt_line(live, fd, old, 'Max loops fuer Auto-Recovery', '1')
+                    try:
+                        loops = max(1, int(raw))
+                    except Exception:
+                        status_msg = 'ungueltige loop-Anzahl'
+                        last_action='auto recover'; last_rc=1
+                        continue
+                    status_msg, rc = _start_auto_recover(loops)
+                    last_action='auto recover'; last_rc=0 if rc is None else rc
+                    toast_msg = f'Auto-Recovery requested (loops={loops})'; toast_ts = time.time()
                 elif ch == 'e':
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Resume-Run', '1')
                     try:

@@ -37,6 +37,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
     'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
     'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
+    'recover': ['--max-loops', '--no-agents', '--no-live', '--dry-run', '-h', '--help'],
     'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'retry': ['boss', 'coder', 'verifier', '--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'restart-loop': ['--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
@@ -164,6 +165,17 @@ def build_parser() -> argparse.ArgumentParser:
     s_code.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
     s_code.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
     s_code.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
+
+    s_recover = sub.add_parser(
+        'recover',
+        help='Waehlt automatisch Resume, Retry oder Loop-Neustart.',
+        description='Der Supervisor bewertet den aktuellen Zustand und startet automatisch die passendste Recovery-Aktion.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_recover.add_argument('--max-loops', type=int, default=1, help='Wie viele Loops ab dem Recovery-Punkt maximal laufen sollen.')
+    s_recover.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+    s_recover.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+    s_recover.add_argument('--dry-run', action='store_true', help='Zeige nur die gewaehlte Recovery-Aktion an.')
 
     s_resume = sub.add_parser(
         'resume',
@@ -1945,6 +1957,124 @@ def resolve_runtime_recovery_action(
     }
 
 
+def _recent_recovery_score(history: dict, actor_names: set[str], loop: int) -> int:
+    score = 0
+    for event in list(history.get('events') or [])[-12:]:
+        try:
+            event_loop = int(event.get('loop', 0) or 0)
+        except Exception:
+            event_loop = 0
+        if loop and event_loop != loop:
+            continue
+        actor = str(event.get('actor') or '')
+        if actor not in actor_names:
+            continue
+        outcome = str(event.get('outcome') or '').lower()
+        action = str(event.get('action') or '').lower()
+        if outcome in ('recovering', 'blocked', 'requested') or action in ('retry', 'retry_compact', 'restart_loop', 'resume'):
+            score += 1
+    return score
+
+
+def recommend_runtime_recovery(project_root: Path, cfg: dict | None = None) -> dict:
+    cfg = cfg or load_cfg()
+    snap = supervisor_snapshot(project_root, cfg=cfg, persist=True)
+    roles = snap.get('roles') or cfg.get('roles', {})
+    resume = snap.get('resume') or {}
+    recovery = snap.get('recovery') or {}
+    safe_point = str(resume.get('safePoint') or 'none')
+    latest_loop = int(resume.get('latestLoop') or (snap.get('loopState') or {}).get('lastLoop') or 0)
+    run_status = str((snap.get('state') or {}).get('status') or 'idle').lower()
+    blocked = set(str(item) for item in (snap.get('blockedActors') or []))
+    recovering = set(str(item) for item in (snap.get('recoveringActors') or []))
+    degraded = set(str(item) for item in (snap.get('degradedActors') or []))
+    stuck = set(str(item) for item in (snap.get('stuckActors') or []))
+    troubled = blocked | recovering | degraded | stuck
+    verifier_names = {str(roles.get('verifier') or '')} - {''}
+    boss_names = {str(roles.get('boss') or '')} - {''}
+    coder_names = {str(roles.get('coder') or ''), str((cfg.get('fallbacks') or {}).get('coder') or '')} - {''}
+    history = {'events': list(recovery.get('events') or [])}
+    last_review_status = str(resume.get('lastReviewStatus') or '').lower()
+
+    if run_status in ('finished', 'stopped'):
+        return {'ok': False, 'message': f'Kein Recovery-Bedarf: Laufstatus ist {run_status}.'}
+    if not troubled and not bool(resume.get('resumeable')):
+        return {'ok': False, 'message': 'Kein Recovery-Bedarf erkannt.'}
+    if last_review_status == 'done':
+        return {'ok': False, 'message': 'Projekt ist bereits abgeschlossen.'}
+
+    if verifier_names & troubled and safe_point in ('after_coder', 'after_verifier', 'after_review'):
+        if _recent_recovery_score(history, verifier_names, latest_loop) >= 2:
+            return {
+                'ok': True,
+                'action': 'restart',
+                'loop': latest_loop or 1,
+                'actor': 'verifier',
+                'reason': f'Verifier bleibt fuer Loop {latest_loop or 1} instabil; Loop wird komplett neu gestartet.',
+            }
+        return {
+            'ok': True,
+            'action': 'retry',
+            'actor': 'verifier',
+            'loop': latest_loop or 1,
+            'reason': f'Verifier ist auffaellig ({safe_point}); gezielter Retry fuer Loop {latest_loop or 1}.',
+        }
+
+    if coder_names & troubled and safe_point in ('after_dispatch', 'after_coder', 'after_verifier', 'after_review'):
+        if _recent_recovery_score(history, coder_names, latest_loop) >= 2:
+            return {
+                'ok': True,
+                'action': 'restart',
+                'loop': latest_loop or 1,
+                'actor': 'coder',
+                'reason': f'Coder bleibt fuer Loop {latest_loop or 1} instabil; Loop wird komplett neu gestartet.',
+            }
+        return {
+            'ok': True,
+            'action': 'retry',
+            'actor': 'coder',
+            'loop': latest_loop or 1,
+            'reason': f'Coder ist auffaellig ({safe_point}); gezielter Retry fuer Loop {latest_loop or 1}.',
+        }
+
+    if boss_names & troubled:
+        if _recent_recovery_score(history, boss_names, latest_loop) >= 2:
+            return {
+                'ok': True,
+                'action': 'restart',
+                'loop': latest_loop or 1,
+                'actor': 'boss',
+                'reason': f'Boss bleibt fuer Loop {latest_loop or 1} instabil; Loop wird komplett neu gestartet.',
+            }
+        return {
+            'ok': True,
+            'action': 'retry',
+            'actor': 'boss',
+            'loop': latest_loop or 1,
+            'reason': f'Boss ist auffaellig; gezielter Retry fuer Loop {latest_loop or 1}.',
+        }
+
+    if bool(resume.get('resumeable')) and safe_point != 'none':
+        return {
+            'ok': True,
+            'action': 'resume',
+            'loop': latest_loop or 1,
+            'actor': '',
+            'reason': f'Letzter sicherer Punkt {safe_point}; Lauf kann kontrolliert fortgesetzt werden.',
+        }
+
+    if run_status in ('blocked', 'recovering', 'degraded', 'resumeable') and latest_loop:
+        return {
+            'ok': True,
+            'action': 'restart',
+            'loop': latest_loop,
+            'actor': '',
+            'reason': f'Laufstatus ist {run_status}; Loop {latest_loop} wird konservativ neu gestartet.',
+        }
+
+    return {'ok': False, 'message': 'Supervisor konnte keine sinnvolle Recovery-Aktion ableiten.'}
+
+
 def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> dict:
     dispatch_loop, _ = _latest_runtime_artifact_json(project_root, 'boss_dispatch')
     coder_loop, _ = _latest_runtime_artifact_json(project_root, 'coder_loop')
@@ -3168,20 +3298,31 @@ def stop() -> None:
     print(f"Lauf gestoppt | project={result.get('projectRoot')} | pids={killed}")
 
 
-def resume_run(max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
+def _execute_runtime_recovery_request(
+    *,
+    action: str,
+    actor: str = '',
+    loop: int = 0,
+    max_loops: int = 1,
+    no_agents: bool = False,
+    live: bool = True,
+    reason: str = '',
+) -> None:
     cfg = load_cfg()
     project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
-    plan = resolve_runtime_recovery_action(project_root, 'resume')
+    plan = resolve_runtime_recovery_action(project_root, action, actor=actor, loop=loop)
     if not plan.get('ok'):
-        raise SystemExit(str(plan.get('message') or 'Resume nicht moeglich'))
-    append_protocol(project_root, 'system', 'resume-requested', str(plan.get('note') or 'Resume angefordert'))
+        raise SystemExit(str(plan.get('message') or 'Recovery nicht moeglich'))
+    note = str(reason or plan.get('note') or '').strip()
+    action_label = action if action != 'restart' else 'restart-loop'
+    append_protocol(project_root, 'system', f'{action_label}-requested', note or f'{action_label} angefordert')
     record_recovery_event(
         project_root,
-        'supervisor',
-        'resume',
-        'resume',
+        actor or 'supervisor',
+        action_label,
+        action_label.replace('-', '_'),
         'requested',
-        detail=str(plan.get('note') or ''),
+        detail=note,
         loop=int(plan.get('startLoop') or 0),
     )
     run(
@@ -3193,65 +3334,46 @@ def resume_run(max_loops: int = 1, no_agents: bool = False, live: bool = True) -
         resume_stage=str(plan['resumeStage']),
         seed_loop_state=dict(plan['seedLoopState']),
         cached_artifacts=dict(plan.get('cachedArtifacts') or {}),
-        runtime_action_note=str(plan.get('note') or ''),
+        runtime_action_note=note or str(plan.get('note') or ''),
     )
+
+
+def resume_run(max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
+    _execute_runtime_recovery_request(action='resume', max_loops=max_loops, no_agents=no_agents, live=live)
 
 
 def retry_actor_run(actor: str, loop: int = 0, max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
-    cfg = load_cfg()
-    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
-    plan = resolve_runtime_recovery_action(project_root, 'retry', actor=actor, loop=loop)
-    if not plan.get('ok'):
-        raise SystemExit(str(plan.get('message') or 'Retry nicht moeglich'))
-    append_protocol(project_root, 'system', 'retry-requested', str(plan.get('note') or f'{actor} retry angefordert'))
-    record_recovery_event(
-        project_root,
-        actor,
-        'retry',
-        'retry',
-        'requested',
-        detail=str(plan.get('note') or ''),
-        loop=int(plan.get('startLoop') or 0),
-    )
-    run(
-        cfg.get('lastProjectFile'),
-        max_loops=max_loops,
-        no_agents=no_agents,
-        live=live,
-        start_loop=int(plan['startLoop']),
-        resume_stage=str(plan['resumeStage']),
-        seed_loop_state=dict(plan['seedLoopState']),
-        cached_artifacts=dict(plan.get('cachedArtifacts') or {}),
-        runtime_action_note=str(plan.get('note') or ''),
-    )
+    _execute_runtime_recovery_request(action='retry', actor=actor, loop=loop, max_loops=max_loops, no_agents=no_agents, live=live)
 
 
 def restart_loop_run(loop: int = 0, max_loops: int = 1, no_agents: bool = False, live: bool = True) -> None:
+    _execute_runtime_recovery_request(action='restart', loop=loop, max_loops=max_loops, no_agents=no_agents, live=live)
+
+
+def recover_run(max_loops: int = 1, no_agents: bool = False, live: bool = True, dry_run: bool = False) -> None:
     cfg = load_cfg()
     project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
-    plan = resolve_runtime_recovery_action(project_root, 'restart', loop=loop)
-    if not plan.get('ok'):
-        raise SystemExit(str(plan.get('message') or 'Loop-Neustart nicht moeglich'))
-    append_protocol(project_root, 'system', 'restart-loop-requested', str(plan.get('note') or 'Loop-Neustart angefordert'))
-    record_recovery_event(
-        project_root,
-        'supervisor',
-        'restart-loop',
-        'restart_loop',
-        'requested',
-        detail=str(plan.get('note') or ''),
-        loop=int(plan.get('startLoop') or 0),
-    )
-    run(
-        cfg.get('lastProjectFile'),
+    recommendation = recommend_runtime_recovery(project_root, cfg=cfg)
+    if not recommendation.get('ok'):
+        raise SystemExit(str(recommendation.get('message') or 'Keine automatische Recovery moeglich'))
+    action = str(recommendation.get('action') or '')
+    actor = str(recommendation.get('actor') or '')
+    loop = int(recommendation.get('loop') or 0)
+    reason = str(recommendation.get('reason') or '')
+    if dry_run:
+        print(f"recover.action: {action}")
+        print(f"recover.actor: {actor or '-'}")
+        print(f"recover.loop: {loop or '-'}")
+        print(f"recover.reason: {reason or '-'}")
+        return
+    _execute_runtime_recovery_request(
+        action=action,
+        actor=actor,
+        loop=loop,
         max_loops=max_loops,
         no_agents=no_agents,
         live=live,
-        start_loop=int(plan['startLoop']),
-        resume_stage=str(plan['resumeStage']),
-        seed_loop_state=dict(plan['seedLoopState']),
-        cached_artifacts=dict(plan.get('cachedArtifacts') or {}),
-        runtime_action_note=str(plan.get('note') or ''),
+        reason=reason,
     )
 
 
@@ -3706,6 +3828,17 @@ def status() -> None:
                 ('safePoint', str((snap.get('resume') or {}).get('safePoint') or '-')),
             ],
         )
+        recommendation = recommend_runtime_recovery(pr, cfg=cfg)
+        if recommendation.get('ok'):
+            print_kv(
+                'Recovery',
+                [
+                    ('action', str(recommendation.get('action') or '-')),
+                    ('actor', str(recommendation.get('actor') or '-')),
+                    ('loop', str(recommendation.get('loop') or '-')),
+                    ('reason', str(recommendation.get('reason') or '-')),
+                ],
+            )
 
 
 def logs(lines: int = 80) -> None:
@@ -3793,6 +3926,8 @@ def doctor_suggestions(issues: list[str], cfg: dict) -> list[str]:
                 hints.append('z.ai prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im z.ai-Schritt neu testen.')
         elif issue.startswith('watchdog.'):
             hints.append('Watchdog prüfen: `coder status` oder `coder tui`; bei hängendem Boss ggf. `coder stop` und danach `coder code` neu starten.')
+        elif issue.startswith('supervisor.recover suggest '):
+            hints.append('Supervisor-Empfehlung ausführen: `coder recover` oder direkt in der TUI `E` für Auto-Recovery nutzen.')
         elif issue.startswith('config missing'):
             hints.append('Grundsetup ausführen: `coder setup --wizard`.')
 
@@ -3893,6 +4028,10 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         last_decision = (w_snap.get('recovery') or {}).get('lastDecision') or {}
         if last_decision:
             print(f"supervisor.lastDecision: {last_decision.get('actor', '-')} | {last_decision.get('action', '-')} | {last_decision.get('outcome', '-')}")
+        recommendation = recommend_runtime_recovery(pr, cfg=cfg)
+        if recommendation.get('ok'):
+            print(f"supervisor.recommendedAction: {recommendation.get('action', '-')} | actor={recommendation.get('actor') or '-'} | loop={recommendation.get('loop') or '-'}")
+            print(f"supervisor.recommendedReason: {recommendation.get('reason') or '-'}")
         if not proto_files:
             warnings.append(f'missing protocol: {proto}')
         if not c_log.exists():
@@ -3903,6 +4042,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             issues.append(f'watchdog.{actor} stuck')
         for actor in w_snap.get('degradedActors', []):
             warnings.append(f'watchdog.{actor} degraded')
+        if recommendation.get('ok'):
+            warnings.append(f"supervisor.recover suggest {recommendation.get('action')} actor={recommendation.get('actor') or '-'} loop={recommendation.get('loop') or '-'}")
         if fix:
             (pr / '.coder').mkdir(exist_ok=True)
             if not proto_files:
@@ -4070,6 +4211,8 @@ def main() -> None:
             warmup=a.warmup or a.warmup_refresh,
             warmup_refresh=a.warmup_refresh,
         ); return
+    if a.cmd == 'recover':
+        recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return
     if a.cmd == 'resume':
         resume_run(a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'retry':

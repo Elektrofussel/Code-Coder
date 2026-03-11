@@ -75,6 +75,19 @@ Optional startet vorher ein strukturierter Warm-up-Handshake fuer Coder, Verifie
 
 Alias fuer `coder code`.
 
+### `coder recover`
+
+```bash
+coder recover
+coder recover --max-loops 2 --no-live
+coder recover --dry-run
+```
+
+Der Supervisor bewertet automatisch den aktuellen Zustand und waehlt selbst zwischen:
+- `resume`
+- `retry`
+- `restart-loop`
+
 ### `coder resume`
 
 ```bash

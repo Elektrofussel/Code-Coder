@@ -33,6 +33,7 @@ from coder.orchestrator import (
     protocol_paths,
     prepare_run_workspace,
     provider_probe,
+    recommend_runtime_recovery,
     reconcile_runtime_state,
     resolve_runtime_recovery_action,
     render_warmup_record,
@@ -76,7 +77,7 @@ class OrchestratorHelpersTest(TestCase):
     def test_bash_completion_script_lists_core_commands(self) -> None:
         script = bash_completion_script()
         self.assertIn('complete -F _coder_completion coder', script)
-        self.assertIn('setup init run code resume retry restart-loop uninstall update config', script)
+        self.assertIn('setup init run code recover resume retry restart-loop uninstall update config', script)
         self.assertIn('completion)', script)
 
     def test_build_parser_help_explains_completion_and_setup(self) -> None:
@@ -102,6 +103,7 @@ class OrchestratorHelpersTest(TestCase):
         self.assertIn('--warmup-refresh', run_help)
         self.assertIn('resume', help_text)
         self.assertIn('restart-loop', help_text)
+        self.assertIn('recover', help_text)
 
     def test_role_validation_allows_zai_coder(self) -> None:
         roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}
@@ -470,6 +472,68 @@ line 2",
         self.assertTrue(plan['ok'])
         self.assertEqual(plan['resumeStage'], 'dispatch')
         self.assertEqual(plan['seedLoopState']['history'], [{'loop': 1}, {'loop': 2}])
+
+    def test_recommend_runtime_recovery_prefers_verifier_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'resume_points.json').write_text(
+                json.dumps({'runId': 'run-3', 'latestLoop': 2, 'safePoint': 'after_coder', 'resumeable': True, 'pendingItems': ['verify'], 'lastReviewStatus': ''}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'loop_state.json').write_text(
+                json.dumps({'last_loop': 1, 'pending_items': ['verify'], 'history': [{'loop': 1, 'coder': 'codex'}]}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps({'runId': 'run-3', 'status': 'blocked', 'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                json.dumps({'actors': {'minimax': {'status': 'blocked', 'heartbeatAt': '2000-01-01T00:00:00', 'timeoutSec': 5}}}),
+                encoding='utf-8',
+            )
+
+            recommendation = recommend_runtime_recovery(
+                root,
+                cfg={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'fallbacks': {}, 'agents': {}},
+            )
+
+        self.assertTrue(recommendation['ok'])
+        self.assertEqual(recommendation['action'], 'retry')
+        self.assertEqual(recommendation['actor'], 'verifier')
+
+    def test_recommend_runtime_recovery_escalates_to_restart_after_repeated_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'resume_points.json').write_text(
+                json.dumps({'runId': 'run-4', 'latestLoop': 3, 'safePoint': 'after_dispatch', 'resumeable': True, 'pendingItems': ['fix'], 'lastReviewStatus': ''}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps({'runId': 'run-4', 'status': 'blocked', 'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                json.dumps({'actors': {'codex': {'status': 'blocked', 'heartbeatAt': '2000-01-01T00:00:00', 'timeoutSec': 5}}}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'recovery_history.json').write_text(
+                json.dumps({'events': [
+                    {'actor': 'codex', 'action': 'retry', 'outcome': 'blocked', 'loop': 3},
+                    {'actor': 'codex', 'action': 'retry', 'outcome': 'recovering', 'loop': 3},
+                ]}),
+                encoding='utf-8',
+            )
+
+            recommendation = recommend_runtime_recovery(
+                root,
+                cfg={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'fallbacks': {}, 'agents': {}},
+            )
+
+        self.assertTrue(recommendation['ok'])
+        self.assertEqual(recommendation['action'], 'restart')
 
     def test_workspace_snapshot_skips_binary_cache_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
