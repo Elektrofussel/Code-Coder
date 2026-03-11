@@ -2,6 +2,7 @@ from __future__ import annotations
 from pathlib import Path
 from datetime import datetime
 from .adapters import DEFAULT_CLAUDE_MODEL
+from .provider_matrix import ordered_agent_names
 
 try:
     from rich.console import Console
@@ -54,7 +55,8 @@ def print_agent_table(agents: dict) -> None:
     t.add_column("Available")
     t.add_column("OAuth Ready")
     t.add_column("YOLO Flags")
-    for name, a in agents.items():
+    for name in ordered_agent_names(list(agents.keys())):
+        a = agents.get(name, {})
         permission_mode = str(a.get("permissionMode", ""))
         flag_text = str(a.get("yoloFlags", ""))
         if permission_mode:

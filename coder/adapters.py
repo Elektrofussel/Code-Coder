@@ -17,6 +17,7 @@ from .provider_matrix import DEFAULT_CLAUDE_MODEL, agent_default_model
 class AgentSpec:
     name: str
     cmd: str
+    execution_mode: str = ''
     yolo_flags: str = ''
     model: str = ''
     profile: str = ''
@@ -180,6 +181,8 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
     prompt = _sanitize_prompt(prompt)
     if agent.name == 'zai':
         return run_zai_agent(agent, prompt, timeout)
+    if agent.execution_mode in ('api_structured_coder', 'api_json_agent'):
+        return run_openai_compatible_agent(agent, prompt, timeout)
     if agent.name == 'codex':
         return run_codex_agent(agent, prompt, workdir, timeout)
 
@@ -356,14 +359,17 @@ def _extract_openai_reasoning(payload: dict) -> str:
     return ''
 
 
-def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
+def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
     prompt = _sanitize_prompt(prompt)
     env = build_env(agent)
-    api_key = env.get(agent.provider_env_key or 'ZAI_API_KEY', '')
+    env_key = agent.provider_env_key or 'OPENAI_API_KEY'
+    api_key = env.get(env_key, '')
     if not api_key:
-        raise RuntimeError('Agent zai failed: missing ZAI_API_KEY')
+        raise RuntimeError(f'Agent {agent.name} failed: missing {env_key}')
 
-    base_url = (agent.provider_base_url or 'https://api.z.ai/api/coding/paas/v4').rstrip('/')
+    base_url = (agent.provider_base_url or '').rstrip('/')
+    if not base_url:
+        raise RuntimeError(f'Agent {agent.name} failed: missing provider base url')
     url = f'{base_url}/chat/completions'
     attempts = [
         {
@@ -411,14 +417,14 @@ def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
                 raw = resp.read().decode('utf-8', errors='ignore')
         except urllib.error.HTTPError as e:
             body_text = e.read().decode('utf-8', errors='ignore')
-            raise RuntimeError(f'Agent zai failed: http={e.code} {body_text[:600]}') from e
+            raise RuntimeError(f'Agent {agent.name} failed: http={e.code} {body_text[:600]}') from e
         except Exception as e:
-            raise RuntimeError(f'Agent zai failed: {e}') from e
+            raise RuntimeError(f'Agent {agent.name} failed: {e}') from e
 
         try:
             parsed = json.loads(raw)
         except Exception as e:
-            raise RuntimeError(f'Agent zai failed: invalid json response {raw[:400]}') from e
+            raise RuntimeError(f'Agent {agent.name} failed: invalid json response {raw[:400]}') from e
 
         content = _extract_openai_content(parsed)
         if content:
@@ -435,4 +441,8 @@ def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
             continue
         last_err = 'empty content'
 
-    raise RuntimeError(f'Agent zai failed: {last_err} {last_raw}')
+    raise RuntimeError(f'Agent {agent.name} failed: {last_err} {last_raw}')
+
+
+def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
+    return run_openai_compatible_agent(agent, prompt, timeout)

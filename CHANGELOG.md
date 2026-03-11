@@ -1,21 +1,19 @@
 # Changelog
 
-## Unreleased
-- Wizard can now configure `z.ai` / `GLM-5` as an optional fallback coder via the Codex CLI
-- Codex provider profiles for fallback coders are written into `~/.codex/config.toml`
-- Orchestrator retries coder execution with configured fallback agent `zai` after primary coder failure
-- `coder init` uses the directory of `Projekt.md` as the workspace root instead of creating `/root/<slug>`
-- `coder run` now executes a real Boss Dispatch -> Coder -> Verifier -> Boss Review loop
-- Loop artifacts are persisted separately for boss dispatch/review, coder, and verifier
-- MiniMax provider env/model settings are now injected when the verifier runs
-- Wizard recommends and defaults to `claude` as Boss/Planner again
-- Claude invocations now pin the model to `claude-opus-4-6` by default, with runtime fallback for older configs
-- Removed the misleading claim that Claude Code cannot act as Boss
-- Orchestrator prompts/logs now reflect the actually configured Boss/Coder/Verifier roles
-- `coder --help` and subcommand help now include short built-in command explanations
-- Added `coder completion bash` plus best-effort Bash completion installation in installer/setup flows
-- Completion install now also writes a managed `~/.bashrc` hook so new interactive shells auto-load `coder` completion
-- Claude Boss/root execution now uses the maximum root-compatible automation path: `acceptEdits` plus broad `allowedTools`, appends a project-specific boss system prompt file, and avoids `dangerously-skip-permissions` because current Claude Code blocks it under root
+## v1.0.0
+- Formal first release with semantic versioning and release checklist
+- Setup, init, code, config, update, uninstall, doctor and TUI are aligned on the same supervisor and support-path model
+- Wizard can configure `z.ai` / `GLM` models as optional coder or fallback
+- Capability-based role validation and support matrix now distinguish `Stable Path`, `Advanced Path` and `Experimental Path`
+- Experimental OpenAI-compatible providers `openrouter`, `kimi`, `grok` and `gemini` are integrated via wizard, doctor and TUI
+- Config and runtime state migrate automatically via `configVersion`, `stateVersion` and `appVersion`
+- `coder init` uses the directory of `Projekt.md` as workspace root
+- `coder run` / `coder code` execute a real Boss Dispatch -> Coder -> Verifier -> Boss Review loop with warm-up, retry and recovery
+- Loop artifacts are persisted per role, per loop and per run
+- MiniMax provider env/model settings are injected when the verifier runs
+- Claude remains the recommended Boss and is pinned to `claude-opus-4-6`
+- `coder --help`, completion and TUI help now cover the full control surface
+- Release E2E matrix is standardized via `scripts/e2e_matrix.sh`
 
 ## v0.1.0
 - Initial release of Code-Coder

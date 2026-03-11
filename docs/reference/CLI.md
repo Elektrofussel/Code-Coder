@@ -10,6 +10,8 @@ coder version
 coder completion bash
 ```
 
+`coder version` zeigt SemVer plus Commit, z.B. `coder version: 1.0.0 (abc1234)`.
+
 ## Setup und Konfiguration
 
 ### `coder setup --wizard`
@@ -156,6 +158,7 @@ coder doctor --repair --dry-run
 ```
 
 Prueft Setup, Rollen, Provider, Logs und Laufumgebung.
+Die Diagnose zeigt auch den aktuellen `Support Path`.
 
 ### `coder logs`
 
@@ -215,3 +218,6 @@ coder doctor
 - [TUI-Handbuch](../manuals/TUI.md)
 - [Betrieb und Alltag](../manuals/OPERATIONS.md)
 - [Troubleshooting](../manuals/TROUBLESHOOTING.md)
+- [Support-Matrix](SUPPORT_MATRIX.md)
+- [Migrationen](MIGRATIONS.md)
+- [Release / E2E-Matrix](RELEASE.md)

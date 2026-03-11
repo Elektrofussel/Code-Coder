@@ -14,6 +14,7 @@ from coder.tui import (
     _git_pull_action,
     _highlight_text,
     _live_actor_lines,
+    _meta_table,
     _humanize_coder,
     _humanize_protocol,
     _humanize_verifier,
@@ -196,6 +197,20 @@ class TuiHelpersTest(unittest.TestCase):
 
         self.assertEqual(snap['state'], 'done')
         self.assertIn('abgeschlossen', snap['activity'])
+
+    @patch('coder.tui.load_cfg', return_value={})
+    def test_meta_table_shows_support_path(self, load_cfg_mock) -> None:
+        table = _meta_table(
+            {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'fallbacks': {'coder': 'zai'},
+            },
+            Path('/tmp/project'),
+            {'status': 'idle'},
+        )
+        rendered = ''.join(str(cell) for column in table.columns for cell in column.cells)
+        self.assertIn('Support', rendered)
+        self.assertIn('Stable Path (stable)', rendered)
 
     def test_human_views_summarize_latest_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

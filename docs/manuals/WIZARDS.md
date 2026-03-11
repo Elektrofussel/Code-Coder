@@ -34,6 +34,7 @@ Typische Bereiche:
 - Codex
 - MiniMax
 - z.ai
+- OpenRouter / Kimi / Grok / Gemini
 - Rollen und Fallback
 
 ## init --wizard
@@ -62,11 +63,13 @@ Moeglich:
 - Modelle wechseln
 - Rollen aendern
 - Fallback aendern
+- Support-Pfad bewusst zwischen `Stable Path`, `Advanced Path` und `Experimental Path` bewerten
 
 Beispiele:
 - `z.ai` nachtraeglich einrichten
 - `MiniMax-M2.1` auf `MiniMax-M2.5` wechseln
 - `glm-5` auf `glm-4.7` aendern
+- `openrouter` als experimentellen Verifier einrichten
 
 ## update --wizard
 
@@ -116,10 +119,15 @@ Modelltests:
 
 ## Rollenregeln
 
-Die Wizard-Validierung erzwingt:
-- Boss nur `claude` oder `codex`
-- Coder `codex`, `claude` oder `zai`
-- Verifier nur `minimax` oder `claude`
+Die Wizard-Validierung ist capability-basiert.
+Fuer `v1.0.0` gilt:
+- Boss-capable: aktuell `claude`, `codex`
+- Coder-capable: `codex`, `claude`, `z.ai`, `openrouter`, `kimi`, `grok`, `gemini`
+- Verifier-capable: `minimax`, `claude`, `openrouter`, `kimi`, `grok`, `gemini`
+
+Zusätzlich:
+- die Support-Matrix stuft Kombinationen als `Stable Path`, `Advanced Path` oder `Experimental Path` ein
+- die Preview zeigt diese Einstufung vor dem Speichern
 - alle drei Rollen duerfen nicht identisch sein
 
 ## Wann welcher Wizard?

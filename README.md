@@ -14,6 +14,9 @@ Startseiten und Handbücher:
 - [Benutzerhandbuch: Betrieb und Alltag](docs/manuals/OPERATIONS.md)
 - [Benutzerhandbuch: Troubleshooting](docs/manuals/TROUBLESHOOTING.md)
 - [CLI-Referenz](docs/reference/CLI.md)
+- [Support-Matrix](docs/reference/SUPPORT_MATRIX.md)
+- [Migrationen](docs/reference/MIGRATIONS.md)
+- [Release / E2E-Matrix](docs/reference/RELEASE.md)
 
 Empfohlene Lesereihenfolge:
 1. Installation und globales Setup: [GETTING_STARTED.md](docs/manuals/GETTING_STARTED.md)
@@ -21,6 +24,7 @@ Empfohlene Lesereihenfolge:
 3. TUI bedienen: [TUI.md](docs/manuals/TUI.md)
 4. Laufenden Betrieb, Stop, Status, Attach, Export/Import: [OPERATIONS.md](docs/manuals/OPERATIONS.md)
 5. Fehler suchen und reparieren: [TROUBLESHOOTING.md](docs/manuals/TROUBLESHOOTING.md)
+6. Support- und Release-Status verstehen: [SUPPORT_MATRIX.md](docs/reference/SUPPORT_MATRIX.md), [RELEASE.md](docs/reference/RELEASE.md)
 
 ---
 
@@ -34,6 +38,9 @@ Empfohlene Lesereihenfolge:
 - TUI: [Interaktive TUI](#interaktive-tui)
 - Export / Import: [Config Export / Import](#config-export--import)
 - Troubleshooting: [Troubleshooting](#troubleshooting)
+- Support-Pfade: [Support-Matrix](docs/reference/SUPPORT_MATRIX.md)
+- Migrationen: [Migrationen](docs/reference/MIGRATIONS.md)
+- Release-E2E: [Release / E2E-Matrix](docs/reference/RELEASE.md)
 
 ---
 
@@ -50,6 +57,9 @@ Empfohlene Lesereihenfolge:
 - Installer mit Upgrade-Funktion (erneuter Run = Update)
 - `coder doctor` für System-/Setup-Checks
 - Config-Export/Import fuer Mehrfach-Setups ueber mehrere LXCs oder VMs
+- Capability-basierte Rollenwahl mit Stable-, Advanced- und Experimental-Pfaden
+- Formale Config-/State-Migrationen mit Versionsfeldern
+- Experimentelle OpenAI-kompatible Zusatzprovider: `openrouter`, `kimi`, `grok`, `gemini`
 - Bash-Completion für `coder<TAB><TAB>` plus eingebaute CLI-Kurzerklärungen via `--help`
 
 ---

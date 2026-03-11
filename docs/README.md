@@ -17,6 +17,9 @@ Wenn du den Alltag und Betrieb verstehen willst:
 
 Wenn du gezielt Kommandos nachschlagen willst:
 - [CLI-Referenz](reference/CLI.md)
+- [Support-Matrix](reference/SUPPORT_MATRIX.md)
+- [Migrationen](reference/MIGRATIONS.md)
+- [Release / E2E-Matrix](reference/RELEASE.md)
 
 ## Dokumentationskarte
 
@@ -46,6 +49,12 @@ Wenn du gezielt Kommandos nachschlagen willst:
 
 - [CLI-Referenz](reference/CLI.md)
   Knappes Nachschlagewerk fuer alle wichtigen CLI-Kommandos.
+- [Support-Matrix](reference/SUPPORT_MATRIX.md)
+  Offizielle Stable-, Advanced- und Experimental-Pfade.
+- [Migrationen](reference/MIGRATIONS.md)
+  Upgrade- und Migrationspfade fuer bestehende Installationen.
+- [Release / E2E-Matrix](reference/RELEASE.md)
+  Release-Smoke, E2E-Matrix und Ergebnisartefakte.
 
 ## Empfohlene Lesereihenfolge
 
@@ -55,6 +64,7 @@ Wenn du gezielt Kommandos nachschlagen willst:
 4. [Betrieb und Alltag](manuals/OPERATIONS.md)
 5. [Troubleshooting](manuals/TROUBLESHOOTING.md)
 6. [CLI-Referenz](reference/CLI.md)
+7. [Support-Matrix](reference/SUPPORT_MATRIX.md)
 
 ## Wichtige Begriffe
 

@@ -13,6 +13,13 @@ from datetime import datetime
 from pathlib import Path
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
 from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd
+from .provider_matrix import (
+    agent_execution_mode,
+    agents_for_role,
+    ordered_agent_names,
+    support_profile_for_roles,
+)
+from .release import APP_VERSION
 from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
 
@@ -344,17 +351,19 @@ def fallback_plan(requirements: str) -> str:
 
 
 def configured_agents(cfg: dict) -> list[str]:
-    agents = list(cfg.get('agents', {}).keys())
-    ordered = [n for n in ['claude', 'codex', 'minimax', 'zai'] if n in agents]
-    extras = [n for n in agents if n not in ordered]
-    return ordered + extras
+    return ordered_agent_names(list(cfg.get('agents', {}).keys()))
+
+
+def role_choices_for_agents(agents: dict) -> tuple[list[str], list[str], list[str]]:
+    names = ordered_agent_names(list(agents.keys()))
+    boss_choices = agents_for_role(names, 'boss')
+    coder_choices = agents_for_role(names, 'coder')
+    verifier_choices = agents_for_role(names, 'verifier')
+    return boss_choices, coder_choices, verifier_choices
 
 
 def role_validation_error(roles: dict, agents: dict) -> str | None:
-    names = set(agents.keys())
-    boss_choices = [n for n in ['claude', 'codex'] if n in names]
-    coder_choices = [n for n in ['codex', 'claude', 'zai'] if n in names]
-    verifier_choices = [n for n in ['minimax', 'claude'] if n in names]
+    boss_choices, coder_choices, verifier_choices = role_choices_for_agents(agents)
     boss = roles.get('boss')
     coder = roles.get('coder')
     verifier = roles.get('verifier')
@@ -368,6 +377,12 @@ def role_validation_error(roles: dict, agents: dict) -> str | None:
     if boss == coder == verifier:
         return 'all roles identical'
     return None
+
+
+def runtime_support_profile(cfg: dict) -> dict:
+    roles = cfg.get('roles', {})
+    fallback = str((cfg.get('fallbacks') or {}).get('coder') or '')
+    return support_profile_for_roles(roles, fallback)
 
 
 def ensure_boss_system_prompt(project_root: Path, roles: dict) -> Path:
@@ -418,6 +433,7 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
     return AgentSpec(
         name=agent_name,
         cmd=a['cmd'],
+        execution_mode=agent_execution_mode(agent_name),
         yolo_flags=yolo_flags,
         model=model,
         profile=a.get('profile', ''),
@@ -2554,7 +2570,8 @@ def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bo
 def export_config_bundle(path_str: str, with_secrets: bool = False) -> Path:
     target = Path(path_str).expanduser().resolve()
     bundle = {
-        'version': 1,
+        'version': 2,
+        'appVersion': APP_VERSION,
         'exportedAt': ts(),
         'config': load_cfg(),
         'state': get_state(),
@@ -2854,6 +2871,170 @@ def extract_json(text: str) -> dict | None:
             except Exception:
                 continue
     return None
+
+
+def _normalize_text_value(value: object, fallback: str = '') -> str:
+    if value is None:
+        return fallback
+    return str(value).replace('\x00', '').strip()
+
+
+def _normalize_text_list(values: object) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    normalized: list[str] = []
+    for value in values:
+        text = _normalize_text_value(value)
+        if text:
+            normalized.append(text)
+    return normalized
+
+
+def normalize_stage_payload(stage: str, payload: dict | None, loop: int = 0) -> dict | None:
+    if not isinstance(payload, dict):
+        return None
+    data = dict(payload)
+    if stage == 'init':
+        data['summary'] = _normalize_text_value(data.get('summary'))
+        data['project_name'] = _normalize_text_value(data.get('project_name'))
+        data['structure'] = _normalize_text_list(data.get('structure'))
+        plan_steps = []
+        for item in data.get('plan_steps') or []:
+            if isinstance(item, dict):
+                plan_steps.append(
+                    {
+                        'id': _normalize_text_value(item.get('id') or f'S{len(plan_steps) + 1}', f'S{len(plan_steps) + 1}'),
+                        'title': _normalize_text_value(item.get('title')),
+                        'goal': _normalize_text_value(item.get('goal')),
+                    }
+                )
+            else:
+                title = _normalize_text_value(item)
+                if title:
+                    plan_steps.append({'id': f'S{len(plan_steps) + 1}', 'title': title, 'goal': ''})
+        data['plan_steps'] = [item for item in plan_steps if item.get('title')]
+        data['init_commands'] = _normalize_text_list(data.get('init_commands'))
+        return data
+
+    if stage == 'dispatch':
+        data['loop'] = int(data.get('loop') or loop or 0)
+        status = _normalize_text_value(data.get('status')).lower()
+        if status == 'accepted':
+            status = 'done'
+        data['status'] = status
+        data['summary'] = _normalize_text_value(data.get('summary'))
+        data['goal'] = _normalize_text_value(data.get('goal'))
+        data['coder_prompt'] = _normalize_text_value(data.get('coder_prompt'))
+        data['verifier_focus'] = _normalize_text_list(data.get('verifier_focus'))
+        data['done_when'] = _normalize_text_list(data.get('done_when'))
+        data['notes'] = _normalize_text_value(data.get('notes'))
+        return data
+
+    if stage == 'coder':
+        data['loop'] = int(data.get('loop') or loop or 0)
+        status = _normalize_text_value(data.get('status')).lower()
+        if status == 'partial':
+            status = 'partial_success'
+        data['status'] = status
+        data['changes'] = _normalize_text_list(data.get('changes'))
+        data['tests'] = _normalize_text_list(data.get('tests'))
+        data['summary'] = _normalize_text_value(data.get('summary'))
+        data['notes'] = _normalize_text_value(data.get('notes'))
+        data['mkdirs'] = _normalize_text_list(data.get('mkdirs'))
+        file_writes = []
+        for item in data.get('file_writes') or []:
+            if not isinstance(item, dict):
+                continue
+            path = _normalize_text_value(item.get('path'))
+            if not path:
+                continue
+            file_writes.append({'path': path, 'content': str(item.get('content') or '')})
+        data['file_writes'] = file_writes
+        data['file_deletes'] = _normalize_text_list(data.get('file_deletes'))
+        return data
+
+    if stage == 'verifier':
+        data['loop'] = int(data.get('loop') or loop or 0)
+        data['status'] = _normalize_text_value(data.get('status')).lower()
+        data['must_fix'] = _normalize_text_list(data.get('must_fix'))
+        data['findings'] = _normalize_text_list(data.get('findings'))
+        data['risk_level'] = _normalize_text_value(data.get('risk_level'), 'medium').lower()
+        data['summary'] = _normalize_text_value(data.get('summary'))
+        return data
+
+    if stage == 'review':
+        data['loop'] = int(data.get('loop') or loop or 0)
+        data['status'] = _normalize_text_value(data.get('status')).lower()
+        decision = _normalize_text_value(data.get('decision'))
+        summary = _normalize_text_value(data.get('summary'))
+        data['summary'] = summary
+        data['decision'] = decision or summary
+        data['changes_required'] = _normalize_text_list(data.get('changes_required'))
+        data['next_goal'] = _normalize_text_value(data.get('next_goal'))
+        data['notes'] = _normalize_text_value(data.get('notes'))
+        return data
+    return data
+
+
+def validate_stage_payload(stage: str, payload: dict | None) -> list[str]:
+    if not isinstance(payload, dict):
+        return ['payload missing']
+    issues: list[str] = []
+    if stage == 'init':
+        if not payload.get('summary'):
+            issues.append('summary missing')
+        if not isinstance(payload.get('structure'), list):
+            issues.append('structure invalid')
+        if not isinstance(payload.get('plan_steps'), list):
+            issues.append('plan_steps invalid')
+        return issues
+
+    if stage == 'dispatch':
+        status = str(payload.get('status') or '').lower()
+        if status not in ('dispatch', 'done', 'blocked'):
+            issues.append(f'status invalid={status}')
+        if status == 'dispatch':
+            if not payload.get('goal'):
+                issues.append('goal missing')
+            if not payload.get('coder_prompt'):
+                issues.append('coder_prompt missing')
+            if not payload.get('done_when'):
+                issues.append('done_when missing')
+        if not payload.get('summary'):
+            issues.append('summary missing')
+        return issues
+
+    if stage == 'coder':
+        status = str(payload.get('status') or '').lower()
+        if status not in ('implemented', 'partial_success', 'blocked'):
+            issues.append(f'status invalid={status}')
+        structured = bool(payload.get('mkdirs') or payload.get('file_writes') or payload.get('file_deletes'))
+        if status == 'implemented' and not (payload.get('changes') or structured or payload.get('tests')):
+            issues.append('implemented without changes')
+        for item in payload.get('file_writes') or []:
+            if not isinstance(item, dict) or not item.get('path'):
+                issues.append('file_writes invalid')
+                break
+        return issues
+
+    if stage == 'verifier':
+        status = str(payload.get('status') or '').lower()
+        if status not in ('accepted', 'needs_fix', 'blocked'):
+            issues.append(f'status invalid={status}')
+        if str(payload.get('risk_level') or '').lower() not in ('low', 'medium', 'high'):
+            issues.append(f"risk_level invalid={payload.get('risk_level')}")
+        if not payload.get('summary'):
+            issues.append('summary missing')
+        return issues
+
+    if stage == 'review':
+        status = str(payload.get('status') or '').lower()
+        if status not in ('done', 'continue', 'blocked'):
+            issues.append(f'status invalid={status}')
+        if not payload.get('decision') and not payload.get('summary'):
+            issues.append('decision missing')
+        return issues
+    return issues
 
 
 def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path, protocol_existing: str) -> str:
@@ -3220,8 +3401,13 @@ def run_coder_with_fallback(
             phase = f'coder-loop-{loop}-attempt-{idx + 1}'
             watchdog_begin(project_root, name, phase, timeout, detail='Coder-Auftrag gestartet')
             raw = run_agent(agent, agent_prompt, project_root, timeout=timeout)
-            parsed = extract_json(raw)
-            reason = 'kein parsebares JSON' if not parsed else f"status={str(parsed.get('status', '')).lower() or '-'}"
+            parsed = normalize_stage_payload('coder', extract_json(raw), loop=loop)
+            validation = validate_stage_payload('coder', parsed)
+            if validation:
+                parsed = None
+                reason = 'ungueltiges coder-json: ' + ', '.join(validation[:4])
+            else:
+                reason = f"status={str((parsed or {}).get('status', '')).lower() or '-'}"
             policy = coder_recovery_policy(name, reason, idx + 1, len(attempts), parsed)
             if policy['action'] in ('accept', 'accept_partial'):
                 status = str(parsed.get('status', '')).lower() if parsed else ''
@@ -3346,8 +3532,9 @@ def run_verifier_with_retry(
         try:
             watchdog_begin(project_root, roles['verifier'], phase, timeout, detail='Verifier-Prüfung gestartet')
             raw = run_agent(verifier, prompt, project_root, timeout=timeout)
-            parsed = extract_json(raw)
-            if parsed:
+            parsed = normalize_stage_payload('verifier', extract_json(raw), loop=loop)
+            validation = validate_stage_payload('verifier', parsed)
+            if parsed and not validation:
                 watchdog_end(project_root, roles['verifier'], phase, str(parsed.get('status', 'accepted')).lower(), detail=str(parsed.get('summary', '')))
                 if idx > 1:
                     record_recovery_event(
@@ -3362,7 +3549,7 @@ def run_verifier_with_retry(
                     )
                 return raw, parsed
             last_raw, last_json = raw, parsed
-            last_error = 'Verifier lieferte kein parsebares JSON'
+            last_error = 'Verifier lieferte kein parsebares JSON' if not parsed else 'Verifier lieferte ungueltiges JSON: ' + ', '.join(validation[:4])
         except Exception as e:
             last_error = str(e).replace('\x00', '')
             if len(last_error) > 600:
@@ -3483,8 +3670,9 @@ def run_boss_stage_with_policy(
         try:
             watchdog_begin(project_root, boss_name, phase, timeout, detail=f'Boss-{stage} gestartet')
             raw = run_agent(boss, prompt, project_root, timeout=timeout)
-            parsed = extract_json(raw)
-            if parsed:
+            parsed = normalize_stage_payload(stage, extract_json(raw), loop=loop)
+            validation = validate_stage_payload(stage, parsed)
+            if parsed and not validation:
                 status = str(parsed.get('status', '')).lower() or 'ok'
                 watchdog_end(project_root, boss_name, phase, status, detail=str(parsed.get('summary', '') or parsed.get('decision', '')))
                 if attempt > 1:
@@ -3499,7 +3687,7 @@ def run_boss_stage_with_policy(
                         loop=loop,
                     )
                 return raw, parsed
-            last_detail = 'Boss lieferte kein parsebares JSON'
+            last_detail = 'Boss lieferte kein parsebares JSON' if not parsed else 'Boss lieferte ungueltiges JSON: ' + ', '.join(validation[:4])
             last_raw = raw
         except Exception as e:
             last_detail = str(e).replace('\x00', ' ')
@@ -4184,6 +4372,9 @@ def status() -> None:
     print_header('coder status')
     items=[(k, str(v)) for k,v in st.items()]
     print_kv('Session State', items if items else [('state','empty')])
+    print_kv('Version', [('app', APP_VERSION), ('configVersion', str(cfg.get('configVersion') or '-')), ('stateVersion', str(st.get('stateVersion') or get_state().get('stateVersion') or '-'))])
+    support = runtime_support_profile(cfg)
+    print_kv('Support Path', [('label', str(support.get('label') or '-')), ('status', str(support.get('status') or '-')), ('notes', '; '.join(support.get('notes') or []) or '-')])
     pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     if pr.exists():
         snap = supervisor_snapshot(pr, cfg=cfg, persist=True)
@@ -4243,7 +4434,7 @@ def agent_status(which: str, tail: int = 120) -> None:
 
 def classify_provider_issue(detail: str) -> str:
     low = detail.lower()
-    if 'missing minimax api key' in low or 'missing zai_api_key' in low:
+    if 'missing minimax api key' in low or re.search(r'missing [a-z0-9_]+api[_-]?key', low):
         return 'missing api key'
     if '401' in low or 'unauthorized' in low or 'invalid api key' in low:
         return 'authentication failed'
@@ -4265,7 +4456,7 @@ def classify_provider_issue(detail: str) -> str:
 
 
 def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
-    if agent.name not in ('minimax', 'zai'):
+    if agent.name not in ('minimax', 'zai', 'openrouter', 'kimi', 'grok', 'gemini') and not agent.provider_base_url:
         return True, 'n/a'
     try:
         out = run_agent(agent, 'Reply exactly: OK', workdir, timeout=60)
@@ -4284,7 +4475,7 @@ def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
         elif issue.startswith('invalid role.') or issue == 'all roles identical':
             hints.append('Rollen neu setzen: `coder config --wizard` und Boss/Coder/Verifier neu wählen.')
         elif issue.startswith('invalid fallback.coder='):
-            hints.append('Coder-Fallback korrigieren: `coder config --wizard` und `z.ai` nur als gültigen Fallback setzen.')
+            hints.append('Coder-Fallback korrigieren: `coder config --wizard` und nur einen anderen coder-capable Agenten als gültigen Fallback setzen.')
         elif issue.startswith('agent.') and issue.endswith('.cmd missing'):
             agent = issue.split('.')[1]
             hints.append(f'CLI für `{agent}` fehlt: `coder update --wizard` oder Agent in `coder config --wizard` neu einrichten.')
@@ -4303,12 +4494,24 @@ def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
                 hints.append('z.ai Zugang reparieren: `coder config --wizard` und API-Key im z.ai-Schritt neu setzen.')
             else:
                 hints.append('z.ai prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im z.ai-Schritt neu testen.')
+        elif issue.startswith('provider.openrouter '):
+            hints.append('OpenRouter prüfen: `coder config --wizard` und Repo-URL/API-Key/Modell im OpenRouter-Schritt neu testen.')
+        elif issue.startswith('provider.kimi '):
+            hints.append('Kimi prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im Kimi-Schritt neu testen.')
+        elif issue.startswith('provider.grok '):
+            hints.append('Grok prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im Grok-Schritt neu testen.')
+        elif issue.startswith('provider.gemini '):
+            hints.append('Gemini prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im Gemini-Schritt neu testen.')
         elif issue.startswith('watchdog.') and issue.endswith(' slow'):
             hints.append('Agent läuft auffällig langsam: `coder tui` prüfen, ggf. Auto-Recovery mit `E` oder CLI `coder recover` nutzen.')
         elif issue.startswith('watchdog.'):
             hints.append('Watchdog prüfen: `coder status` oder `coder tui`; bei hängendem Boss ggf. `coder stop` und danach `coder code` neu starten.')
         elif issue == 'supervisor pause requested':
             hints.append('Pause ist angefordert: auf sicheren Stage-Übergang warten oder danach mit `coder resume` bzw. in der TUI `e` fortsetzen.')
+        elif issue == 'support combination limited':
+            hints.append('Kombination ist als Advanced Path eingestuft: bevorzugt den Stable Path aus README/Support-Matrix verwenden.')
+        elif issue == 'support combination experimental':
+            hints.append('Kombination ist nur experimentell freigegeben: wenn möglich auf einen offiziellen Stable Path zurückwechseln.')
         elif issue.startswith('supervisor.recover suggest '):
             hints.append('Supervisor-Empfehlung ausführen: `coder recover` oder direkt in der TUI `E` für Auto-Recovery nutzen.')
         elif issue.startswith('config missing'):
@@ -4335,6 +4538,8 @@ def doctor_exit_code(issues: list[str], warnings: list[str]) -> int:
 def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> int:
     cfg = load_cfg()
     print('# coder doctor')
+    print(f'app.version: {APP_VERSION}')
+    print(f'config.version: {cfg.get("configVersion") or "-"}')
     issues: list[str] = []
     warnings: list[str] = []
     actions: list[str] = []
@@ -4360,9 +4565,16 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     roles = cfg.get('roles', {})
     for rk in ['boss','coder','verifier']:
         print(f'role.{rk}: {roles.get(rk)}')
+    support = runtime_support_profile(cfg)
+    print(f"support.path: {support.get('label') or '-'}")
+    print(f"support.status: {support.get('status') or '-'}")
     role_issue = role_validation_error(roles, cfg.get('agents', {}))
     if role_issue:
         issues.append(role_issue)
+    if support.get('status') == 'limited':
+        warnings.append('support combination limited')
+    elif support.get('status') == 'experimental':
+        warnings.append('support combination experimental')
     fallback_coder = cfg.get('fallbacks', {}).get('coder')
     print(f'fallback.coder: {fallback_coder or "-"}')
     if fallback_coder and fallback_coder not in cfg.get('agents', {}):
@@ -4624,10 +4836,10 @@ def main() -> None:
     if a.cmd == 'version':
         try:
             import subprocess as _sp
-            v = _sp.check_output(['git','rev-parse','--short','HEAD'], cwd=str(Path(__file__).resolve().parents[1]), text=True).strip()
+            sha = _sp.check_output(['git','rev-parse','--short','HEAD'], cwd=str(Path(__file__).resolve().parents[1]), text=True).strip()
         except Exception:
-            v = 'unknown'
-        print(f'coder version: {v}')
+            sha = 'unknown'
+        print(f'coder version: {APP_VERSION} ({sha})')
         return
     if a.cmd == 'completion':
         print(bash_completion_script(), end='')

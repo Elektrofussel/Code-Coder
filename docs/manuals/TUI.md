@@ -32,6 +32,7 @@ Sie ist ein Control Center fuer:
 Die Summary-Seite zeigt:
 - Projektstatus
 - Rollen
+- Support-Pfad (`Stable Path`, `Advanced Path`, `Experimental Path`)
 - aktuelle Aktivitaet
 - Boss-Status
 - Git-Status
@@ -117,6 +118,7 @@ Dort findest du:
 - Bedeutung der Panels
 - typische Arbeitsablaeufe
 - Hinweise zu `w`, `b`, `a` und `x`
+- Erklaerung der Support-Pfade und Recovery-Zustaende
 
 ## Git / Gitea in der TUI
 

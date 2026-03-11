@@ -29,6 +29,7 @@ coder logs -n 120
 - Rollen
 - Projekt-Root
 - aktuellen Zustand
+- Support Path
 - Boss-Session
 - Watchdog-Hinweise
 
@@ -116,6 +117,8 @@ Exit-Codes:
 - `1` Warnungen
 - `2` harte Fehler
 
+Zusätzlich zeigt `doctor`, ob die aktuelle Rollenkombination als `Stable Path`, `Advanced Path` oder `Experimental Path` eingestuft ist.
+
 ## Config exportieren und importieren
 
 Fuer mehrere Systeme:
@@ -130,6 +133,20 @@ coder config --import ~/coder-config.json --with-secrets
 Wichtig:
 - Export mit Secrets wie Zugangsdaten behandeln
 - ohne `--with-secrets` bleiben Ziel-Secrets unveraendert
+
+## Release-Smoketest
+
+Fuer einen reproduzierbaren Release-Check:
+
+```bash
+bash scripts/e2e_matrix.sh
+```
+
+Artefakte landen unter:
+
+```text
+.artifacts/e2e-matrix/latest/
+```
 
 ## Git / Gitea im Alltag
 

@@ -16,7 +16,16 @@ from pathlib import Path
 
 from .config import load_cfg, save_cfg
 from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
-from .provider_matrix import agent_default_cmd, agent_default_model, agent_models, provider_base_url
+from .provider_matrix import (
+    AGENT_CATALOG,
+    agent_default_cmd,
+    agent_default_model,
+    agent_models,
+    agents_for_role,
+    ordered_agent_names as ordered_provider_names,
+    provider_base_url,
+    support_profile_for_roles,
+)
 from .ui import print_header, print_agent_table, print_kv
 
 CODEX_CFG = Path.home() / '.codex' / 'config.toml'
@@ -24,6 +33,7 @@ ZAI_PROFILE = 'zai'
 SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 BASHRC_FILE = Path.home() / '.bashrc'
 CLAUDE_PERMISSION_MODES = ['bypassPermissions', 'default', 'acceptEdits', 'dontAsk', 'plan', 'auto']
+EXPERIMENTAL_PROVIDER_NAMES = ['openrouter', 'kimi', 'grok', 'gemini']
 
 
 def has_whiptail() -> bool:
@@ -508,6 +518,10 @@ def _persist_zai_provider(base: str, key: str, model: str) -> None:
     ensure_codex_provider_profile(ZAI_PROFILE, 'zai', base, 'ZAI_API_KEY', model)
 
 
+def _persist_openai_provider(env_key: str, key: str) -> None:
+    _persist_secret_lines([f'{env_key}='], [f'{env_key}={key}'])
+
+
 def _apply_pending_provider_actions(agents: dict) -> None:
     for data in agents.values():
         pending = data.pop('_pendingProvider', None)
@@ -518,6 +532,8 @@ def _apply_pending_provider_actions(agents: dict) -> None:
             _persist_minimax_provider(pending.get('base', ''), pending.get('key', ''))
         elif kind == 'zai':
             _persist_zai_provider(pending.get('base', ''), pending.get('key', ''), pending.get('model', agent_default_model('zai')))
+        elif kind == 'openai-provider':
+            _persist_openai_provider(str(pending.get('envKey', 'OPENAI_API_KEY')), pending.get('key', ''))
 
 
 def configure_claude_or_codex(name: str, cmd: str, login_cmd: str, probe_cmd: str, auto_install_cli: bool) -> dict:
@@ -646,6 +662,60 @@ def configure_zai_provider(codex_cmd: str, auto_install_cli: bool, persist: bool
     return st
 
 
+def configure_openai_provider(agent_name: str, persist: bool = True) -> dict:
+    entry = AGENT_CATALOG[agent_name]
+    cfg = load_cfg()
+    existing = cfg.get('agents', {}).get(agent_name, {})
+    base = ''
+    while not base.strip():
+        base = ask(f'{agent_name} base URL', existing.get('providerBaseUrl', provider_base_url(agent_name)))
+        if base.strip():
+            break
+        if not ask_yes_no(f'{agent_name} Base URL ist leer. Erneut eingeben?', True):
+            break
+    selectable = [item for item in agent_models(agent_name) if item]
+    if selectable:
+        model = choose_with_arrows(
+            f'{agent_name} Modell auswaehlen',
+            selectable,
+            cfg_model(agent_name, agent_default_model(agent_name)),
+        )
+    else:
+        model = ''
+        while not model.strip():
+            model = ask(f'{agent_name} model', cfg_model(agent_name, agent_default_model(agent_name)))
+            if model.strip():
+                break
+            if not ask_yes_no(f'{agent_name} Modell ist leer. Erneut eingeben?', True):
+                break
+    key = ''
+    while not key.strip():
+        key = ask_secret(f'{agent_name} API Key')
+        if key.strip():
+            break
+        if not ask_yes_no(f'{agent_name} API Key ist leer. Erneut eingeben?', True):
+            break
+
+    model = _maybe_probe_openai_provider(agent_name, model, base, key)
+    result = {
+        'mode': 'openai_provider',
+        'cmd': entry.default_cmd,
+        'model': model,
+        'available': shutil.which(entry.default_cmd) is not None if entry.default_cmd else True,
+        'oauthReady': bool(key.strip()),
+        'providerConfigured': bool(key.strip()),
+        'providerBaseUrl': base,
+        'providerKeySource': str(SECRETS_FILE),
+        'providerEnvKey': entry.provider_env_key,
+        'authProbeLast': 'configured' if key.strip() else f'missing {entry.provider_env_key}',
+    }
+    if persist:
+        _persist_openai_provider(entry.provider_env_key, key)
+    else:
+        result['_pendingProvider'] = {'kind': 'openai-provider', 'envKey': entry.provider_env_key, 'key': key}
+    return result
+
+
 def write_boss_role_brief(workspace: Path, boss: str, coder: str, verifier: str) -> Path:
     p = workspace / '.coder' / 'BOSS_ROLE.md'
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -733,6 +803,24 @@ def _filter_secrets(prefixes: list[str]) -> None:
         SECRETS_FILE.unlink(missing_ok=True)
 
 
+def _secret_label_for_agent(agent_name: str) -> str:
+    if agent_name == 'minimax':
+        return 'MINIMAX_*'
+    entry = AGENT_CATALOG.get(agent_name)
+    if entry and entry.provider_env_key:
+        return entry.provider_env_key
+    return f'{agent_name.upper()}_*'
+
+
+def _secret_prefixes_for_agent(agent_name: str) -> list[str]:
+    if agent_name == 'minimax':
+        return ['MINIMAX_']
+    entry = AGENT_CATALOG.get(agent_name)
+    if entry and entry.provider_env_key:
+        return [f'{entry.provider_env_key}=']
+    return [f'{agent_name.upper()}_']
+
+
 def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_zai: bool) -> None:
     if 'claude' in agents:
         agents['claude']['loginHint'] = login_hint('claude', claude_cmd)
@@ -742,15 +830,16 @@ def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_za
         agents['codex']['authMethod'] = {'kind': 'oauth_or_device_code'}
     if 'minimax' in agents:
         agents['minimax']['authMethod'] = {'kind': 'claude_provider_baseurl'}
-    if enable_zai and 'zai' in agents:
-        agents['zai']['authMethod'] = {'kind': 'openai_compatible_provider'}
+    for agent_name in ['zai', *EXPERIMENTAL_PROVIDER_NAMES]:
+        if agent_name in agents:
+            agents[agent_name]['authMethod'] = {'kind': 'openai_compatible_provider'}
 
 
 def _role_choices(agents: dict) -> tuple[list[str], list[str], list[str]]:
-    names = set(agents.keys())
-    boss_choices = [n for n in ['claude', 'codex'] if n in names]
-    coder_choices = [n for n in ['codex', 'claude', 'zai'] if n in names]
-    verifier_choices = [n for n in ['minimax', 'claude'] if n in names]
+    names = _ordered_agent_names(set(agents.keys()))
+    boss_choices = agents_for_role(names, 'boss')
+    coder_choices = agents_for_role(names, 'coder')
+    verifier_choices = agents_for_role(names, 'verifier')
     return boss_choices, coder_choices, verifier_choices
 
 
@@ -769,6 +858,20 @@ def _validate_roles(roles: dict, agents: dict) -> str | None:
     if boss == coder == verifier:
         return 'Boss, Coder und Verifier dürfen nicht alle identisch sein.'
     return None
+
+
+def _fallback_choices(agents: dict, coder: str) -> list[str]:
+    coder_choices = _role_choices(agents)[1]
+    return ['-'] + [name for name in coder_choices if name and name != coder]
+
+
+def _support_profile_rows(roles: dict, fallback: str) -> list[tuple[str, str]]:
+    profile = support_profile_for_roles(roles, fallback if fallback != '-' else '')
+    return [
+        ('Support Path', str(profile.get('label') or '-')),
+        ('Support Status', str(profile.get('status') or '-')),
+        ('Support Notes', '; '.join(profile.get('notes') or []) or '-'),
+    ]
 
 
 def _choose_roles(agents: dict, current_roles: dict) -> dict:
@@ -842,7 +945,7 @@ def _extract_completion_text(value) -> str:
     return ''
 
 
-def _test_zai_model(base_url: str, api_key: str, model: str) -> tuple[bool, int | None, str]:
+def _test_openai_provider_model(base_url: str, api_key: str, model: str) -> tuple[bool, int | None, str]:
     url = base_url.rstrip('/') + '/chat/completions'
     payload = {
         'model': model,
@@ -893,6 +996,10 @@ def _test_zai_model(base_url: str, api_key: str, model: str) -> tuple[bool, int 
         return False, None, str(e)
 
 
+def _test_zai_model(base_url: str, api_key: str, model: str) -> tuple[bool, int | None, str]:
+    return _test_openai_provider_model(base_url, api_key, model)
+
+
 def _maybe_probe_minimax(model: str, base_url: str, api_key: str, cmd: str = 'claude') -> None:
     if not api_key.strip():
         return
@@ -926,6 +1033,19 @@ def _maybe_probe_zai(model: str, base_url: str, api_key: str) -> str:
                 print(f'z.ai Fallback-Modell erfolgreich: {retry}')
                 return retry
             print(f'z.ai Fallback-Modell fehlgeschlagen: model={retry} status={status2 or "-"}\n{detail2}')
+    return model
+
+
+def _maybe_probe_openai_provider(label: str, model: str, base_url: str, api_key: str) -> str:
+    if not api_key.strip():
+        return model
+    if not ask_yes_no(f'{label} Modell {model or "-"} jetzt testen?', True):
+        return model
+    ok, status, detail = _test_openai_provider_model(base_url, api_key, model)
+    if ok:
+        print(f'{label} Modelltest erfolgreich: {model}')
+        return model
+    print(f'{label} Modelltest fehlgeschlagen: model={model or "-"} status={status or "-"}\n{detail}')
     return model
 
 
@@ -1016,12 +1136,21 @@ def _remove_agent_from_cfg(cfg: dict, agent_name: str) -> dict:
     agents = dict(cfg.get('agents', {}))
     agents.pop(agent_name, None)
     roles = dict(cfg.get('roles', {}))
-    replacements = [n for n in ['claude', 'codex', 'minimax'] if n in agents]
+    boss_choices, coder_choices, verifier_choices = _role_choices(agents)
+    choices_map = {
+        'boss': boss_choices,
+        'coder': coder_choices,
+        'verifier': verifier_choices,
+    }
+    defaults = {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}
     for role_name, current in list(roles.items()):
         if current == agent_name:
-            roles[role_name] = replacements[0] if replacements else ''
-    if cfg.get('fallbacks', {}).get('coder') == agent_name:
-        cfg['fallbacks'] = {}
+            available = choices_map.get(role_name, [])
+            preferred = defaults.get(role_name, '')
+            roles[role_name] = preferred if preferred in available else (available[0] if available else '')
+    valid_fallbacks = [name for name in coder_choices if name and name != roles.get('coder')]
+    current_fallback = str(cfg.get('fallbacks', {}).get('coder') or '')
+    cfg['fallbacks'] = {'coder': current_fallback} if current_fallback in valid_fallbacks else {}
     cfg['agents'] = agents
     cfg['roles'] = roles
     return cfg
@@ -1032,9 +1161,7 @@ def _has_existing_setup(cfg: dict) -> bool:
 
 
 def _ordered_agent_names(names: set[str]) -> list[str]:
-    ordered = [n for n in ['claude', 'codex', 'minimax', 'zai'] if n in names]
-    extras = [n for n in sorted(names) if n not in ordered]
-    return ordered + extras
+    return ordered_provider_names(names)
 
 
 def _agent_summary(name: str, data: dict) -> str:
@@ -1092,6 +1219,8 @@ def _preview_config_changes(
     after_fallback = after.get('fallbacks', {}).get('coder', '-')
     if before_fallback != after_fallback or 'roles' in touched:
         rows.append(('Coder Fallback', f'{before_fallback} -> {after_fallback}'))
+        profile = support_profile_for_roles(after.get('roles', {}), after_fallback if after_fallback != '-' else '')
+        rows.append(('Support Path', f"{profile.get('label') or '-'} ({profile.get('status') or '-'})"))
 
     for label in secret_updates or []:
         rows.append((f'Secret {label}', 'neu setzen/aktualisieren'))
@@ -1186,11 +1315,11 @@ def _save_config_after_preview(
         print('Abgebrochen.')
         return False
 
-    if 'minimax' not in agents:
-        _filter_secrets(['MINIMAX_'])
-    if 'zai' not in agents:
-        _filter_secrets(['ZAI_'])
-        _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
+    for agent_name in ['minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES]:
+        if agent_name not in agents:
+            _filter_secrets(_secret_prefixes_for_agent(agent_name))
+            if agent_name == 'zai':
+                _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
     _apply_pending_provider_actions(agents)
     save_cfg(next_cfg)
     completion_paths = _install_bash_completion()
@@ -1225,6 +1354,17 @@ def _run_strict_agent_recovery(
         if 'zai' in required_agents and 'zai' in strict_agents and not agents['zai'].get('oauthReady'):
             print("\n→ z.ai ist als Fallback aktiviert und im Strict Mode Pflicht. Bitte eingeben:")
             agents['zai'] = configure_zai_provider(codex_cmd, auto_agents)
+            continue
+        missing_provider = next(
+            (
+                name for name in strict_agents
+                if name in EXPERIMENTAL_PROVIDER_NAMES and not agents[name].get('oauthReady')
+            ),
+            '',
+        )
+        if missing_provider:
+            print(f"\n→ {missing_provider} ist für die aktive Rollen-/Fallback-Konfiguration im Strict Mode Pflicht. Bitte eingeben:")
+            agents[missing_provider] = configure_openai_provider(missing_provider)
             continue
         if ask_yes_no('Erneut versuchen?', True):
             continue
@@ -1320,10 +1460,7 @@ def run_uninstall_wizard() -> None:
             cfg = _remove_agent_from_cfg(cfg, agent_name)
             save_cfg(cfg)
         if 'secrets' in selected:
-            if agent_name == 'minimax':
-                _filter_secrets(['MINIMAX_'])
-            if agent_name == 'zai':
-                _filter_secrets(['ZAI_'])
+            _filter_secrets(_secret_prefixes_for_agent(agent_name))
         if 'profile' in selected and agent_name == 'zai':
             _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
         if 'cli' in selected and shutil.which('npm'):
@@ -1424,6 +1561,10 @@ def run_config_wizard(strict: bool = True) -> None:
     codex_enabled = ask_yes_no('Codex Agent aktiv halten/einrichten?', 'codex' in cfg.get('agents', {}))
     minimax_enabled = ask_yes_no('MiniMax Agent aktiv halten/einrichten?', 'minimax' in cfg.get('agents', {}))
     zai_enabled = ask_yes_no('z.ai Agent aktiv halten/einrichten?', 'zai' in cfg.get('agents', {}))
+    experimental_enabled = {
+        name: ask_yes_no(f'{name} Agent aktiv halten/einrichten?', name in cfg.get('agents', {}))
+        for name in EXPERIMENTAL_PROVIDER_NAMES
+    }
 
     claude_cmd = cfg.get('agents', {}).get('claude', {}).get('cmd', agent_default_cmd('claude'))
     codex_cmd = cfg.get('agents', {}).get('codex', {}).get('cmd', agent_default_cmd('codex'))
@@ -1464,20 +1605,28 @@ def run_config_wizard(strict: bool = True) -> None:
         agents['minimax'] = {'yoloFlags': ''}
         print('\n--- MiniMax setup ---')
         agents['minimax'].update(configure_minimax_provider(persist=False))
-        secret_updates.append('MINIMAX_*')
+        secret_updates.append(_secret_label_for_agent('minimax'))
     else:
-        secret_removals.append('MINIMAX_*')
+        secret_removals.append(_secret_label_for_agent('minimax'))
 
     if zai_enabled:
         print('\n--- z.ai setup ---')
         agents['zai'] = configure_zai_provider(codex_cmd, auto_agents, persist=False)
-        secret_updates.append('ZAI_API_KEY')
+        secret_updates.append(_secret_label_for_agent('zai'))
     else:
-        secret_removals.append('ZAI_*')
+        secret_removals.append(_secret_label_for_agent('zai'))
+
+    for agent_name in EXPERIMENTAL_PROVIDER_NAMES:
+        if experimental_enabled[agent_name]:
+            print(f'\n--- {agent_name} setup ---')
+            agents[agent_name] = configure_openai_provider(agent_name, persist=False)
+            secret_updates.append(_secret_label_for_agent(agent_name))
+        else:
+            secret_removals.append(_secret_label_for_agent(agent_name))
 
     roles = _choose_roles(agents, cfg.get('roles', {}))
     coder = roles['coder']
-    fallback_choices = ['-'] + [n for n in ['zai'] if n in agents and n != coder]
+    fallback_choices = _fallback_choices(agents, coder)
     fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
     fallback = choose('Coder Fallback', fallback_choices, _choice_default(fallback_choices, fallback_default, '-'))
     fallbacks = {'coder': fallback} if fallback != '-' else {}
@@ -1497,16 +1646,15 @@ def run_config_wizard(strict: bool = True) -> None:
         roles,
         workspace,
         'Config Preview',
-        {'workspace', 'roles', 'claude', 'codex', 'minimax', 'zai'},
+        {'workspace', 'roles', 'claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES},
         secret_updates,
         secret_removals,
         'Config Summary',
-        [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))],
+        [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-')), *_support_profile_rows(roles, fallbacks.get('coder', '-'))],
     ):
         return
 
-    required_agents = ['claude', 'codex', 'minimax']
-    required = [n for n in required_agents if n in agents]
+    required = [n for n in _ordered_agent_names({roles['boss'], roles['coder'], roles['verifier'], fallbacks.get('coder', '')}) if n]
     if strict and any(not agents[n].get('oauthReady') for n in required):
         raise SystemExit('STRICT MODE: mindestens ein aktiver Agent ist nicht bereit.')
 
@@ -1530,6 +1678,10 @@ def run_wizard(strict: bool = True) -> None:
                     ('codex', 'Codex Agent'),
                     ('minimax', 'MiniMax Agent'),
                     ('zai', 'z.ai Agent'),
+                    ('openrouter', 'OpenRouter Agent'),
+                    ('kimi', 'Kimi Agent'),
+                    ('grok', 'Grok Agent'),
+                    ('gemini', 'Gemini Agent'),
                     ('roles', 'Rollen und Coder-Fallback'),
                 ],
                 [],
@@ -1551,7 +1703,11 @@ def run_wizard(strict: bool = True) -> None:
     run_basics = (not edit_mode) or ('basics' in selected_sections)
     run_workspace = (not edit_mode) or ('workspace' in selected_sections)
     run_role_editor = (not edit_mode) or ('roles' in selected_sections)
-    selected_agent_sections = {name for name in ['claude', 'codex', 'minimax', 'zai'] if (not edit_mode) or (name in selected_sections)}
+    selected_agent_sections = {
+        name
+        for name in ['claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES]
+        if (not edit_mode) or (name in selected_sections)
+    }
     auto_basics = True
     if run_basics:
         auto_basics = ask_yes_no('Fehlende Basis-Tools automatisch installieren?', True)
@@ -1622,10 +1778,10 @@ def run_wizard(strict: bool = True) -> None:
             agents['minimax'] = {'yoloFlags': ''}
             print('\n--- MiniMax setup ---')
             agents['minimax'].update(configure_minimax_provider(persist=False))
-            secret_updates.append('MINIMAX_*')
+            secret_updates.append(_secret_label_for_agent('minimax'))
         else:
             agents.pop('minimax', None)
-            secret_removals.append('MINIMAX_*')
+            secret_removals.append(_secret_label_for_agent('minimax'))
 
     if 'zai' in selected_agent_sections:
         print('\n--- z.ai setup ---')
@@ -1633,10 +1789,25 @@ def run_wizard(strict: bool = True) -> None:
         zai_enabled = ask_yes_no(prompt, bool(cfg.get('fallbacks', {}).get('coder') == 'zai' or 'zai' in cfg.get('agents', {})))
         if zai_enabled:
             agents['zai'] = configure_zai_provider(codex_cmd, auto_agents, persist=False)
-            secret_updates.append('ZAI_API_KEY')
+            secret_updates.append(_secret_label_for_agent('zai'))
         else:
             agents.pop('zai', None)
-            secret_removals.append('ZAI_*')
+            secret_removals.append(_secret_label_for_agent('zai'))
+
+    for agent_name in EXPERIMENTAL_PROVIDER_NAMES:
+        if agent_name not in selected_agent_sections:
+            continue
+        enabled = ask_yes_no(
+            f'{agent_name} Agent aktiv halten/einrichten?',
+            agent_name in agents if edit_mode else False,
+        )
+        if enabled:
+            print(f'\n--- {agent_name} setup ---')
+            agents[agent_name] = configure_openai_provider(agent_name, persist=False)
+            secret_updates.append(_secret_label_for_agent(agent_name))
+        else:
+            agents.pop(agent_name, None)
+            secret_removals.append(_secret_label_for_agent(agent_name))
 
     if not selected_agent_sections and not agents:
         raise SystemExit('Keine Agenten konfiguriert. Bitte mindestens einen Agenten aktivieren.')
@@ -1652,27 +1823,33 @@ def run_wizard(strict: bool = True) -> None:
             print('\n--- Rollen ---')
             roles = _choose_roles(agents, roles)
 
-    # strict recovery loop, especially for minimax key
-    enable_zai = 'zai' in agents
-    required_agents = ['claude', 'codex', 'minimax'] + (['zai'] if enable_zai else [])
-    strict_agents = required_agents if not edit_mode else [n for n in required_agents if n in selected_agent_sections]
-    if strict and strict_agents:
-        _run_strict_agent_recovery(agents, strict_agents, required_agents, codex_cmd, auto_agents)
-
-    _set_agent_metadata(agents, claude_cmd, codex_cmd, enable_zai)
+    _set_agent_metadata(agents, claude_cmd, codex_cmd, 'zai' in agents)
 
     if run_role_editor:
-        fallback_choices = ['-'] + [n for n in ['zai'] if n in agents and n != roles['coder']]
+        fallback_choices = _fallback_choices(agents, roles['coder'])
         fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
         fallback = choose('Coder Fallback', fallback_choices, _choice_default(fallback_choices, fallback_default, '-'))
         fallbacks = {'coder': fallback} if fallback != '-' else {}
     else:
         fallback = cfg.get('fallbacks', {}).get('coder', '')
-        valid_fallbacks = [n for n in ['zai'] if n in agents and n != roles.get('coder')]
+        valid_fallbacks = [n for n in _role_choices(agents)[1] if n in agents and n != roles.get('coder')]
         fallbacks = {'coder': fallback} if fallback in valid_fallbacks else {}
+
+    required_agents = [
+        name
+        for name in _ordered_agent_names({roles.get('boss', ''), roles.get('coder', ''), roles.get('verifier', ''), fallbacks.get('coder', '')})
+        if name in agents
+    ]
+    strict_agents = required_agents if not edit_mode else [n for n in required_agents if n in selected_agent_sections or 'roles' in selected_sections]
+    if strict and strict_agents and any(not agents[n].get('oauthReady') for n in strict_agents):
+        _run_strict_agent_recovery(agents, strict_agents, required_agents, codex_cmd, auto_agents)
+        roles = _choose_roles(agents, roles) if _validate_roles(roles, agents) else roles
+        fallback_choices = _fallback_choices(agents, roles['coder'])
+        current_fallback = fallbacks.get('coder', '')
+        fallbacks = {'coder': current_fallback} if current_fallback and current_fallback in fallback_choices else {}
     next_cfg = json.loads(json.dumps(cfg))
     next_cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
-    preview_sections = set(selected_sections) if edit_mode else {'basics', 'workspace', 'claude', 'codex', 'minimax', 'zai', 'roles'}
+    preview_sections = set(selected_sections) if edit_mode else {'basics', 'workspace', 'claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES, 'roles'}
     if not _save_config_after_preview(
         before_cfg,
         next_cfg,
@@ -1684,11 +1861,16 @@ def run_wizard(strict: bool = True) -> None:
         secret_updates,
         secret_removals,
         'Setup Summary',
-        [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-'))],
+        [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-')), *_support_profile_rows(roles, fallbacks.get('coder', '-'))],
     ):
         return
 
-    all_ready = all(agents[n].get('oauthReady') for n in required_agents)
+    final_active_agents = [
+        name
+        for name in _ordered_agent_names({roles.get('boss', ''), roles.get('coder', ''), roles.get('verifier', ''), fallbacks.get('coder', '')})
+        if name in agents
+    ]
+    all_ready = all(agents[n].get('oauthReady') for n in final_active_agents)
     if all_ready:
         print('\n✅ Setup complete.')
     else:

@@ -2,6 +2,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .provider_matrix import (
+    AGENT_CATALOG,
+    agent_default_cmd,
+    agent_default_model,
+    agents_for_role,
+    ordered_agent_names,
+)
+from .release import APP_VERSION, CONFIG_VERSION, STATE_VERSION
+
 BASE = Path.home() / '.coder'
 CFG = BASE / 'config.json'
 LOG = BASE / 'runs.log'
@@ -12,14 +21,97 @@ def ensure() -> None:
     BASE.mkdir(parents=True, exist_ok=True)
 
 
+def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
+    data = dict(cfg or {})
+    changed = False
+    agents = data.get('agents')
+    if not isinstance(agents, dict):
+        agents = {}
+        data['agents'] = agents
+        changed = True
+    roles = data.get('roles')
+    if not isinstance(roles, dict):
+        roles = {}
+        data['roles'] = roles
+        changed = True
+    fallbacks = data.get('fallbacks')
+    if not isinstance(fallbacks, dict):
+        fallbacks = {}
+        data['fallbacks'] = fallbacks
+        changed = True
+
+    for name, entry in list(agents.items()):
+        if not isinstance(entry, dict):
+            agents[name] = {'cmd': agent_default_cmd(name)} if name in AGENT_CATALOG else {}
+            entry = agents[name]
+            changed = True
+        if name in AGENT_CATALOG:
+            if not entry.get('cmd'):
+                entry['cmd'] = agent_default_cmd(name)
+                changed = True
+            if 'model' not in entry:
+                entry['model'] = agent_default_model(name)
+                changed = True
+
+    available_agents = ordered_agent_names(list(agents.keys()))
+    defaults = {
+        'boss': 'claude',
+        'coder': 'codex',
+        'verifier': 'minimax',
+    }
+    for role_key in ('boss', 'coder', 'verifier'):
+        current = str(roles.get(role_key) or '')
+        choices = agents_for_role(available_agents, role_key)
+        preferred = defaults[role_key]
+        if current not in choices:
+            replacement = preferred if preferred in choices else (choices[0] if choices else '')
+            if roles.get(role_key) != replacement:
+                roles[role_key] = replacement
+                changed = True
+
+    fallback = str(fallbacks.get('coder') or '')
+    valid_fallbacks = [name for name in agents_for_role(available_agents, 'coder') if name != roles.get('coder')]
+    if fallback and fallback not in valid_fallbacks:
+        fallbacks.pop('coder', None)
+        changed = True
+
+    config_version = int(data.get('configVersion') or 0)
+    if config_version != CONFIG_VERSION:
+        data['configVersion'] = CONFIG_VERSION
+        changed = True
+    if data.get('appVersion') != APP_VERSION:
+        data['appVersion'] = APP_VERSION
+        changed = True
+    return data, changed
+
+
+def _migrate_state(state: dict) -> tuple[dict, bool]:
+    data = dict(state or {})
+    changed = False
+    if int(data.get('stateVersion') or 0) != STATE_VERSION:
+        data['stateVersion'] = STATE_VERSION
+        changed = True
+    if data.get('appVersion') != APP_VERSION:
+        data['appVersion'] = APP_VERSION
+        changed = True
+    return data, changed
+
+
 def load_cfg() -> dict:
     ensure()
-    return json.loads(CFG.read_text(encoding='utf-8')) if CFG.exists() else {}
+    if not CFG.exists():
+        return {}
+    raw = json.loads(CFG.read_text(encoding='utf-8'))
+    data, changed = _migrate_cfg(raw if isinstance(raw, dict) else {})
+    if changed:
+        save_cfg(data)
+    return data
 
 
 def save_cfg(cfg: dict) -> None:
     ensure()
-    CFG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding='utf-8')
+    data, _ = _migrate_cfg(cfg if isinstance(cfg, dict) else {})
+    CFG.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
 def append_log(line: str) -> None:
@@ -30,9 +122,16 @@ def append_log(line: str) -> None:
 
 def set_state(st: dict) -> None:
     ensure()
-    STATE.write_text(json.dumps(st, indent=2, ensure_ascii=False), encoding='utf-8')
+    data, _ = _migrate_state(st if isinstance(st, dict) else {})
+    STATE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
 def get_state() -> dict:
     ensure()
-    return json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {}
+    if not STATE.exists():
+        return {}
+    raw = json.loads(STATE.read_text(encoding='utf-8'))
+    data, changed = _migrate_state(raw if isinstance(raw, dict) else {})
+    if changed:
+        set_state(data)
+    return data

@@ -692,9 +692,16 @@ def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
 def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     snap = _pipeline_snapshot(project_root, cfg, state)
     watchdog = _watchdog_snapshot(project_root)
+    support = {'label': '-', 'status': '-'}
+    try:
+        from .orchestrator import runtime_support_profile
+        support = runtime_support_profile(cfg)
+    except Exception:
+        pass
     txt = Text()
     txt.append('Projektstatus\n', style='bold cyan')
     txt.append(f"State: {snap['state']}\n", style='green' if snap['state'] in ('done', 'idle') else ('red' if snap['state'] == 'blocked' else 'yellow'))
+    txt.append(f"Support: {support.get('label', '-')} ({support.get('status', '-')})\n", style='dim')
     txt.append(f"Aktiv: {snap['activity']}\n")
     txt.append(f"Loop: {snap['loop'] or '-'}\n")
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
@@ -797,7 +804,7 @@ def _agent_table(cfg: dict) -> Table:
     fallback = cfg.get("fallbacks", {}).get("coder")
     if fallback:
         role_map.setdefault(fallback, "coder-fallback")
-    names = [n for n in ["claude", "codex", "minimax", "zai"] if n in cfg.get("agents", {})]
+    names = [n for n in ["claude", "codex", "minimax", "zai", "openrouter", "kimi", "grok", "gemini"] if n in cfg.get("agents", {})]
     names += [n for n in cfg.get("agents", {}) if n not in names]
     for n in names:
         a = cfg.get("agents", {}).get(n, {})
@@ -853,6 +860,7 @@ def _help_panel() -> Panel:
     txt.append('- Boss: Status der tmux-Boss-Session\n')
     txt.append('- Actions: wichtigste Projektbefehle direkt aus der TUI\n')
     txt.append('- Git: Repo-Status und Gitea-Steuerung\n')
+    txt.append('- Stable/Advanced/Experimental Path: Support-Einstufung der aktiven Rollenkombination\n')
     txt.append('- Seite 1: Coder / Verifier / Protocol als lesbare Human-View\n')
     txt.append('- Seite 2: Boss / Coder / Verifier als Live-Monitor\n')
     txt.append('- Seite 3: Dateien / Diff / Artefakte zur Review der letzten Aenderungen\n')
@@ -926,6 +934,12 @@ def _read_key(fd: int) -> str:
 def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     roles = cfg.get('roles', {})
     fallback = cfg.get('fallbacks', {}).get('coder', '-')
+    support = {'label': '-', 'status': '-'}
+    try:
+        from .orchestrator import runtime_support_profile
+        support = runtime_support_profile(cfg)
+    except Exception:
+        pass
     t = Table(box=box.MINIMAL, show_header=False, expand=True)
     t.add_column('Key', style='bold', no_wrap=True, width=10)
     t.add_column('Value', overflow='fold')
@@ -936,6 +950,7 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     t.add_row('Verifier', str(roles.get('verifier', '-')))
     if fallback != '-':
         t.add_row('Fallback', str(fallback))
+    t.add_row('Support', f"{support.get('label', '-')} ({support.get('status', '-')})")
     if state.get('runId'):
         t.add_row('Run', str(state.get('runId')))
     return t

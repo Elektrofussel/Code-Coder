@@ -52,6 +52,7 @@ Gegenmassnahmen:
 - `coder config --wizard`
 - Login oder API-Key neu setzen
 - Modell wechseln
+- pruefen, ob du auf einem `Experimental Path` unterwegs bist
 
 ## `z.ai` oder `MiniMax` Modelltest scheitert
 
@@ -65,6 +66,11 @@ Typischer Fall bei `z.ai`:
 - `glm-5` ist tarifseitig nicht freigeschaltet
 - auf `glm-4.7` wechseln
 
+Bei experimentellen Providern wie `openrouter`, `kimi`, `grok` oder `gemini` ist die haeufigste Ursache:
+- falsche Base URL
+- falsches Modell
+- leerer oder ungueltiger API-Key
+
 ## TUI flackert oder wirkt komisch
 
 Hilfreich:
@@ -72,6 +78,7 @@ Hilfreich:
 - alte Shell schliessen und neue oeffnen
 - `coder status`
 - `coder stop`
+- auf der Summary-Seite den `Support Path` und die Recovery-Hinweise pruefen
 
 Wichtig:
 - `w` startet den kompletten Code-Lauf

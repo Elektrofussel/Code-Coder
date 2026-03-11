@@ -47,7 +47,10 @@ from coder.orchestrator import (
     record_resume_checkpoint,
     record_recovery_event,
     request_pause_run,
+    runtime_support_profile,
     verifier_recovery_policy,
+    validate_stage_payload,
+    normalize_stage_payload,
     watchdog_snapshot,
     workspace_snapshot_text,
     global_warmup_dir,
@@ -113,10 +116,29 @@ class OrchestratorHelpersTest(TestCase):
         agents = {'claude': {}, 'zai': {}, 'minimax': {}}
         self.assertIsNone(role_validation_error(roles, agents))
 
+    def test_runtime_support_profile_marks_stable_path(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'fallbacks': {'coder': 'zai'},
+        }
+        support = runtime_support_profile(cfg)
+        self.assertEqual(support['status'], 'stable')
+        self.assertEqual(support['label'], 'Stable Path')
+
     def test_role_validation_rejects_invalid_verifier(self) -> None:
         roles = {'boss': 'claude', 'coder': 'codex', 'verifier': 'codex'}
         agents = {'claude': {}, 'codex': {}}
         self.assertEqual(role_validation_error(roles, agents), 'invalid role.verifier=codex')
+
+    def test_validate_stage_payload_rejects_empty_dispatch(self) -> None:
+        payload = normalize_stage_payload('dispatch', {'status': 'dispatch', 'summary': 'x'}, loop=2)
+        issues = validate_stage_payload('dispatch', payload)
+        self.assertIn('goal missing', issues)
+        self.assertIn('coder_prompt missing', issues)
+
+    def test_normalize_stage_payload_backfills_verifier_risk(self) -> None:
+        payload = normalize_stage_payload('verifier', {'status': 'accepted', 'summary': 'ok'}, loop=1)
+        self.assertEqual(payload['risk_level'], 'medium')
 
     def test_extract_json_repairs_multiline_string_values(self) -> None:
         text = """Now I have a clear picture.

@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from coder.wizard import (
+    _fallback_choices,
     _install_bash_completion,
     _guarded_delete_path,
     _has_existing_setup,
@@ -38,6 +39,15 @@ class WizardHelpersTest(unittest.TestCase):
         agents = {'claude': {}, 'zai': {}, 'minimax': {}}
         roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}
         self.assertIsNone(_validate_roles(roles, agents))
+
+    def test_validate_roles_allows_experimental_provider_as_verifier(self) -> None:
+        agents = {'claude': {}, 'codex': {}, 'openrouter': {}}
+        roles = {'boss': 'claude', 'coder': 'codex', 'verifier': 'openrouter'}
+        self.assertIsNone(_validate_roles(roles, agents))
+
+    def test_fallback_choices_include_any_other_coder_capability(self) -> None:
+        agents = {'claude': {}, 'codex': {}, 'zai': {}, 'openrouter': {}}
+        self.assertEqual(_fallback_choices(agents, 'codex'), ['-', 'claude', 'zai', 'openrouter'])
 
     def test_preview_config_changes_lists_roles_agents_and_secrets(self) -> None:
         before = {
