@@ -537,6 +537,73 @@ def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: 
     return '\n'.join(rows) if rows else '(keine Projektdateien gefunden)'
 
 
+def focused_file_status_text(project_root: Path, paths: list[str], limit: int = 8) -> str:
+    if not paths:
+        return '(keine Fokus-Dateien erkannt)'
+    rows: list[str] = []
+    for rel_text in paths[:limit]:
+        path = (project_root / rel_text).resolve()
+        try:
+            rel = path.relative_to(project_root)
+        except ValueError:
+            continue
+        if path.exists() and path.is_file():
+            try:
+                size = path.stat().st_size
+            except Exception:
+                size = 0
+            rows.append(f'- {rel} | exists=yes | size={size}')
+        else:
+            rows.append(f'- {rel} | exists=no')
+    return '\n'.join(rows) if rows else '(keine Fokus-Dateien erkannt)'
+
+
+def focused_file_context_text(
+    project_root: Path,
+    paths: list[str],
+    *,
+    compact: bool = False,
+    fallback_limit: int = 4,
+) -> str:
+    if not paths:
+        return workspace_snapshot_text(
+            project_root,
+            limit=fallback_limit,
+            preview_bytes=100 if compact else 160,
+        )
+
+    max_files = 2 if compact else 4
+    max_chars = 2400 if compact else 7000
+    per_file_chars = 900 if compact else 2200
+    blocks: list[str] = []
+    used = 0
+
+    for rel_text in paths[:max_files]:
+        path = (project_root / rel_text).resolve()
+        try:
+            rel = path.relative_to(project_root)
+        except ValueError:
+            continue
+        if not path.exists() or not path.is_file():
+            blocks.append(f"### {rel}\n(fehlend)\n")
+            continue
+        if not _is_previewable_text_file(path):
+            blocks.append(f"### {rel}\n(nicht als Text vorschau-fähig)\n")
+            continue
+        content = path.read_text(encoding='utf-8', errors='ignore')
+        snippet = _trim_text(content, per_file_chars)
+        block = f"### {rel}\n{snippet}\n"
+        if used + len(block) > max_chars and blocks:
+            break
+        blocks.append(block)
+        used += len(block)
+
+    if len(paths) > max_files:
+        rest = ', '.join(paths[max_files:max_files + 4])
+        blocks.append(f"... weitere Fokus-Dateien: {rest}")
+    return '\n'.join(blocks) if blocks else '(keine Fokus-Dateien lesbar)'
+
+
 def compact_agent_output(parsed: dict | None, raw: str, limit: int = 1800) -> str:
     if parsed:
         return _trim_text(json.dumps(parsed, ensure_ascii=False, indent=2), limit)
@@ -829,6 +896,19 @@ def warmup_guidance_text(records: dict[str, dict], role_filter: str | None = Non
             continue
         blocks.append(render_warmup_record(record))
     return '\n\n'.join(blocks) if blocks else '(keine Warm-up-Profile vorhanden)'
+
+
+def warmup_timeout_hint(records: dict[str, dict] | None, role_key: str, default: int, cap: int | None = None) -> int:
+    record = (records or {}).get(role_key) or {}
+    handshake = record.get('handshake') or {}
+    try:
+        suggested = int(handshake.get('suggested_timeout_sec') or 0)
+    except Exception:
+        suggested = 0
+    timeout = max(default, suggested) if suggested > 0 else default
+    if cap is not None:
+        timeout = min(timeout, cap)
+    return timeout
 
 
 def _write_warmup_summary(project_root: Path, records: dict[str, dict]) -> None:
@@ -1770,6 +1850,9 @@ def build_coder_execution_prompt(
         "tests": ["command + result"],
         "summary": "string",
         "notes": "string",
+        "mkdirs": ["relative/path"],
+        "file_writes": [{"path": "relative/path", "content": "full file content"}],
+        "file_deletes": ["relative/path"],
     }
     verifier_focus = dispatch.get('verifier_focus') or []
     done_when = dispatch.get('done_when') or []
@@ -1777,17 +1860,24 @@ def build_coder_execution_prompt(
         key: value for key, value in (warmup_profiles or {}).items()
         if key in ('coder', 'coder_fallback')
     }
-    warmup_text = warmup_guidance_text(coder_profiles)
+    warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 1200)
+    plan_section = _trim_text(plan_text, 1800)
+    boss_summary = _trim_text(str(dispatch.get('summary', '')), 500)
+    boss_goal = _trim_text(str(dispatch.get('goal', '')), 700)
+    coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 5000)
     return (
         f"# LOOP {loop} - CODER EXECUTION\n\n"
         f"Du bist der Coder-Agent {roles['coder']}.\n"
         f"Arbeitsverzeichnis: {project_root}\n"
         "Du arbeitest DIREKT im Workspace und setzt den Boss-Auftrag um.\n"
-        "Ändere die Projektdateien im Workspace. Antworte nur als JSON.\n\n"
-        f"PLAN:\n{plan_text}\n\n"
-        f"BOSS SUMMARY:\n{dispatch.get('summary', '')}\n\n"
-        f"BOSS GOAL:\n{dispatch.get('goal', '')}\n\n"
-        f"EXPLIZITER CODER-PROMPT:\n{dispatch.get('coder_prompt', '')}\n\n"
+        "Ändere die Projektdateien im Workspace. Antworte nur als JSON.\n"
+        "WENN du keinen direkten Workspace-Zugriff hast, liefere stattdessen strukturierte Dateioperationen.\n"
+        "Verwende dann nur relative Pfade innerhalb des Projekts in mkdirs, file_writes und file_deletes.\n"
+        "file_writes.content muss immer den vollständigen Ziel-Dateiinhalt enthalten.\n\n"
+        f"PLAN:\n{plan_section}\n\n"
+        f"BOSS SUMMARY:\n{boss_summary}\n\n"
+        f"BOSS GOAL:\n{boss_goal}\n\n"
+        f"EXPLIZITER CODER-PROMPT:\n{coder_explicit}\n\n"
         f"AKZEPTANZKRITERIEN DIESES LOOPS:\n{json.dumps(done_when, ensure_ascii=False, indent=2)}\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
         f"VERIFIER-FOKUS ZUR ORIENTIERUNG:\n{json.dumps(verifier_focus, ensure_ascii=False, indent=2)}\n\n"
@@ -1798,6 +1888,76 @@ def build_coder_execution_prompt(
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
+
+
+def _safe_project_rel_path(project_root: Path, rel_text: str) -> tuple[Path | None, str]:
+    rel = (rel_text or '').strip().lstrip('./')
+    if not rel:
+        return None, ''
+    candidate = (project_root / rel).resolve()
+    try:
+        rel_path = candidate.relative_to(project_root)
+    except ValueError:
+        return None, rel
+    if any(part in {'.coder', '.git', 'Coder', 'Verifier', '.claude', '.codex'} for part in rel_path.parts):
+        return None, str(rel_path)
+    return candidate, str(rel_path)
+
+
+def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) -> list[str]:
+    if not isinstance(coder_json, dict):
+        return []
+
+    applied: list[str] = []
+    skipped: list[str] = []
+
+    for raw_dir in coder_json.get('mkdirs') or []:
+        path, rel = _safe_project_rel_path(project_root, str(raw_dir))
+        if not path:
+            if rel:
+                skipped.append(rel)
+            continue
+        path.mkdir(parents=True, exist_ok=True)
+        applied.append(f'created {rel}/')
+
+    for item in coder_json.get('file_writes') or []:
+        if not isinstance(item, dict):
+            continue
+        path, rel = _safe_project_rel_path(project_root, str(item.get('path') or ''))
+        if not path:
+            if item.get('path'):
+                skipped.append(str(item.get('path')))
+            continue
+        content = str(item.get('content') or '')
+        existed = path.exists()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+        applied.append(f'{"modified" if existed else "created"} {rel}')
+
+    for raw_file in coder_json.get('file_deletes') or []:
+        path, rel = _safe_project_rel_path(project_root, str(raw_file))
+        if not path:
+            if rel:
+                skipped.append(rel)
+            continue
+        if path.exists() and path.is_file():
+            path.unlink()
+            applied.append(f'deleted {rel}')
+
+    if applied:
+        existing = [str(item) for item in (coder_json.get('changes') or []) if str(item).strip()]
+        merged: list[str] = []
+        for item in existing + applied:
+            if item not in merged:
+                merged.append(item)
+        coder_json['changes'] = merged
+
+    if skipped:
+        note = f"Übersprungene strukturierte Pfade: {', '.join(skipped[:6])}"
+        existing_note = str(coder_json.get('notes') or '').strip()
+        coder_json['notes'] = f"{existing_note}\n{note}".strip() if existing_note else note
+
+    return applied
 
 
 def build_verifier_prompt(
@@ -1822,13 +1982,9 @@ def build_verifier_prompt(
     }
     focus_paths = _extract_focus_paths(project_root, coder_json)
     coder_section = compact_agent_output(coder_json, coder_raw, limit=700 if compact else 1400)
-    workspace_section = workspace_snapshot_text(
-        project_root,
-        limit=5 if compact else 8,
-        preview_bytes=100 if compact else 160,
-        preferred_paths=focus_paths,
-    )
-    plan_section = _trim_text(plan_text, 1200 if compact else 2200)
+    workspace_status = focused_file_status_text(project_root, focus_paths, limit=6 if compact else 10)
+    workspace_section = focused_file_context_text(project_root, focus_paths, compact=compact, fallback_limit=3 if compact else 5)
+    plan_section = _trim_text(plan_text, 700 if compact else 1200)
     goal_section = _trim_text(str(dispatch.get('goal', '')), 500)
     open_items_section = pending_items_text((open_items or [])[:6] if compact else open_items)
     focus_section = pending_items_text(focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
@@ -1849,7 +2005,8 @@ def build_verifier_prompt(
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{open_items_section}\n\n"
         f"DEIN WARM-UP-PROFIL:\n{warmup_guidance_text(warmup_profiles or {}, role_filter='verifier')}\n\n"
         f"FOKUS-DATEIEN:\n{focus_section}\n\n"
-        f"WORKSPACE-SNAPSHOT:\n{workspace_section}\n\n"
+        f"DATEI-STATUS:\n{workspace_status}\n\n"
+        f"DATEI-KONTEXT:\n{workspace_section}\n\n"
         f"CODER-OUTPUT:\n{coder_section}\n\n"
         "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
@@ -1916,20 +2073,41 @@ def build_boss_review_prompt(
     )
 
 
-def run_coder_with_fallback(cfg: dict, project_root: Path, loop: int, prompt: str) -> tuple[str, dict | None, str]:
+def run_coder_with_fallback(
+    cfg: dict,
+    project_root: Path,
+    loop: int,
+    prompt: str,
+    warmup_profiles: dict[str, dict] | None = None,
+) -> tuple[str, dict | None, str]:
     primary_name = cfg['roles']['coder']
     fallback_name = coder_fallback_name(cfg)
-    attempts: list[tuple[str, AgentSpec, int]] = [(primary_name, agent_from_name(cfg, primary_name), 300 if fallback_name else 1800)]
+    primary_default = 180 if primary_name == 'zai' else (300 if fallback_name else 1800)
+    primary_cap = 300 if primary_name == 'zai' else None
+    primary_timeout = warmup_timeout_hint(warmup_profiles, 'coder', primary_default, cap=primary_cap)
+    attempts: list[tuple[str, AgentSpec, int]] = [(primary_name, agent_from_name(cfg, primary_name), primary_timeout)]
     if fallback_name:
-        attempts.append((fallback_name, agent_from_name(cfg, fallback_name), 1800))
+        fallback_default = 180 if fallback_name == 'zai' else 1800
+        fallback_cap = 300 if fallback_name == 'zai' else None
+        fallback_timeout = warmup_timeout_hint(warmup_profiles, 'coder_fallback', fallback_default, cap=fallback_cap)
+        attempts.append((fallback_name, agent_from_name(cfg, fallback_name), fallback_timeout))
 
     last_raw = ''
     last_json: dict | None = None
     last_agent = primary_name
     for idx, (name, agent, timeout) in enumerate(attempts):
+        agent_prompt = prompt
+        if name == 'zai':
+            agent_prompt = (
+                "WICHTIG FUER DIESEN LAUF:\n"
+                "- Du hast KEINEN direkten Workspace-Zugriff.\n"
+                "- Liefere deshalb zwingend strukturierte Dateioperationen in mkdirs, file_writes und file_deletes.\n"
+                "- file_writes.content muss den vollständigen Dateiinhalt enthalten.\n"
+                "- Behaupte keine physische Dateierstellung, wenn du nur JSON lieferst.\n\n"
+            ) + prompt
         try:
             watchdog_begin(project_root, name, f'coder-loop-{loop}', timeout, detail='Coder-Auftrag gestartet')
-            raw = run_agent(agent, prompt, project_root, timeout=timeout)
+            raw = run_agent(agent, agent_prompt, project_root, timeout=timeout)
             parsed = extract_json(raw)
             status = str(parsed.get('status', '')).lower() if parsed else ''
             if parsed and status != 'blocked':
@@ -1986,8 +2164,10 @@ def run_verifier_with_retry(
     last_raw = ''
     last_json: dict | None = None
     last_error = ''
+    base_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 75, cap=300)
+    retry_timeout = max(45, min(180, int(base_timeout * 0.75)))
     for idx, prompt in enumerate(prompts, start=1):
-        timeout = 75 if idx == 1 else 45
+        timeout = base_timeout if idx == 1 else retry_timeout
         try:
             watchdog_begin(project_root, roles['verifier'], f'verifier-loop-{loop}-attempt-{idx}', timeout, detail='Verifier-Prüfung gestartet')
             raw = run_agent(verifier, prompt, project_root, timeout=timeout)
@@ -2322,7 +2502,16 @@ def run(
                 f"Open items:\n{pending_items_text(open_items)}\n\n"
                 f"Done when:\n{pending_items_text(dispatch_json.get('done_when') or [])}\n",
             )
-            coder_raw, coder_json, coder_used = run_coder_with_fallback(cfg, project_root, i, coder_prompt)
+            coder_raw, coder_json, coder_used = run_coder_with_fallback(
+                cfg,
+                project_root,
+                i,
+                coder_prompt,
+                warmup_profiles=warmup_profiles,
+            )
+            applied_changes = apply_structured_coder_changes(project_root, coder_json)
+            if applied_changes:
+                append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
             write_loop_artifacts(project_root, 'coder_loop', i, coder_raw, coder_json)
             append_agent_log(project_root, 'coder_live.log', f'LOOP {i} [{coder_used}]', coder_raw)
             append_protocol(project_root, 'coder', f'loop-{i}-result', f"agent={coder_used}\n" + (json.dumps(coder_json, ensure_ascii=False) if coder_json else coder_raw[:2500]))

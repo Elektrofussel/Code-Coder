@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from coder.orchestrator import (
+    apply_structured_coder_changes,
     agent_from_name,
     append_protocol,
     bash_completion_script,
@@ -232,6 +233,74 @@ line 2",
         self.assertEqual(parsed['status'], 'blocked')
         self.assertIn('Verifier konnte keinen verlässlichen Review liefern', parsed['summary'])
         self.assertIn('"status": "blocked"', raw)
+
+    @patch('coder.orchestrator.run_agent')
+    def test_verifier_retry_uses_warmup_timeout_hint(self, run_agent_mock) -> None:
+        run_agent_mock.side_effect = [RuntimeError('timeout'), '{"status":"accepted","summary":"ok"}']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'src' / 'app.py').write_text('print("ok")\n', encoding='utf-8')
+            raw, parsed = run_verifier_with_retry(
+                AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.5'),
+                'PLAN',
+                1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {'status': 'implemented', 'changes': ['created src/app.py']},
+                ['open item'],
+                warmup_profiles={'verifier': {'handshake': {'suggested_timeout_sec': 120}}},
+            )
+        self.assertEqual(parsed['status'], 'accepted')
+        self.assertIn('accepted', raw)
+        self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 120)
+        self.assertEqual(run_agent_mock.call_args_list[1].kwargs['timeout'], 90)
+
+    def test_build_verifier_prompt_prefers_focus_file_context(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'README.md').write_text('overview', encoding='utf-8')
+            (root / 'src').mkdir()
+            (root / 'src' / 'app.py').write_text('print("focused")\n', encoding='utf-8')
+
+            prompt = build_verifier_prompt(
+                'PLAN\n1. focused',
+                2,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {'status': 'implemented', 'changes': ['created src/app.py']},
+                [],
+                compact=False,
+                warmup_profiles={},
+            )
+
+        self.assertIn('DATEI-KONTEXT', prompt)
+        self.assertIn('### src/app.py', prompt)
+        self.assertIn('exists=yes', prompt)
+        self.assertNotIn('README.md | overview', prompt)
+
+    def test_apply_structured_coder_changes_writes_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = {
+                'status': 'implemented',
+                'changes': ['planned src/app.py'],
+                'mkdirs': ['src'],
+                'file_writes': [{'path': 'src/app.py', 'content': 'print("ok")\n'}],
+                'file_deletes': [],
+            }
+
+            applied = apply_structured_coder_changes(root, payload)
+            self.assertTrue((root / 'src' / 'app.py').exists())
+            self.assertEqual((root / 'src' / 'app.py').read_text(encoding='utf-8'), 'print("ok")\n')
+
+        self.assertIn('created src/', applied)
+        self.assertIn('created src/app.py', applied)
+        self.assertIn('created src/app.py', payload['changes'])
 
     def test_watchdog_snapshot_marks_stale_actor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

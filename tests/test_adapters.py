@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, _sanitize_prompt, build_cmd, run_agent, run_codex_agent
+from coder.adapters import AgentSpec, _sanitize_prompt, build_cmd, run_agent, run_codex_agent, run_zai_agent
 
 
 class AdapterHelpersTest(TestCase):
@@ -85,6 +85,65 @@ class AdapterHelpersTest(TestCase):
         self.assertEqual(run_mock.call_count, 2)
         first_cmd = run_mock.call_args_list[0].args[0]
         self.assertEqual(first_cmd[-1], 'prompt')
+
+    @patch('coder.adapters.run_zai_agent')
+    @patch('coder.adapters.run_codex_agent')
+    def test_run_agent_zai_uses_api_runtime_even_with_codex_command(
+        self,
+        codex_mock,
+        zai_mock,
+    ) -> None:
+        zai_mock.return_value = '{"status":"implemented"}'
+        agent = AgentSpec(name='zai', cmd='codex', profile='zai', model='glm-4.7')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = run_agent(agent, 'prompt', root, timeout=3)
+
+        self.assertEqual(out, '{"status":"implemented"}')
+        zai_mock.assert_called_once()
+        codex_mock.assert_not_called()
+
+    @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
+    @patch('coder.adapters.urllib.request.urlopen')
+    def test_run_zai_agent_retries_after_reasoning_only_response(
+        self,
+        urlopen_mock,
+        build_env_mock,
+    ) -> None:
+        class FakeResponse:
+            def __init__(self, payload: str) -> None:
+                self.payload = payload.encode('utf-8')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self) -> bytes:
+                return self.payload
+
+        urlopen_mock.side_effect = [
+            FakeResponse(
+                '{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"thinking"}}]}'
+            ),
+            FakeResponse(
+                '{"choices":[{"finish_reason":"stop","message":{"content":"{\\"status\\":\\"implemented\\"}"}}]}'
+            ),
+        ]
+
+        agent = AgentSpec(
+            name='zai',
+            cmd='python-zai',
+            model='glm-4.7',
+            provider_base_url='https://api.z.ai/api/coding/paas/v4',
+            provider_env_key='ZAI_API_KEY',
+        )
+        out = run_zai_agent(agent, 'Reply with JSON', timeout=5)
+
+        self.assertEqual(out, '{"status":"implemented"}')
+        self.assertEqual(urlopen_mock.call_count, 2)
 
 
 if __name__ == '__main__':

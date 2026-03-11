@@ -337,6 +337,25 @@ def _extract_openai_content(payload: dict) -> str:
     return ''
 
 
+def _extract_openai_reasoning(payload: dict) -> str:
+    choices = payload.get('choices') or []
+    if not choices:
+        return ''
+    msg = choices[0].get('message') or {}
+    reasoning = msg.get('reasoning_content')
+    if isinstance(reasoning, str):
+        return reasoning.strip()
+    if isinstance(reasoning, list):
+        parts: list[str] = []
+        for item in reasoning:
+            if isinstance(item, dict):
+                text = item.get('text')
+                if text:
+                    parts.append(str(text))
+        return '\n'.join(parts).strip()
+    return ''
+
+
 def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
     prompt = _sanitize_prompt(prompt)
     env = build_env(agent)
@@ -346,36 +365,74 @@ def run_zai_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
 
     base_url = (agent.provider_base_url or 'https://api.z.ai/api/coding/paas/v4').rstrip('/')
     url = f'{base_url}/chat/completions'
-    payload = {
-        'model': agent.model or agent_default_model('zai'),
-        'messages': [{'role': 'user', 'content': prompt}],
-    }
-    data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
+    attempts = [
+        {
+            'max_tokens': 384,
+            'messages': [
+                {
+                    'role': 'system',
+                    'content': 'Return the final answer directly. Keep reasoning minimal. If JSON is requested, output only the final JSON object.',
+                },
+                {'role': 'user', 'content': prompt},
+            ],
         },
-        method='POST',
-    )
+        {
+            'max_tokens': 1536,
+            'messages': [
+                {
+                    'role': 'system',
+                    'content': 'Return the final answer directly. Avoid long reasoning. If JSON is requested, output only the final JSON object.',
+                },
+                {'role': 'user', 'content': prompt},
+            ],
+        },
+    ]
+    last_raw = ''
+    last_err = ''
+    for payload in attempts:
+        body = {
+            'model': agent.model or agent_default_model('zai'),
+            'messages': payload['messages'],
+            'max_tokens': payload['max_tokens'],
+        }
+        data = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                'Authorization': f'Bearer {api_key}',
+                'Content-Type': 'application/json',
+            },
+            method='POST',
+        )
 
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode('utf-8', errors='ignore')
-    except urllib.error.HTTPError as e:
-        body = e.read().decode('utf-8', errors='ignore')
-        raise RuntimeError(f'Agent zai failed: http={e.code} {body[:600]}') from e
-    except Exception as e:
-        raise RuntimeError(f'Agent zai failed: {e}') from e
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode('utf-8', errors='ignore')
+        except urllib.error.HTTPError as e:
+            body_text = e.read().decode('utf-8', errors='ignore')
+            raise RuntimeError(f'Agent zai failed: http={e.code} {body_text[:600]}') from e
+        except Exception as e:
+            raise RuntimeError(f'Agent zai failed: {e}') from e
 
-    try:
-        parsed = json.loads(raw)
-    except Exception as e:
-        raise RuntimeError(f'Agent zai failed: invalid json response {raw[:400]}') from e
+        try:
+            parsed = json.loads(raw)
+        except Exception as e:
+            raise RuntimeError(f'Agent zai failed: invalid json response {raw[:400]}') from e
 
-    content = _extract_openai_content(parsed)
-    if not content:
-        raise RuntimeError(f'Agent zai failed: empty content {raw[:400]}')
-    return content
+        content = _extract_openai_content(parsed)
+        if content:
+            return content
+        last_raw = raw[:400]
+        finish_reason = ''
+        try:
+            finish_reason = str((parsed.get('choices') or [{}])[0].get('finish_reason') or '').strip().lower()
+        except Exception:
+            finish_reason = ''
+        reasoning = _extract_openai_reasoning(parsed)
+        if reasoning and finish_reason in ('length', 'max_tokens'):
+            last_err = 'empty content after reasoning-only response'
+            continue
+        last_err = 'empty content'
+
+    raise RuntimeError(f'Agent zai failed: {last_err} {last_raw}')
