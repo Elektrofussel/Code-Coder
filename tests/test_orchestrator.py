@@ -12,8 +12,11 @@ from coder.orchestrator import (
     append_protocol,
     bash_completion_script,
     boss_recovery_policy,
+    boss_stage_timeout,
     build_verifier_prompt,
     build_boss_dispatch_prompt,
+    build_boss_review_prompt,
+    build_api_coder_prompt,
     build_coder_execution_prompt,
     build_warmup_prompt,
     build_parser,
@@ -470,6 +473,241 @@ line 2",
             self.assertIn(str(repo), prompt)
             self.assertIn('Orchestrierungs-/Laufzeit-Artefakte', prompt)
             self.assertIn('coder/orchestrator.py', prompt)
+
+    def test_build_api_coder_prompt_is_shorter_than_full_prompt_for_self_extension(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / 'workspace'
+            workspace.mkdir()
+            (workspace / '.coder').mkdir()
+            (workspace / '.coder' / 'REQUIREMENTS.md').write_text(
+                'Dieses Projekt erweitert das bestehende Code-Coder Repository.',
+                encoding='utf-8',
+            )
+            repo = Path(tmp) / 'repo'
+            (repo / 'coder').mkdir(parents=True)
+            (repo / 'tests').mkdir(parents=True)
+            (repo / 'README.md').write_text('# Code-Coder\n', encoding='utf-8')
+            (repo / 'VERSION').write_text('1.0.0\n', encoding='utf-8')
+            (repo / 'coder' / 'orchestrator.py').write_text('def main():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'adapters.py').write_text('class X:\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'tui.py').write_text('def tui():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'config.py').write_text('CFG={}\n', encoding='utf-8')
+            (repo / 'tests' / 'test_orchestrator.py').write_text('def test_x():\n    pass\n', encoding='utf-8')
+            (repo / 'tests' / 'test_adapters.py').write_text('def test_y():\n    pass\n', encoding='utf-8')
+            dispatch = {
+                'summary': 'Planpunkt 2 ist offen.',
+                'goal': 'Eine repo-belegte Integrationsanalyse erstellen.',
+                'coder_prompt': 'Arbeite nur an docs/repo-integrationsanalyse.md und Projekt-Plan.md. '
+                                + ('Konkrete Pfade nennen. ' * 120),
+                'verifier_focus': ['focus-a', 'focus-b', 'focus-c', 'focus-d', 'focus-e', 'focus-f'],
+                'done_when': ['done-a', 'done-b', 'done-c', 'done-d', 'done-e', 'done-f'],
+            }
+            roles = {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'}
+            with patch('coder.orchestrator._install_root', return_value=repo):
+                full_prompt = build_coder_execution_prompt(
+                    'PLAN\n1. Analyse',
+                    1,
+                    roles,
+                    workspace,
+                    dispatch,
+                    ['item-a', 'item-b'],
+                    warmup_profiles={},
+                )
+                api_prompt = build_api_coder_prompt(
+                    1,
+                    roles,
+                    workspace,
+                    dispatch,
+                    ['item-a', 'item-b'],
+                    warmup_profiles={},
+                )
+
+        self.assertIn('REFERENZ-REPO FUER PRODUKTARBEIT', api_prompt)
+        self.assertIn(str(repo), api_prompt)
+        self.assertLess(len(api_prompt), len(full_prompt))
+        self.assertLess(len(api_prompt), 7000)
+        self.assertIn('Kein Markdown, keine Code-Fences', api_prompt)
+
+    def test_build_api_coder_prompt_includes_target_file_context_for_unique_patches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / 'workspace'
+            workspace.mkdir()
+            (workspace / '.coder').mkdir()
+            (workspace / '.coder' / 'REQUIREMENTS.md').write_text(
+                'Dieses Projekt erweitert das bestehende Code-Coder Repository.',
+                encoding='utf-8',
+            )
+            target = workspace / 'Projekt-Plan.md'
+            target.write_text(
+                '# Projekt-Plan\n\n### Loop 1\nFehlende Config- und Testkomponenten\n',
+                encoding='utf-8',
+            )
+            repo = Path(tmp) / 'repo'
+            (repo / 'coder').mkdir(parents=True)
+            (repo / 'tests').mkdir(parents=True)
+            (repo / 'README.md').write_text('# Code-Coder\n', encoding='utf-8')
+            (repo / 'VERSION').write_text('1.0.0\n', encoding='utf-8')
+            (repo / 'coder' / 'orchestrator.py').write_text('def main():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'adapters.py').write_text('class X:\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'tui.py').write_text('def tui():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'config.py').write_text('CFG={}\n', encoding='utf-8')
+            (repo / 'tests' / 'test_orchestrator.py').write_text('def test_x():\n    pass\n', encoding='utf-8')
+            (repo / 'tests' / 'test_adapters.py').write_text('def test_y():\n    pass\n', encoding='utf-8')
+            dispatch = {
+                'goal': 'Projekt-Plan bereinigen',
+                'coder_prompt': 'Bearbeite ausschliesslich Projekt-Plan.md und korrigiere die fehlerhafte Formulierung.',
+                'verifier_focus': ['Projekt-Plan.md enthaelt die Formulierung nicht mehr'],
+                'done_when': ['Nur Projekt-Plan.md wurde geaendert'],
+            }
+            roles = {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'}
+            with patch('coder.orchestrator._install_root', return_value=repo):
+                prompt = build_api_coder_prompt(
+                    1,
+                    roles,
+                    workspace,
+                    dispatch,
+                    [],
+                    warmup_profiles={},
+                )
+
+        self.assertIn('Wenn ein Suchtext mehrfach vorkommt', prompt)
+        self.assertIn('ZIELDATEIEN', prompt)
+        self.assertIn('Projekt-Plan.md', prompt)
+        self.assertIn('DATEI-KONTEXT', prompt)
+
+    def test_boss_dispatch_prompt_is_compact_for_codex_self_extension(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / 'workspace'
+            workspace.mkdir()
+            (workspace / '.coder').mkdir()
+            (workspace / '.coder' / 'REQUIREMENTS.md').write_text(
+                'Dieses Projekt erweitert das bestehende Code-Coder Repository.',
+                encoding='utf-8',
+            )
+            (workspace / 'Projekt-Plan.md').write_text('## [2026-03-12T00:00:00] boss | note\n' + ('Eintrag\n' * 200), encoding='utf-8')
+            repo = Path(tmp) / 'repo'
+            (repo / 'coder').mkdir(parents=True)
+            (repo / 'tests').mkdir(parents=True)
+            (repo / 'README.md').write_text('# Code-Coder\n', encoding='utf-8')
+            (repo / 'VERSION').write_text('1.0.0\n', encoding='utf-8')
+            (repo / 'coder' / 'orchestrator.py').write_text('def main():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'adapters.py').write_text('class X:\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'tui.py').write_text('def tui():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'config.py').write_text('CFG={}\n', encoding='utf-8')
+            (repo / 'tests' / 'test_orchestrator.py').write_text('def test_x():\n    pass\n', encoding='utf-8')
+            (repo / 'tests' / 'test_adapters.py').write_text('def test_y():\n    pass\n', encoding='utf-8')
+            plan = '## PLAN (Boss JSON)\n' + '\n'.join(f'{i}. Schritt {i}' for i in range(1, 15))
+            protocol = '## [2026-03-12T00:00:00] system | loop-0\n' + ('Protokollzeile\n' * 400)
+            with patch('coder.orchestrator._install_root', return_value=repo):
+                prompt = build_boss_dispatch_prompt(
+                    plan,
+                    1,
+                    {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                    workspace,
+                    protocol,
+                    [],
+                    warmup_profiles=None,
+                )
+
+        self.assertIn('Halte deinen Output und das Arbeitspaket bewusst kompakt.', prompt)
+        self.assertLess(len(prompt), 4300)
+
+    def test_boss_stage_timeout_uses_shorter_codex_defaults(self) -> None:
+        self.assertEqual(boss_stage_timeout('codex', 'dispatch'), 240)
+        self.assertEqual(boss_stage_timeout('codex', 'review'), 240)
+        self.assertEqual(boss_stage_timeout('claude', 'dispatch'), 1800)
+
+    def test_build_compact_verifier_prompt_stays_small_for_structured_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / 'workspace'
+            workspace.mkdir()
+            (workspace / '.coder').mkdir()
+            (workspace / '.coder' / 'REQUIREMENTS.md').write_text(
+                'Dieses Projekt erweitert das bestehende Code-Coder Repository.',
+                encoding='utf-8',
+            )
+            (workspace / 'docs').mkdir()
+            (workspace / 'docs' / 'repo-integrationsanalyse.md').write_text(
+                '# Platzhalter\n' + ('Analyse\n' * 200),
+                encoding='utf-8',
+            )
+            (workspace / 'Projekt-Plan.md').write_text(
+                '# Projekt-Plan\n' + ('Eintrag\n' * 300),
+                encoding='utf-8',
+            )
+            repo = Path(tmp) / 'repo'
+            (repo / 'coder').mkdir(parents=True)
+            (repo / 'tests').mkdir(parents=True)
+            (repo / 'README.md').write_text('# Code-Coder\n', encoding='utf-8')
+            (repo / 'VERSION').write_text('1.0.0\n', encoding='utf-8')
+            (repo / 'coder' / 'orchestrator.py').write_text('def main():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'adapters.py').write_text('class X:\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'tui.py').write_text('def tui():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'config.py').write_text('CFG={}\n', encoding='utf-8')
+            (repo / 'tests' / 'test_orchestrator.py').write_text('def test_x():\n    pass\n', encoding='utf-8')
+            (repo / 'tests' / 'test_adapters.py').write_text('def test_y():\n    pass\n', encoding='utf-8')
+            dispatch = {
+                'goal': 'Repo-Integrationsanalyse ersetzen.',
+                'verifier_focus': ['focus-a', 'focus-b', 'focus-c', 'focus-d', 'focus-e', 'focus-f'],
+                'done_when': ['done-a', 'done-b', 'done-c', 'done-d', 'done-e', 'done-f'],
+            }
+            roles = {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'}
+            coder_json = {
+                'loop': 1,
+                'status': 'implemented',
+                'changes': ['modified docs/repo-integrationsanalyse.md', 'modified Projekt-Plan.md'],
+                'summary': 'Analyse ersetzt',
+                'file_writes': [
+                    {'path': 'docs/repo-integrationsanalyse.md', 'content': '# Neu\n' + ('Analyse\n' * 300)},
+                    {'path': 'Projekt-Plan.md', 'content': '# Projekt-Plan\n' + ('Loop\n' * 200)},
+                ],
+            }
+            with patch('coder.orchestrator._install_root', return_value=repo):
+                full_prompt = build_verifier_prompt(
+                    'PLAN\n1. Analyse\n2. Umsetzung',
+                    1,
+                    roles,
+                    workspace,
+                    dispatch,
+                    json.dumps(coder_json, ensure_ascii=False),
+                    coder_json,
+                    [],
+                    compact=False,
+                    warmup_profiles=None,
+                )
+                compact_prompt = build_verifier_prompt(
+                    'PLAN\n1. Analyse\n2. Umsetzung',
+                    1,
+                    roles,
+                    workspace,
+                    dispatch,
+                    json.dumps(coder_json, ensure_ascii=False),
+                    coder_json,
+                    [],
+                    compact=True,
+                    warmup_profiles=None,
+                )
+
+        self.assertLess(len(compact_prompt), len(full_prompt))
+        self.assertLess(len(compact_prompt), 5200)
+        self.assertIn('FOKUS-DATEIEN', compact_prompt)
+        self.assertIn('DATEI-KONTEXT', compact_prompt)
+        self.assertIn('APPEND-ONLY-PROTOKOLLREGEL', compact_prompt)
+
+    def test_boss_review_prompt_mentions_append_only_protocol_history(self) -> None:
+        prompt = build_boss_review_prompt(
+            'PLAN\n1. Analyse',
+            1,
+            {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+            Path('/tmp/project'),
+            '{"status":"dispatch"}',
+            '{"status":"implemented"}',
+            '{"status":"accepted"}',
+            '## [2026-03-12T00:00:00] boss | loop-1-review',
+            ['Projekt-Plan.md nur append-only erweitern'],
+        )
+        self.assertIn('APPEND-ONLY-PROTOKOLLREGEL', prompt)
+        self.assertIn('Widersprueche werden durch neue klarstellende Eintraege aufgeloest', prompt)
 
     def test_apply_structured_coder_changes_writes_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

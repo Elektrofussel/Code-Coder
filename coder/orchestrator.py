@@ -623,6 +623,29 @@ def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[st
     return focus
 
 
+def _extract_dispatch_focus_paths(project_root: Path, dispatch: dict) -> list[str]:
+    texts: list[str] = [
+        str(dispatch.get('goal') or ''),
+        str(dispatch.get('coder_prompt') or ''),
+    ]
+    texts.extend(str(item) for item in (dispatch.get('verifier_focus') or []))
+    texts.extend(str(item) for item in (dispatch.get('done_when') or []))
+    combined = '\n'.join(texts)
+    candidates = re.findall(r'([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)', combined)
+    focus: list[str] = []
+    for candidate in candidates:
+        rel = candidate.strip().lstrip('./')
+        path = (project_root / rel).resolve()
+        try:
+            rel_path = path.relative_to(project_root)
+        except ValueError:
+            continue
+        rel_text = str(rel_path)
+        if path.exists() and path.is_file() and rel_text not in focus:
+            focus.append(rel_text)
+    return focus
+
+
 def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: int = 160, preferred_paths: list[str] | None = None) -> str:
     rows: list[str] = []
     skip_roots = {'.coder', 'Coder', 'Verifier', '.git', '.claude', '.codex', '__pycache__', '.pytest_cache', '.mypy_cache'}
@@ -3254,6 +3277,7 @@ def build_boss_dispatch_prompt(
     warmup_profiles: dict[str, dict] | None = None,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
+    compact_boss = str(roles.get('boss') or '').strip().lower() == 'codex'
     schema = {
         "loop": step_index,
         "status": "dispatch|done|blocked",
@@ -3265,6 +3289,11 @@ def build_boss_dispatch_prompt(
         "notes": "string",
     }
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
+    if compact_boss:
+        ref_repo_section = _trim_text(ref_repo_section, 700)
+    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}), 320 if compact_boss else 900)
+    plan_section = _trim_text(plan_text, 1100 if compact_boss else 2200)
+    protocol_section = _trim_text(protocol_recent, 1200 if compact_boss else 2600)
     return (
         f"# LOOP {step_index} - BOSS DISPATCH ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3283,14 +3312,15 @@ def build_boss_dispatch_prompt(
         "- Liefere ein EINZELNES fokussiertes Arbeitspaket pro Loop.\n"
         "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
         "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
+        + ("- Halte deinen Output und das Arbeitspaket bewusst kompakt.\n\n" if compact_boss else "")
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
-        + f"AGENT-HANDSHAKES:\n{warmup_guidance_text(warmup_profiles or {})}\n\n"
+        + f"AGENT-HANDSHAKES:\n{warmup_section}\n\n"
         "FORMATREGELN:\n"
         "- Ein einzelnes JSON-Objekt, sonst nichts.\n"
         "- Keine Markdown-Codeblöcke und keine Prosa außerhalb des JSON.\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
-        f"PLAN:\n{plan_text}\n\n"
-        f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
+        f"PLAN:\n{plan_section}\n\n"
+        f"AKTUELLES PROTOKOLL:\n{protocol_section}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
@@ -3356,6 +3386,82 @@ def build_coder_execution_prompt(
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
+
+
+def build_api_coder_prompt(
+    loop: int,
+    roles: dict,
+    project_root: Path,
+    dispatch: dict,
+    open_items: list[str],
+    warmup_profiles: dict[str, dict] | None = None,
+) -> str:
+    schema = {
+        "loop": loop,
+        "status": "implemented|partial|blocked",
+        "changes": ["file: description"],
+        "tests": ["command + result"],
+        "summary": "string",
+        "notes": "string",
+        "mkdirs": ["relative/path"],
+        "file_patches": [{"path": "relative/path", "search": "exact old text", "replace": "new text"}],
+        "file_writes": [{"path": "relative/path", "content": "full file content"}],
+        "file_deletes": ["relative/path"],
+    }
+    coder_profiles = {
+        key: value for key, value in (warmup_profiles or {}).items()
+        if key in ('coder', 'coder_fallback')
+    }
+    warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 360)
+    ref_repo_section = reference_repo_context_text(project_root, compact=True)
+    ref_repo_section = _trim_text(ref_repo_section, 320)
+    boss_goal = _trim_text(str(dispatch.get('goal', '')), 260)
+    coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 2200)
+    done_when = json.dumps((dispatch.get('done_when') or [])[:4], ensure_ascii=False, indent=2)
+    verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:4], ensure_ascii=False, indent=2)
+    open_items_text = pending_items_text((open_items or [])[:6])
+    focus_paths = _extract_dispatch_focus_paths(project_root, dispatch)
+    focus_status = _trim_text(focused_file_status_text(project_root, focus_paths, limit=4), 220) if focus_paths else ''
+    focus_context = _trim_text(
+        focused_file_context_text(project_root, focus_paths, compact=True, fallback_limit=2, coder_json=None),
+        700,
+    ) if focus_paths else ''
+    parts = [
+        f"# LOOP {loop} - API CODER EXECUTION\n\n",
+        f"Du bist der Coder-Agent {roles['coder']}.\n",
+        f"Arbeitsverzeichnis: {project_root}\n",
+        "Du hast KEINEN direkten Workspace-Zugriff.\n",
+        "Liefere deshalb ausschliesslich strukturierte Dateioperationen als JSON.\n",
+        "Nutze bevorzugt file_patches fuer bestehende Dateien.\n",
+        "Wenn ein Suchtext mehrfach vorkommt, muss file_patches.search den umgebenden eindeutigen Absatz oder die ganze Zielzeile enthalten.\n",
+        "Behaupte keine physischen Dateiaenderungen, die nicht in mkdirs/file_patches/file_writes/file_deletes beschrieben sind.\n\n",
+    ]
+    if ref_repo_section:
+        parts.append(f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n")
+    parts.extend([
+        f"BOSS GOAL:\n{boss_goal}\n\n",
+        f"KONKRETER ARBEITSAUFTRAG:\n{coder_explicit}\n\n",
+        f"AKZEPTANZKRITERIEN:\n{done_when}\n\n",
+        f"VERIFIER-FOKUS:\n{verifier_focus}\n\n",
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{open_items_text}\n\n",
+    ])
+    if focus_paths:
+        parts.extend([
+            f"ZIELDATEIEN:\n{pending_items_text(focus_paths)}\n\n",
+            f"DATEI-STATUS:\n{focus_status}\n\n",
+            f"DATEI-KONTEXT:\n{focus_context}\n\n",
+        ])
+    parts.extend([
+        f"WARM-UP-PROFIL:\n{warmup_text}\n\n",
+        "FORMATREGELN:\n",
+        "- Gib ein einzelnes JSON-Objekt aus und sonst nichts.\n",
+        "- Kein Markdown, keine Code-Fences, keine Prosa vor oder nach dem JSON.\n",
+        "- Verwende nur relative Projektpfade.\n",
+        "- Halte den Output kompakt.\n\n",
+        "ANTWORTE NUR ALS JSON:\n",
+        json.dumps(schema, ensure_ascii=False, indent=2),
+    ])
+    return ''.join(parts)
 
 
 def _safe_project_rel_path(project_root: Path, rel_text: str) -> tuple[Path | None, str]:
@@ -3488,7 +3594,7 @@ def build_verifier_prompt(
         "summary": "string",
     }
     focus_paths = _extract_focus_paths(project_root, coder_json)
-    coder_section = compact_agent_output(coder_json, coder_raw, limit=700 if compact else 1400)
+    coder_section = compact_agent_output(coder_json, coder_raw, limit=320 if compact else 1400)
     workspace_status = focused_file_status_text(project_root, focus_paths, limit=6 if compact else 10)
     workspace_section = focused_file_context_text(
         project_root,
@@ -3497,39 +3603,61 @@ def build_verifier_prompt(
         fallback_limit=3 if compact else 5,
         coder_json=coder_json,
     )
-    plan_section = _trim_text(plan_text, 700 if compact else 1200)
-    goal_section = _trim_text(str(dispatch.get('goal', '')), 500)
+    if compact:
+        workspace_section = _trim_text(workspace_section, 900)
+        workspace_status = _trim_text(workspace_status, 260)
+    plan_section = _trim_text(plan_text, 320 if compact else 1200)
+    goal_section = _trim_text(str(dispatch.get('goal', '')), 240 if compact else 500)
+    verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:4] if compact else (dispatch.get('verifier_focus') or []), ensure_ascii=False, indent=2)
+    done_when = json.dumps((dispatch.get('done_when') or [])[:4] if compact else (dispatch.get('done_when') or []), ensure_ascii=False, indent=2)
     open_items_section = pending_items_text((open_items or [])[:6] if compact else open_items)
-    focus_section = pending_items_text(focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
-    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 900 if compact else 1400)
+    focus_section = pending_items_text(focus_paths[:4] if compact else focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
+    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 360 if compact else 1400)
     ref_repo_section = reference_repo_context_text(project_root, compact=compact)
-    return (
-        f"# LOOP {loop} - VERIFIER REVIEW\n\n"
-        f"Du bist der Verifier-Agent {roles['verifier']}.\n"
-        f"Arbeitsverzeichnis: {project_root}\n"
-        "Prüfe den TATSÄCHLICHEN Workspace und den Coder-Output.\n"
-        "Bewerte Vollständigkeit, Fehler, Risiken und Testabdeckung.\n\n"
-        "PRIORITAET:\n"
-        "1. Prüfe zuerst die konkret geänderten Dateien.\n"
-        "2. Prüfe danach die Loop-Akzeptanzkriterien.\n"
-        "3. Beurteile nur das, was im Workspace real sichtbar ist.\n\n"
-        + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
-        + f"PLAN:\n{plan_section}\n\n"
-        f"BOSS GOAL:\n{goal_section}\n\n"
-        f"VERIFIER-FOKUS:\n{json.dumps(dispatch.get('verifier_focus') or [], ensure_ascii=False, indent=2)}\n\n"
-        f"LOOP-AKZEPTANZKRITERIEN:\n{json.dumps(dispatch.get('done_when') or [], ensure_ascii=False, indent=2)}\n\n"
-        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{open_items_section}\n\n"
-        f"DEIN WARM-UP-PROFIL:\n{warmup_section}\n\n"
-        f"FOKUS-DATEIEN:\n{focus_section}\n\n"
-        f"DATEI-STATUS:\n{workspace_status}\n\n"
-        f"DATEI-KONTEXT:\n{workspace_section}\n\n"
-        f"CODER-OUTPUT:\n{coder_section}\n\n"
-        "FORMATREGELN:\n"
-        "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
-        "- Findings und must_fix nur als Klartextlisten.\n\n"
-        "ANTWORTE NUR ALS JSON nach diesem Schema:\n"
-        + json.dumps(schema, ensure_ascii=False, indent=2)
-    )
+    if compact:
+        ref_repo_section = _trim_text(ref_repo_section, 320)
+    append_only_note = (
+        "APPEND-ONLY-PROTOKOLLREGEL:\n"
+        "- `Projekt-Plan.md` und `Projekt-Plan-*.md` sind historische Protokolle.\n"
+        "- Alte Eintraege duerfen falsch oder veraltet sein und werden NICHT geloescht oder umgeschrieben.\n"
+        "- Werte historische Aussagen nur dann als Fehler, wenn kein neuerer korrigierender Eintrag den aktuellen Stand klarstellt.\n"
+        "- Fordere bei Widerspruechen deshalb eine neue klarstellende Ergaenzung, nicht das Entfernen alter Eintraege.\n\n"
+    ) if any(path == 'Projekt-Plan.md' or path.startswith('Projekt-Plan-') for path in focus_paths) else ''
+    parts = [
+        f"# LOOP {loop} - VERIFIER REVIEW\n\n",
+        f"Du bist der Verifier-Agent {roles['verifier']}.\n",
+        f"Arbeitsverzeichnis: {project_root}\n",
+        "Prüfe den TATSÄCHLICHEN Workspace und den Coder-Output.\n",
+        "Bewerte Vollständigkeit, Fehler, Risiken und Testabdeckung.\n\n",
+        "PRIORITAET:\n",
+        "1. Prüfe zuerst die konkret geänderten Dateien.\n",
+        "2. Prüfe danach die Loop-Akzeptanzkriterien.\n",
+        "3. Beurteile nur das, was im Workspace real sichtbar ist.\n\n",
+    ]
+    if ref_repo_section:
+        parts.append(f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n")
+    parts.extend([
+        f"PLAN:\n{plan_section}\n\n",
+        f"BOSS GOAL:\n{goal_section}\n\n",
+        f"VERIFIER-FOKUS:\n{verifier_focus}\n\n",
+        f"LOOP-AKZEPTANZKRITERIEN:\n{done_when}\n\n",
+        f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{open_items_section}\n\n",
+        f"DEIN WARM-UP-PROFIL:\n{warmup_section}\n\n",
+        f"FOKUS-DATEIEN:\n{focus_section}\n\n",
+        f"DATEI-STATUS:\n{workspace_status}\n\n",
+    ])
+    if append_only_note:
+        parts.append(append_only_note)
+    parts.extend([
+        f"DATEI-KONTEXT:\n{workspace_section}\n\n",
+        f"CODER-OUTPUT:\n{coder_section}\n\n",
+        "FORMATREGELN:\n",
+        "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n",
+        "- Findings und must_fix nur als Klartextlisten.\n\n",
+        "ANTWORTE NUR ALS JSON nach diesem Schema:\n",
+        json.dumps(schema, ensure_ascii=False, indent=2),
+    ])
+    return ''.join(parts)
 
 
 def build_verifier_failure_result(loop: int, error_text: str) -> dict:
@@ -3555,6 +3683,7 @@ def build_boss_review_prompt(
     open_items: list[str],
 ) -> str:
     boss_name = boss_identity(roles['boss'])
+    compact_boss = str(roles.get('boss') or '').strip().lower() == 'codex'
     schema = {
         "loop": loop,
         "status": "done|continue|blocked",
@@ -3564,8 +3693,24 @@ def build_boss_review_prompt(
         "next_goal": "string",
         "notes": "string",
     }
-    workspace_section = workspace_snapshot_text(project_root, limit=10, preview_bytes=160)
+    workspace_section = workspace_snapshot_text(project_root, limit=5 if compact_boss else 10, preview_bytes=120 if compact_boss else 160)
+    if compact_boss:
+        workspace_section = _trim_text(workspace_section, 700)
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
+    if compact_boss:
+        ref_repo_section = _trim_text(ref_repo_section, 700)
+    plan_section = _trim_text(plan_text, 900 if compact_boss else 2200)
+    dispatch_section = _trim_text(dispatch_raw, 2000 if compact_boss else 6000)
+    coder_section = _trim_text(coder_raw, 2000 if compact_boss else 6000)
+    verifier_section = _trim_text(verifier_raw, 2000 if compact_boss else 6000)
+    protocol_section = _trim_text(protocol_recent, 1200 if compact_boss else 2600)
+    append_only_note = (
+        "APPEND-ONLY-PROTOKOLLREGEL:\n"
+        "- `Projekt-Plan.md` und `Projekt-Plan-*.md` sind historische Protokolle.\n"
+        "- Alte Eintraege bleiben erhalten und werden nicht geloescht oder umgeschrieben.\n"
+        "- Widersprueche werden durch neue klarstellende Eintraege aufgeloest.\n"
+        "- Werte den Loop deshalb nach dem neuesten klaren Protokollstand, nicht nach dem Entfernen alter Historie.\n\n"
+    )
     return (
         f"# LOOP {loop} - BOSS REVIEW ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3576,19 +3721,35 @@ def build_boss_review_prompt(
         "Setze status=continue wenn weitere Arbeit nötig ist.\n"
         "Setze status=blocked wenn der Loop nicht sicher fortgesetzt werden kann.\n\n"
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + append_only_note
         + "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
         "- Keine Prosa vor oder nach dem JSON.\n\n"
-        f"PLAN:\n{plan_text}\n\n"
-        f"BOSS-DISPATCH:\n{dispatch_raw[:6000]}\n\n"
-        f"CODER-OUTPUT:\n{coder_raw[:6000]}\n\n"
-        f"VERIFIER-OUTPUT:\n{verifier_raw[:6000]}\n\n"
+        f"PLAN:\n{plan_section}\n\n"
+        f"BOSS-DISPATCH:\n{dispatch_section}\n\n"
+        f"CODER-OUTPUT:\n{coder_section}\n\n"
+        f"VERIFIER-OUTPUT:\n{verifier_section}\n\n"
         f"WORKSPACE-SNAPSHOT:\n{workspace_section}\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
-        f"AKTUELLES PROTOKOLL:\n{protocol_recent}\n\n"
+        f"AKTUELLES PROTOKOLL:\n{protocol_section}\n\n"
         "ANTWORTE NUR ALS JSON:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
     )
+
+
+def boss_stage_timeout(role_name: str, stage: str) -> int:
+    role = str(role_name or '').strip().lower()
+    if role == 'codex':
+        return {
+            'init': 600,
+            'dispatch': 240,
+            'review': 240,
+        }.get(stage, 240)
+    return {
+        'init': 1200,
+        'dispatch': 1800,
+        'review': 1800,
+    }.get(stage, 1800)
 
 
 def run_coder_with_fallback(
@@ -3596,6 +3757,8 @@ def run_coder_with_fallback(
     project_root: Path,
     loop: int,
     prompt: str,
+    dispatch: dict | None = None,
+    open_items: list[str] | None = None,
     warmup_profiles: dict[str, dict] | None = None,
 ) -> tuple[str, dict | None, str]:
     primary_name = cfg['roles']['coder']
@@ -3616,16 +3779,26 @@ def run_coder_with_fallback(
     for idx, (name, agent, timeout) in enumerate(attempts):
         agent_prompt = prompt
         if name == 'zai':
-            agent_prompt = (
-                "WICHTIG FUER DIESEN LAUF:\n"
-                "- Du hast KEINEN direkten Workspace-Zugriff.\n"
-                "- Liefere deshalb strukturierte Dateioperationen in mkdirs, file_patches, file_writes und file_deletes.\n"
-                "- Bevorzuge file_patches fuer bestehende Dateien, damit dein JSON kompakt bleibt.\n"
-                "- Nutze file_writes nur fuer neue Dateien oder wenn eine kleine Datei komplett neu geschrieben werden soll.\n"
-                "- file_patches.search muss exakt aus der bestehenden Datei stammen; replace ist der neue Text fuer genau diesen Treffer.\n"
-                "- file_writes.content muss den vollständigen Dateiinhalt enthalten.\n"
-                "- Behaupte keine physische Dateierstellung, wenn du nur JSON lieferst.\n\n"
-            ) + prompt
+            if dispatch is not None:
+                agent_prompt = build_api_coder_prompt(
+                    loop,
+                    cfg['roles'],
+                    project_root,
+                    dispatch,
+                    open_items or [],
+                    warmup_profiles=warmup_profiles,
+                )
+            else:
+                agent_prompt = (
+                    "WICHTIG FUER DIESEN LAUF:\n"
+                    "- Du hast KEINEN direkten Workspace-Zugriff.\n"
+                    "- Liefere deshalb strukturierte Dateioperationen in mkdirs, file_patches, file_writes und file_deletes.\n"
+                    "- Bevorzuge file_patches fuer bestehende Dateien, damit dein JSON kompakt bleibt.\n"
+                    "- Nutze file_writes nur fuer neue Dateien oder wenn eine kleine Datei komplett neu geschrieben werden soll.\n"
+                    "- file_patches.search muss exakt aus der bestehenden Datei stammen; replace ist der neue Text fuer genau diesen Treffer.\n"
+                    "- file_writes.content muss den vollständigen Dateiinhalt enthalten.\n"
+                    "- Behaupte keine physische Dateierstellung, wenn du nur JSON lieferst.\n\n"
+                ) + prompt
         try:
             phase = f'coder-loop-{loop}-attempt-{idx + 1}'
             watchdog_begin(project_root, name, phase, timeout, detail='Coder-Auftrag gestartet')
@@ -4116,7 +4289,7 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
                 'init',
                 0,
                 assignment,
-                1200,
+                boss_stage_timeout(roles['boss'], 'init'),
             )
             if parsed and str(parsed.get('status', '')).lower() == 'blocked':
                 raise RuntimeError(parsed.get('notes') or parsed.get('summary') or 'Boss-Initialanalyse blieb fehlerhaft')
@@ -4325,7 +4498,7 @@ def run(
                     'dispatch',
                     i,
                     dispatch_prompt,
-                    1800,
+                    boss_stage_timeout(roles['boss'], 'dispatch'),
                 )
             else:
                 dispatch_raw = str(loop_cached_artifacts.get('dispatch_raw') or '')
@@ -4405,6 +4578,8 @@ def run(
                     project_root,
                     i,
                     coder_prompt,
+                    dispatch=dispatch_json,
+                    open_items=open_items,
                     warmup_profiles=warmup_profiles,
                 )
                 applied_changes = apply_structured_coder_changes(project_root, coder_json)
@@ -4496,7 +4671,7 @@ def run(
                 'review',
                 i,
                 review_prompt,
-                1800,
+                boss_stage_timeout(roles['boss'], 'review'),
             )
             review_json = normalize_review_result(review_json, verifier_json, coder_json)
             write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))
