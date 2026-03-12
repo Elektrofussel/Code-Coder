@@ -1515,6 +1515,65 @@ line 2",
                 ensure_warmup_profiles(cfg, root, refresh=True)
         self.assertEqual(run_agent_mock.call_count, 3)
 
+    @patch('coder.orchestrator.run_agent')
+    def test_ensure_warmup_profiles_refresh_falls_back_to_cache_after_timeout(self, run_agent_mock) -> None:
+        run_agent_mock.side_effect = RuntimeError('timed out after 120 seconds')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            global_dir = root / 'global-handshakes'
+            prepare_run_workspace(root, {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 1)
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                    'codex': {'cmd': 'codex'},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1'},
+                },
+            }
+            workspace_dir = workspace_warmup_dir(root)
+            workspace_dir.mkdir(parents=True, exist_ok=True)
+            for role_key, agent_name, model in (
+                ('coder', 'codex', ''),
+                ('verifier', 'minimax', 'MiniMax-M2.1'),
+            ):
+                agent = agent_from_name(cfg, agent_name, project_root=root, role_key=role_key)
+                payload = {
+                    'roleKey': role_key,
+                    'agentName': agent_name,
+                    'model': model,
+                    'cmd': agent.cmd,
+                    'fingerprint': _agent_spec_fingerprint(agent, role_key),
+                    'capturedAt': '2026-03-12T16:00:00',
+                    'source': 'agent',
+                    'handshake': {
+                        'agent': agent_name,
+                        'role': role_key,
+                        'role_understanding': 'cached',
+                        'required_context': ['ziel'],
+                        'preferred_prompt_style': ['kompakt'],
+                        'required_artifacts': ['dateien'],
+                        'output_contract': {
+                            'format': 'json',
+                            'required_fields': ['loop', 'status', 'summary'],
+                            'notes': 'cached',
+                        },
+                        'flags_or_runtime': ['kurz'],
+                        'limitations': ['cached'],
+                        'anti_patterns': ['lang'],
+                        'suggested_timeout_sec': 90,
+                        'ready': True,
+                    },
+                }
+                (workspace_dir / f'{role_key}__{agent_name}.json').write_text(
+                    json.dumps(payload, ensure_ascii=False, indent=2),
+                    encoding='utf-8',
+                )
+            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+                records = ensure_warmup_profiles(cfg, root, refresh=True)
+        self.assertEqual(run_agent_mock.call_count, 2)
+        self.assertEqual(records['coder']['handshake']['role_understanding'], 'cached')
+        self.assertEqual(records['verifier']['handshake']['role_understanding'], 'cached')
+
     def test_load_warmup_profiles_reads_matching_cache(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

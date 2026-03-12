@@ -1350,16 +1350,18 @@ def ensure_warmup_profiles(cfg: dict, project_root: Path, refresh: bool = False)
         role_ref = 'coder' if role_key == 'coder_fallback' else role_key
         agent = agent_from_name(cfg, agent_name, project_root=project_root, role_key=role_ref)
         fingerprint = _agent_spec_fingerprint(agent, role_key)
+        cached_fallback = load_warmup_profile(project_root, cfg, role_key)
         issues: list[str] | None = None
         raw = ''
         payload: dict | None = None
+        max_attempts = 1 if refresh and cached_fallback else WARMUP_MAX_ATTEMPTS
         with tempfile.TemporaryDirectory(prefix='coder-warmup-') as tmp:
             temp_root = Path(tmp)
             (temp_root / 'README.md').write_text(
                 'Code-Coder warm-up sandbox. Keine Dateien schreiben, keine Shell-Kommandos ausfuehren.\n',
                 encoding='utf-8',
             )
-            for attempt in range(1, WARMUP_MAX_ATTEMPTS + 1):
+            for attempt in range(1, max_attempts + 1):
                 prompt = build_warmup_prompt(roles, role_key, agent_name, attempt, issues)
                 timeout = 180 if role_key.startswith('coder') else 120
                 try:
@@ -1367,10 +1369,14 @@ def ensure_warmup_profiles(cfg: dict, project_root: Path, refresh: bool = False)
                 except Exception as e:
                     issues = [str(e)]
                     raw = f'[warmup failed] {e}'
+                    if cached_fallback and refresh:
+                        break
                     continue
                 parsed = extract_json(raw)
                 if not parsed:
                     issues = ['kein parsebares JSON geliefert']
+                    if cached_fallback and refresh:
+                        break
                     continue
                 payload = normalize_handshake_payload(parsed, agent_name, role_key)
                 issues = validate_handshake_payload(payload, agent_name, role_key)
@@ -1394,7 +1400,7 @@ def ensure_warmup_profiles(cfg: dict, project_root: Path, refresh: bool = False)
             resolved[role_key] = record
             continue
 
-        cached = load_warmup_profile(project_root, cfg, role_key)
+        cached = cached_fallback or load_warmup_profile(project_root, cfg, role_key)
         if cached:
             append_protocol(project_root, 'system', f'warmup-{role_key}-fallback-cache', f'Warm-up Refresh fehlgeschlagen; nutze Cache fuer {agent_name}')
             resolved[role_key] = cached
