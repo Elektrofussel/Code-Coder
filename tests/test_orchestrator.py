@@ -12,7 +12,9 @@ from coder.orchestrator import (
     append_protocol,
     bash_completion_script,
     boss_recovery_policy,
+    boss_fallback_agent,
     boss_runtime_agent,
+    run_boss_stage_with_policy,
     boss_stage_timeout,
     _api_coder_timeout,
     build_verifier_prompt,
@@ -737,6 +739,49 @@ line 2",
         runtime = boss_runtime_agent(boss, 'dispatch')
         self.assertEqual(runtime.allowed_tools, '')
         self.assertEqual(runtime.permission_mode, '')
+
+    def test_boss_fallback_agent_prefers_codex_when_claude_is_boss(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {
+                'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                'codex': {'cmd': 'codex'},
+            },
+        }
+        fallback = boss_fallback_agent(cfg, Path('/tmp/demo'))
+        self.assertIsNotNone(fallback)
+        self.assertEqual(fallback.name, 'codex')
+
+    @patch('coder.orchestrator.time.sleep', return_value=None)
+    @patch('coder.orchestrator.run_agent')
+    def test_run_boss_stage_with_policy_falls_back_to_codex_on_claude_limit(
+        self,
+        run_agent_mock,
+        sleep_mock,
+    ) -> None:
+        run_agent_mock.side_effect = [
+            RuntimeError("Agent claude failed: rc=1 You've hit your limit · resets 9pm (Europe/Berlin)"),
+            '{"loop": 1, "status": "dispatch", "summary": "ok", "goal": "g", "coder_prompt": "do", "verifier_focus": [], "done_when": ["x"], "notes": ""}',
+        ]
+        boss = AgentSpec(name='claude', cmd='claude')
+        fallback = AgentSpec(name='codex', cmd='codex')
+        with tempfile.TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            (project_root / '.coder').mkdir()
+            raw, parsed = run_boss_stage_with_policy(
+                boss,
+                project_root,
+                'claude',
+                'dispatch',
+                1,
+                'prompt',
+                [5, 5],
+                boss_fallback=fallback,
+            )
+
+        self.assertEqual(parsed['status'], 'dispatch')
+        self.assertEqual(run_agent_mock.call_args_list[1].args[0].name, 'codex')
+        self.assertIn('"status": "dispatch"', raw)
 
     def test_api_coder_timeout_scales_with_prompt_length(self) -> None:
         self.assertEqual(_api_coder_timeout(180, 'x' * 1000), 180)

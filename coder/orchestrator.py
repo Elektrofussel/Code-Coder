@@ -493,6 +493,13 @@ def agent_from_cfg(cfg: dict, role_key: str, project_root: Path | None = None) -
     return agent_from_name(cfg, role_name, project_root=project_root, role_key=role_key)
 
 
+def boss_fallback_agent(cfg: dict, project_root: Path | None = None) -> AgentSpec | None:
+    primary = str((cfg.get('roles') or {}).get('boss') or '').strip().lower()
+    if primary == 'claude' and 'codex' in (cfg.get('agents') or {}):
+        return agent_from_name(cfg, 'codex', project_root=project_root, role_key='boss')
+    return None
+
+
 def protocol_paths(project_root: Path) -> list[Path]:
     paths: list[tuple[int, Path]] = []
     base = project_root / f'{PROTOCOL_BASE}.md'
@@ -4790,33 +4797,37 @@ def run_boss_stage_with_policy(
     loop: int,
     prompt: str | list[str],
     timeout: int | list[int],
+    boss_fallback: AgentSpec | None = None,
 ) -> tuple[str, dict | None]:
     last_detail = ''
     last_raw = ''
     prompts = prompt if isinstance(prompt, list) else [prompt, prompt]
     timeouts = timeout if isinstance(timeout, list) else [timeout, timeout]
     max_attempts = max(len(prompts), len(timeouts), 2)
+    active_boss = boss
+    fallback_used = False
     for attempt in range(1, max_attempts + 1):
         phase = f'boss-{stage}-{loop}-attempt-{attempt}'
         current_prompt = prompts[min(attempt - 1, len(prompts) - 1)]
         current_timeout = timeouts[min(attempt - 1, len(timeouts) - 1)]
-        current_boss = boss_runtime_agent(boss, stage)
+        current_boss = boss_runtime_agent(active_boss, stage)
+        current_actor = current_boss.name or boss_name
         try:
-            watchdog_begin(project_root, boss_name, phase, current_timeout, detail=f'Boss-{stage} gestartet')
+            watchdog_begin(project_root, current_actor, phase, current_timeout, detail=f'Boss-{stage} gestartet')
             raw = run_agent(current_boss, current_prompt, project_root, timeout=current_timeout)
             parsed = normalize_stage_payload(stage, extract_json(raw), loop=loop)
             validation = validate_stage_payload(stage, parsed)
             if parsed and not validation:
                 status = str(parsed.get('status', '')).lower() or 'ok'
-                watchdog_end(project_root, boss_name, phase, status, detail=str(parsed.get('summary', '') or parsed.get('decision', '')))
+                watchdog_end(project_root, current_actor, phase, status, detail=str(parsed.get('summary', '') or parsed.get('decision', '')))
                 if attempt > 1:
                     record_recovery_event(
                         project_root,
-                        boss_name,
+                        current_actor,
                         phase,
-                        'retry',
+                        'fallback' if fallback_used else 'retry',
                         'recovered',
-                        detail=f'Boss-{stage} nach Retry wiederhergestellt',
+                        detail=f'Boss-{stage} nach {"Fallback" if fallback_used else "Retry"} wiederhergestellt',
                         retries=attempt,
                         loop=loop,
                     )
@@ -4827,10 +4838,45 @@ def run_boss_stage_with_policy(
             last_detail = str(e).replace('\x00', ' ')
             last_raw = f'[boss {stage} failed] {last_detail}'
 
+        provider_issue = classify_provider_issue(last_detail)
+        if (
+            boss_fallback is not None
+            and not fallback_used
+            and current_boss.name == 'claude'
+            and (
+                provider_issue in ('rate limited or plan restricted', 'authentication failed', 'access denied')
+                or 'agent claude failed: rc=' in last_detail.lower()
+            )
+        ):
+            detail = f'Boss-Fallback auf {boss_fallback.name}: {provider_issue}'
+            record_recovery_event(
+                project_root,
+                current_actor,
+                phase,
+                'fallback',
+                'recovering',
+                detail=detail,
+                retries=attempt,
+                loop=loop,
+            )
+            watchdog_recover(
+                project_root,
+                current_actor,
+                phase,
+                current_timeout,
+                detail=detail,
+                recovery=detail,
+                retries=attempt,
+            )
+            append_protocol(project_root, 'system', f'boss-{stage}-fallback-{loop}-{attempt}', detail)
+            active_boss = boss_fallback
+            fallback_used = True
+            continue
+
         policy = boss_recovery_policy(stage, last_detail, attempt, max_attempts)
         record_recovery_event(
             project_root,
-            boss_name,
+            current_actor,
             phase,
             policy['action'],
             'recovering' if policy['action'] == 'retry' else 'blocked',
@@ -4841,7 +4887,7 @@ def run_boss_stage_with_policy(
         if policy['action'] == 'retry':
             watchdog_recover(
                 project_root,
-                boss_name,
+                current_actor,
                 phase,
                 current_timeout,
                 detail=policy['detail'],
@@ -4852,7 +4898,7 @@ def run_boss_stage_with_policy(
             time.sleep(attempt)
             continue
 
-        watchdog_end(project_root, boss_name, phase, 'blocked', detail=policy['summary'])
+        watchdog_end(project_root, current_actor, phase, 'blocked', detail=policy['summary'])
         failure = build_boss_stage_failure_result(loop, stage, last_detail)
         return last_raw or json.dumps(failure, ensure_ascii=False, indent=2), failure
 
@@ -5022,6 +5068,7 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
                 0,
                 assignment,
                 boss_stage_timeout(roles['boss'], 'init'),
+                boss_fallback=boss_fallback_agent(cfg, project_root),
             )
             if parsed and str(parsed.get('status', '')).lower() == 'blocked':
                 raise RuntimeError(parsed.get('notes') or parsed.get('summary') or 'Boss-Initialanalyse blieb fehlerhaft')
@@ -5270,6 +5317,7 @@ def run(
                     i,
                     dispatch_prompts,
                     boss_stage_timeouts(roles['boss'], 'dispatch'),
+                    boss_fallback=boss_fallback_agent(cfg, project_root),
                 )
             else:
                 dispatch_raw = str(loop_cached_artifacts.get('dispatch_raw') or '')
@@ -5502,6 +5550,7 @@ def run(
                 i,
                 review_prompts,
                 boss_stage_timeouts(roles['boss'], 'review'),
+                boss_fallback=boss_fallback_agent(cfg, project_root),
             )
             review_json = normalize_review_result(review_json, verifier_json, coder_json)
             write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))
@@ -5687,6 +5736,8 @@ def classify_provider_issue(detail: str) -> str:
         return 'access denied'
     if '404' in low:
         return 'model or endpoint not found'
+    if 'hit your limit' in low or 'resets ' in low:
+        return 'rate limited or plan restricted'
     if '429' in low and 'subscription' in low:
         return 'model not included in current plan'
     if '429' in low:

@@ -114,6 +114,28 @@ class AdapterHelpersTest(TestCase):
         first_cmd = run_mock.call_args_list[0].args[0]
         self.assertEqual(first_cmd[-1], 'prompt')
 
+    @patch('coder.adapters.build_cmd', return_value=['claude'])
+    @patch('coder.adapters.build_env', return_value={})
+    @patch('coder.adapters.subprocess.run')
+    def test_run_agent_surfaces_stdout_for_nonzero_exit(
+        self,
+        run_mock,
+        build_env_mock,
+        build_cmd_mock,
+    ) -> None:
+        run_mock.side_effect = [
+            subprocess.CompletedProcess(['claude', '--print', 'prompt'], 1, "You've hit your limit", ''),
+            subprocess.CompletedProcess(['claude', '-p', 'prompt'], 1, "You've hit your limit", ''),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = AgentSpec(name='claude', cmd='claude')
+            with self.assertRaises(RuntimeError) as ctx:
+                run_agent(agent, 'prompt', root, timeout=1)
+
+        self.assertIn("You've hit your limit", str(ctx.exception))
+
     @patch('coder.adapters.run_zai_agent')
     @patch('coder.adapters.run_codex_agent')
     def test_run_agent_zai_uses_api_runtime_even_with_codex_command(

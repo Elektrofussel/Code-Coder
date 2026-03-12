@@ -213,7 +213,16 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
             p = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=timeout, env=env)
             if p.returncode == 0 and (p.stdout.strip() or p.stderr.strip()):
                 return (p.stdout + '\n' + p.stderr).strip()
-            last_err = f"rc={p.returncode} {p.stderr[-400:]}"
+            stdout = (p.stdout or '').strip()
+            stderr = (p.stderr or '').strip()
+            detail = stdout
+            if stdout and stderr:
+                detail = f'{stdout} | {stderr}'
+            elif stderr:
+                detail = stderr
+            if len(detail) > 400:
+                detail = detail[:400] + '...'
+            last_err = f"rc={p.returncode} {detail}".rstrip()
         except subprocess.TimeoutExpired as e:
             last_err = _compact_error_text(e, timeout)
         except Exception as e:
