@@ -25,6 +25,7 @@ from .parallel import (
     apply_parallel_changes,
     detect_parallel_conflicts,
     normalize_dispatch_tasks,
+    parallel_dir,
     resolve_worker_pool,
     run_parallel_tasks,
     task_queue_path,

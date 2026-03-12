@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.0
+- Complete parallel coder implementation with full test coverage
+- Fix missing `parallel_dir` import in orchestrator (bug: NameError at runtime when parallel mode writes coder/verifier task artifacts)
+- Add comprehensive tests for workspace isolation: `ensure_worker_workspace`, `collect_workspace_changes`, `apply_parallel_changes`
+- Add tests for `run_parallel_tasks` including worker exception handling and empty-task edge case
+- Add orchestrator-level parallel tests: `parallel_runtime_settings`, `_parallel_task_dispatch`, `_parallel_state_payload`, `run_parallel_coder_loop`, `run_parallel_verifier_queue`
+- Test suite expanded from 159 to 191 tests (32 new parallel tests, all passing)
+
 ## v1.0.0
 - Formal first release with semantic versioning and release checklist
 - Setup, init, code, config, update, uninstall, doctor and TUI are aligned on the same supervisor and support-path model
