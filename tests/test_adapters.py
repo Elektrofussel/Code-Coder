@@ -1,10 +1,11 @@
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, _sanitize_prompt, _timeout_slices, build_cmd, run_agent, run_codex_agent, run_zai_agent
+from coder.adapters import AgentSpec, _remaining_attempt_timeout, _sanitize_prompt, _timeout_slices, build_cmd, run_agent, run_codex_agent, run_zai_agent
 
 
 class AdapterHelpersTest(TestCase):
@@ -16,6 +17,27 @@ class AdapterHelpersTest(TestCase):
 
     def test_sanitize_prompt_removes_null_bytes(self) -> None:
         self.assertEqual(_sanitize_prompt('abc\x00def'), 'abcdef')
+
+    def test_remaining_attempt_timeout_reuses_leftover_budget(self) -> None:
+        started = time.monotonic() - 2
+        timeout = _remaining_attempt_timeout(
+            total_timeout=360,
+            planned_timeout=108,
+            started_at=started,
+            remaining_attempts_after_current=1,
+        )
+        self.assertGreaterEqual(timeout, 108)
+
+    def test_remaining_attempt_timeout_keeps_reserve_for_future_attempts(self) -> None:
+        started = time.monotonic() - 340
+        timeout = _remaining_attempt_timeout(
+            total_timeout=360,
+            planned_timeout=180,
+            started_at=started,
+            remaining_attempts_after_current=1,
+        )
+        self.assertGreaterEqual(timeout, 1)
+        self.assertLess(timeout, 20)
 
     @patch('coder.adapters.os.geteuid', return_value=0)
     def test_build_cmd_makes_claude_root_compatible_and_keeps_system_prompt_file(self, geteuid_mock) -> None:
@@ -138,7 +160,7 @@ class AdapterHelpersTest(TestCase):
         self.assertEqual(out, '{"status":"implemented"}')
         self.assertEqual(openai_request_mock.call_count, 2)
         self.assertEqual(openai_request_mock.call_args_list[0].args[3], 3)
-        self.assertEqual(openai_request_mock.call_args_list[1].args[3], 2)
+        self.assertEqual(openai_request_mock.call_args_list[1].args[3], 4)
 
     @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
     @patch('coder.adapters._openai_request')
@@ -170,6 +192,36 @@ class AdapterHelpersTest(TestCase):
         self.assertEqual(openai_request_mock.call_count, 2)
         self.assertEqual(openai_request_mock.call_args_list[0].args[3], 2)
         self.assertEqual(openai_request_mock.call_args_list[1].args[3], 1)
+
+    @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
+    @patch('coder.adapters._openai_request')
+    @patch('coder.adapters.time.monotonic')
+    def test_run_zai_agent_gives_retry_access_to_remaining_total_budget(
+        self,
+        monotonic_mock,
+        openai_request_mock,
+        build_env_mock,
+    ) -> None:
+        monotonic_mock.side_effect = [100.0, 100.0, 102.0]
+        openai_request_mock.side_effect = [
+            '{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"thinking"}}]}',
+            '{"choices":[{"finish_reason":"stop","message":{"content":"{\\"status\\":\\"implemented\\"}"}}]}',
+        ]
+
+        agent = AgentSpec(
+            name='zai',
+            cmd='python-zai',
+            model='glm-4.7',
+            execution_mode='api_structured_coder',
+            provider_base_url='https://api.z.ai/api/coding/paas/v4',
+            provider_env_key='ZAI_API_KEY',
+        )
+        out = run_zai_agent(agent, 'Reply with JSON', timeout=360)
+
+        self.assertEqual(out, '{"status":"implemented"}')
+        self.assertEqual(openai_request_mock.call_count, 2)
+        self.assertEqual(openai_request_mock.call_args_list[0].args[3], 300)
+        self.assertGreater(openai_request_mock.call_args_list[1].args[3], 108)
 
     @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
     @patch('coder.adapters._openai_request')
