@@ -144,6 +144,33 @@ class OrchestratorHelpersTest(TestCase):
         self.assertIn('goal missing', issues)
         self.assertIn('coder_prompt missing', issues)
 
+    def test_validate_stage_payload_accepts_parallel_dispatch_without_top_level_coder_prompt(self) -> None:
+        payload = normalize_stage_payload(
+            'dispatch',
+            {
+                'status': 'dispatch',
+                'summary': 'parallel work',
+                'goal': 'build two independent modules',
+                'coding_tasks': [
+                    {
+                        'id': 'task-1',
+                        'goal': 'one',
+                        'coder_prompt': 'do one',
+                        'done_when': ['done'],
+                    },
+                    {
+                        'id': 'task-2',
+                        'goal': 'two',
+                        'coder_prompt': 'do two',
+                        'done_when': ['done'],
+                    },
+                ],
+            },
+            loop=2,
+        )
+        issues = validate_stage_payload('dispatch', payload)
+        self.assertEqual(issues, [])
+
     def test_normalize_stage_payload_backfills_verifier_risk(self) -> None:
         payload = normalize_stage_payload('verifier', {'status': 'accepted', 'summary': 'ok'}, loop=1)
         self.assertEqual(payload['risk_level'], 'medium')

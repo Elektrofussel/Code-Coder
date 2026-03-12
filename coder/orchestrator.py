@@ -3379,11 +3379,12 @@ def validate_stage_payload(stage: str, payload: dict | None) -> list[str]:
         if status not in ('dispatch', 'done', 'blocked'):
             issues.append(f'status invalid={status}')
         if status == 'dispatch':
+            has_parallel_tasks = bool(payload.get('coding_tasks'))
             if not payload.get('goal'):
                 issues.append('goal missing')
-            if not payload.get('coder_prompt'):
+            if not payload.get('coder_prompt') and not has_parallel_tasks:
                 issues.append('coder_prompt missing')
-            if not payload.get('done_when'):
+            if not payload.get('done_when') and not has_parallel_tasks:
                 issues.append('done_when missing')
         if not payload.get('summary'):
             issues.append('summary missing')
