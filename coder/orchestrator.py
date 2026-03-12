@@ -596,10 +596,7 @@ def _prefer_reference_repo_for_relative_path(project_root: Path, rel_path: str) 
         return True
     if rel in {'README.md', 'CHANGELOG.md', 'VERSION', 'install-coder.sh'}:
         return True
-    try:
-        return (ref_root / rel).exists()
-    except Exception:
-        return False
+    return False
 
 
 def _resolve_allowed_change_path(project_root: Path, raw_path: str) -> tuple[Path | None, str]:
