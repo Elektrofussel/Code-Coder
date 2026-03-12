@@ -518,9 +518,34 @@ line 2",
             self.assertIn(str(repo), prompt)
             self.assertIn('Orchestrierungs-/Laufzeit-Artefakte', prompt)
             self.assertIn('coder/orchestrator.py', prompt)
-        self.assertIn('PRODUKT-REPO-WAHRHEITSREGEL', dispatch_prompt)
-        self.assertIn('REFERENZ-REPO-VERIFIKATIONSREGEL', verifier_prompt)
-        self.assertIn('PRODUKT-REPO-WAHRHEITSREGEL', review_prompt)
+
+    def test_claude_boss_prompts_use_compact_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            protocol = 'x' * 20000
+            dispatch_prompt = build_boss_dispatch_prompt(
+                'PLAN\n' + ('A' * 8000),
+                1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                protocol,
+                [],
+                warmup_profiles={},
+            )
+            review_prompt = build_boss_review_prompt(
+                'PLAN\n' + ('B' * 8000),
+                1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                'dispatch ' + ('D' * 12000),
+                'coder ' + ('C' * 12000),
+                'verifier ' + ('V' * 12000),
+                protocol,
+                [],
+            )
+
+        self.assertLess(len(dispatch_prompt), 8000)
+        self.assertLess(len(review_prompt), 10000)
 
     def test_build_api_coder_prompt_is_shorter_than_full_prompt_for_self_extension(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

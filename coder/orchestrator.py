@@ -3437,7 +3437,7 @@ def build_boss_dispatch_prompt(
     warmup_profiles: dict[str, dict] | None = None,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
-    compact_boss = str(roles.get('boss') or '').strip().lower() == 'codex'
+    compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
     schema = {
         "loop": step_index,
         "status": "dispatch|done|blocked",
@@ -3925,7 +3925,7 @@ def build_boss_review_prompt(
     open_items: list[str],
 ) -> str:
     boss_name = boss_identity(roles['boss'])
-    compact_boss = str(roles.get('boss') or '').strip().lower() == 'codex'
+    compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
     schema = {
         "loop": loop,
         "status": "done|continue|blocked",
