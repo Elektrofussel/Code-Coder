@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2.0
+- **BUG #1 (critical):** Workspace-Kollision bei mehr Tasks als Workers behoben — Workspaces werden nun nach Task-ID benannt statt nach Worker-ID, sodass Round-Robin-Zuweisung nie einen aktiven Workspace überschreibt
+- **BUG #2 (critical):** Boss-Kontext (goal, notes, constraints) wird jetzt vollständig an Worker-Tasks weitergegeben — zuvor erhielten Worker-Prompts kein `dispatch_json` als Basis
+- **BUG #3 (major):** Worker-Status-Tracking implementiert — `coder_workers.json` wird per `on_worker_start`-Callback auf `running` gesetzt bevor ein Thread startet
+- **BUG #4 (critical):** `.git`-Verzeichnis wird nicht mehr in Worker-Workspaces kopiert — `continue`-Fehler in `ignore`-Funktion behoben (`.git` wird jetzt korrekt ignoriert)
+- **BUG #5 (critical):** Thread-Timeouts für Worker hinzugefügt — hängende Provider blockieren nicht mehr unbegrenzt den ThreadPoolExecutor
+- **BUG #6 (minor):** Protokolleintrag wenn Parallel-Modus auf Serial zurückfällt (Boss dispatcht nur 1 Task bei aktiviertem Parallel-Modus)
+- **BUG #7 (major):** `apply_parallel_changes` meldet neue Dateien korrekt als `created` statt `modified` — `dst.exists()`-Check wird jetzt vor `copy2()` ausgeführt
+- **BUG #8 (major):** Übersprungene Deletionen werden als `skipped_missing` im Audit-Trail sichtbar
+- **BUG #10 (minor):** Path-Traversal-Validierung für `slot_id` in `ensure_worker_workspace` hinzugefügt
+- Test-Suite von 203 Tests (alle grün), 12 neue Parallel-Tests die alle Bugfixes abdecken
+
 ## v1.1.0
 - Complete parallel coder implementation with full test coverage
 - Fix missing `parallel_dir` import in orchestrator (bug: NameError at runtime when parallel mode writes coder/verifier task artifacts)

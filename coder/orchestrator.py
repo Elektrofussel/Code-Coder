@@ -4010,11 +4010,14 @@ def _run_parallel_worker_task(
     workspace: Path,
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None,
+    dispatch_json: dict | None = None,
 ) -> dict:
     worker_cfg = json.loads(json.dumps(cfg))
     worker_cfg['roles']['coder'] = str(worker.get('agent') or cfg.get('roles', {}).get('coder') or '')
     worker_cfg['fallbacks'] = {}
-    task_dispatch = _parallel_task_dispatch({}, task)
+    # BUG #2 fixed: pass full dispatch_json as base so workers receive the boss-level
+    # context (global goal, constraints, notes) in addition to task-specific fields.
+    task_dispatch = _parallel_task_dispatch(dispatch_json or {}, task)
     coder_prompt = build_coder_execution_prompt(
         plan,
         loop,
@@ -4072,10 +4075,25 @@ def run_parallel_coder_loop(
             }
         )
     write_parallel_json(task_queue_path(project_root), _parallel_state_payload(loop, task_rows, workers, stage='queued'))
+    # BUG #3: initialise worker state as 'idle' (will be updated to 'running' on start).
     write_parallel_json(workers_state_path(project_root), {'loop': int(loop), 'workers': workers, 'updatedAt': ts()})
 
+    # BUG #3 fix: callback sets worker to 'running' and writes state before each task starts.
+    workers_live: list[dict] = [dict(w) for w in workers]
+
+    def _on_worker_start(task: dict, worker: dict) -> None:
+        task_id = str(task.get('id') or '')
+        for w in workers_live:
+            if w.get('id') == worker.get('id'):
+                w['status'] = 'running'
+                w['taskId'] = task_id
+        write_parallel_json(
+            workers_state_path(project_root),
+            {'loop': int(loop), 'workers': workers_live, 'updatedAt': ts()},
+        )
+
     def _runner(task: dict, worker: dict, workspace: Path) -> dict:
-        return _run_parallel_worker_task(cfg, plan, loop, task, worker, workspace, open_items, warmup_profiles)
+        return _run_parallel_worker_task(cfg, plan, loop, task, worker, workspace, open_items, warmup_profiles, dispatch_json=dispatch_json)
 
     results = run_parallel_tasks(
         tasks=tasks,
@@ -4084,6 +4102,7 @@ def run_parallel_coder_loop(
         loop=loop,
         project_root=project_root,
         run_worker=_runner,
+        on_worker_start=_on_worker_start,
     )
     conflicts = detect_parallel_conflicts(results)
     conflict_map = {str(item.get('taskId') or ''): list(item.get('paths') or []) for item in conflicts}
@@ -5381,7 +5400,11 @@ def run(
             if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='coder', loop=i):
                 return
 
-            parallel_mode = bool(parallel_settings.get('enabled')) and len(normalize_dispatch_tasks(dispatch_json, len(parallel_settings.get('workers') or []))) > 1
+            _parallel_tasks_count = len(normalize_dispatch_tasks(dispatch_json, len(parallel_settings.get('workers') or [])))
+            parallel_mode = bool(parallel_settings.get('enabled')) and _parallel_tasks_count > 1
+            # BUG #6 fix: log explicit fallback so monitoring can detect the discrepancy.
+            if parallel_settings.get('enabled') and not parallel_mode:
+                append_protocol(project_root, 'system', f'parallel-serial-fallback-{i}', f'Parallel aktiviert, aber Boss sendete nur {_parallel_tasks_count} Task(s) — Single-Coder-Modus wird verwendet.')
             coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json, open_items, warmup_profiles=warmup_profiles)
             write_handoff(
                 project_root,

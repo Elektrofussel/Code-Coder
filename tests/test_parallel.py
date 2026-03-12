@@ -1,5 +1,7 @@
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
@@ -200,11 +202,66 @@ class WorkspaceIsolationTest(unittest.TestCase):
             (root / '.coder').mkdir()
             (root / '.coder' / 'state.json').write_text('{}')
 
-            workspace = ensure_worker_workspace(root, 'run-1', 1, 'coder-1')
+            workspace = ensure_worker_workspace(root, 'run-1', 1, 'task-1')
 
             self.assertTrue((workspace / 'src' / 'app.py').exists())
             self.assertTrue((workspace / 'README.md').exists())
             self.assertFalse((workspace / '.coder').exists())
+
+    def test_ensure_worker_workspace_excludes_git(self) -> None:
+        """BUG #4 fix: .git must NOT be copied into worker workspaces."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+            (root / '.git').mkdir()
+            (root / '.git' / 'config').write_text('[core]')
+            (root / 'src').mkdir()
+            (root / 'src' / 'main.py').write_text('pass')
+
+            workspace = ensure_worker_workspace(root, 'run-1', 1, 'task-1')
+
+            self.assertFalse((workspace / '.git').exists(), '.git must be excluded from workspace')
+            self.assertTrue((workspace / 'src' / 'main.py').exists())
+
+    def test_ensure_worker_workspace_named_by_task_id(self) -> None:
+        """BUG #1 fix: workspace path contains task-id so each task gets an isolated dir."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+            (root / 'f.txt').write_text('x')
+
+            ws1 = ensure_worker_workspace(root, 'run-1', 1, 'task-1')
+            ws2 = ensure_worker_workspace(root, 'run-1', 1, 'task-2')
+
+            self.assertNotEqual(ws1, ws2)
+            self.assertIn('task-1', str(ws1))
+            self.assertIn('task-2', str(ws2))
+
+    def test_ensure_worker_workspace_no_collision_same_worker_different_tasks(self) -> None:
+        """BUG #1: when same coder-1 is assigned task-1 and task-3, workspaces must be separate."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+            (root / 'x.py').write_text('v1')
+
+            # Simulate round-robin: coder-1 handles task-1 first
+            ws_task1 = ensure_worker_workspace(root, 'run-1', 1, 'task-1')
+            self.assertEqual((ws_task1 / 'x.py').read_text(), 'v1')
+
+            # Now coder-1 is also assigned task-3 — previously this would WIPE task-1 workspace
+            ws_task3 = ensure_worker_workspace(root, 'run-1', 1, 'task-3')
+
+            # task-1 workspace must still exist undamaged
+            self.assertTrue((ws_task1 / 'x.py').exists(), 'task-1 workspace must not be deleted when task-3 starts')
+            self.assertNotEqual(ws_task1, ws_task3)
+
+    def test_ensure_worker_workspace_rejects_path_traversal(self) -> None:
+        """BUG #10: unsafe slot_id values must raise ValueError."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+            with self.assertRaises(ValueError):
+                ensure_worker_workspace(root, 'run-1', 1, '../../etc')
 
     def test_ensure_worker_workspace_overwrites_existing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -212,11 +269,11 @@ class WorkspaceIsolationTest(unittest.TestCase):
             root.mkdir()
             (root / 'file.txt').write_text('v1')
 
-            ws1 = ensure_worker_workspace(root, 'run-1', 1, 'coder-1')
+            ws1 = ensure_worker_workspace(root, 'run-1', 1, 'task-slot-1')
             self.assertEqual((ws1 / 'file.txt').read_text(), 'v1')
 
             (root / 'file.txt').write_text('v2')
-            ws2 = ensure_worker_workspace(root, 'run-1', 1, 'coder-1')
+            ws2 = ensure_worker_workspace(root, 'run-1', 1, 'task-slot-1')
             self.assertEqual(ws2, ws1)
             self.assertEqual((ws2 / 'file.txt').read_text(), 'v2')
 
@@ -260,6 +317,40 @@ class WorkspaceIsolationTest(unittest.TestCase):
 
             changes = collect_workspace_changes(base, worker)
             self.assertIn('new.py', changes['changed'])
+
+    def test_apply_parallel_changes_reports_created_for_new_files(self) -> None:
+        """BUG #7 fix: new files must be reported as 'created', not 'modified'."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            worker = Path(tmp) / 'worker'
+            root.mkdir()
+            worker.mkdir()
+            (worker / 'brand_new.py').write_text('new content')
+
+            applied = apply_parallel_changes(root, worker, ['brand_new.py'], [])
+            self.assertTrue(any(e.startswith('created') for e in applied), f'Expected "created" in {applied}')
+
+    def test_apply_parallel_changes_reports_modified_for_existing_files(self) -> None:
+        """BUG #7 fix: existing files modified by worker must be reported as 'modified'."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            worker = Path(tmp) / 'worker'
+            root.mkdir()
+            worker.mkdir()
+            (root / 'existing.py').write_text('old')
+            (worker / 'existing.py').write_text('new')
+
+            applied = apply_parallel_changes(root, worker, ['existing.py'], [])
+            self.assertTrue(any(e.startswith('modified') for e in applied), f'Expected "modified" in {applied}')
+
+    def test_apply_parallel_changes_reports_skipped_missing_deletion(self) -> None:
+        """BUG #8 fix: missing files in delete list must appear as 'skipped_missing' in output."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+
+            applied = apply_parallel_changes(root, root, [], ['ghost.py'])
+            self.assertTrue(any('skipped_missing' in e for e in applied), f'Expected skipped_missing in {applied}')
 
     def test_apply_parallel_changes_copies_modified_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,6 +429,70 @@ class RunParallelTasksTest(unittest.TestCase):
             for r in results:
                 self.assertIn('file.txt', r['changedFiles'])
 
+    def test_run_parallel_tasks_workspace_named_by_task_id(self) -> None:
+        """BUG #1: each task gets a separate workspace based on task id."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+            (root / 'f.txt').write_text('base')
+
+            observed_workspaces: list[str] = []
+            tasks = [
+                {'id': 'task-alpha', 'coder_prompt': 'a'},
+                {'id': 'task-beta', 'coder_prompt': 'b'},
+                {'id': 'task-gamma', 'coder_prompt': 'c'},
+            ]
+            # Only 2 workers; task-gamma would map to coder-1 again in the old code
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+
+            def mock_runner(task: dict, worker: dict, workspace: Path) -> dict:
+                observed_workspaces.append(str(workspace))
+                return {'status': 'implemented', 'json': {'status': 'implemented'}}
+
+            run_parallel_tasks(
+                tasks=tasks,
+                workers=workers,
+                run_id='run-x',
+                loop=1,
+                project_root=root,
+                run_worker=mock_runner,
+            )
+
+            # All workspace paths must be distinct
+            self.assertEqual(len(set(observed_workspaces)), 3, 'Each task needs its own workspace')
+            # Workspace paths contain task ids
+            self.assertTrue(any('task-alpha' in p for p in observed_workspaces))
+            self.assertTrue(any('task-beta' in p for p in observed_workspaces))
+            self.assertTrue(any('task-gamma' in p for p in observed_workspaces))
+
+    def test_run_parallel_tasks_on_worker_start_callback(self) -> None:
+        """BUG #3 fix: on_worker_start callback must be invoked before task execution."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+
+            started: list[str] = []
+
+            def mock_runner(task: dict, worker: dict, workspace: Path) -> dict:
+                return {'status': 'implemented', 'json': {'status': 'implemented'}}
+
+            def on_start(task: dict, worker: dict) -> None:
+                started.append(task['id'])
+
+            run_parallel_tasks(
+                tasks=[{'id': 'x', 'coder_prompt': 'p'}],
+                workers=[{'id': 'coder-1', 'agent': 'codex', 'status': 'idle'}],
+                run_id='r',
+                loop=1,
+                project_root=root,
+                run_worker=mock_runner,
+                on_worker_start=on_start,
+            )
+            self.assertIn('x', started)
+
     def test_run_parallel_tasks_handles_worker_exception(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'project'
@@ -374,6 +529,33 @@ class RunParallelTasksTest(unittest.TestCase):
         )
         self.assertEqual(results, [])
 
+    def test_run_parallel_tasks_results_sorted_by_task_id(self) -> None:
+        """Results are always returned in task-id order regardless of completion order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+
+            tasks = [
+                {'id': 'task-b', 'coder_prompt': 'b'},
+                {'id': 'task-a', 'coder_prompt': 'a'},
+            ]
+            workers = [{'id': 'coder-1', 'agent': 'codex', 'status': 'idle'}]
+
+            def slow_a_fast_b(task: dict, worker: dict, workspace: Path) -> dict:
+                if task['id'] == 'task-a':
+                    time.sleep(0.05)
+                return {'status': 'implemented', 'json': {'status': 'implemented'}}
+
+            results = run_parallel_tasks(
+                tasks=tasks,
+                workers=workers,
+                run_id='r',
+                loop=1,
+                project_root=root,
+                run_worker=slow_a_fast_b,
+            )
+            self.assertEqual([r['taskId'] for r in results], ['task-a', 'task-b'])
+
 
 class OrchestratorParallelTest(unittest.TestCase):
     def test_parallel_runtime_settings_enables_with_flags(self) -> None:
@@ -402,6 +584,22 @@ class OrchestratorParallelTest(unittest.TestCase):
         self.assertEqual(merged['goal'], 'task goal')
         self.assertEqual(merged['coder_prompt'], 'task prompt')
         self.assertEqual(merged['done_when'], ['criterion'])
+
+    def test_parallel_task_dispatch_preserves_boss_context(self) -> None:
+        """BUG #2 fix: boss-level notes/constraints must survive into worker dispatch."""
+        dispatch = {
+            'goal': 'dispatch goal',
+            'notes': 'important boss note',
+            'done_when': ['from dispatch'],
+            'coding_tasks': [],
+        }
+        task = {'coder_prompt': 'task prompt', 'goal': ''}
+        merged = _parallel_task_dispatch(dispatch, task)
+        # Boss-level notes must still be in the merged dispatch
+        self.assertIn('notes', merged)
+        self.assertEqual(merged['notes'], 'important boss note')
+        # coding_tasks key from boss dispatch may be present (it's merged)
+        self.assertEqual(merged['done_when'], ['from dispatch'])
 
     def test_parallel_task_dispatch_falls_back_to_dispatch_values(self) -> None:
         dispatch = {'goal': 'dispatch goal', 'done_when': ['from dispatch']}
@@ -438,6 +636,8 @@ class OrchestratorParallelTest(unittest.TestCase):
                 'fallbacks': {},
             }
             dispatch = {
+                'goal': 'global goal',
+                'notes': 'boss-level constraint',
                 'coding_tasks': [
                     {'id': 'task-1', 'title': 'First', 'coder_prompt': 'do first', 'goal': 'first goal'},
                     {'id': 'task-2', 'title': 'Second', 'coder_prompt': 'do second', 'goal': 'second goal'},
@@ -457,6 +657,42 @@ class OrchestratorParallelTest(unittest.TestCase):
         self.assertIn('parallelTasks', coder_json)
         self.assertEqual(len(coder_json['parallelTasks']), 2)
         self.assertIn(coder_json['status'], ('implemented', 'partial'))
+
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='prompt')
+    @patch('coder.orchestrator.apply_structured_coder_changes', return_value=[])
+    def test_run_parallel_coder_loop_writes_workers_state(self, mock_apply, mock_prompt, mock_coder) -> None:
+        """BUG #3 fix: coder_workers.json must be written with initial state."""
+        mock_coder.return_value = ('raw', {'status': 'implemented', 'changes': [], 'tests': [], 'summary': 'ok'}, 'codex')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir(parents=True)
+            (root / 'f.py').write_text('x')
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'model': 'codex'}},
+                'fallbacks': {},
+            }
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'do it', 'goal': 'goal'},
+                    {'id': 'task-2', 'coder_prompt': 'do it too', 'goal': 'goal2'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {'enabled': True, 'maxWorkers': 2, 'workers': workers, 'verifierBacklogThreshold': 2}
+
+            run_parallel_coder_loop(cfg, 'plan', 1, root, {'runId': 'r1'}, dispatch, [], None, parallel_settings)
+
+            workers_state_file = root / '.coder' / 'parallel' / 'coder_workers.json'
+            self.assertTrue(workers_state_file.exists(), 'coder_workers.json must be written')
+            data = json.loads(workers_state_file.read_text())
+            self.assertIn('workers', data)
 
     @patch('coder.orchestrator.run_verifier_with_retry')
     def test_run_parallel_verifier_queue_processes_tasks(self, mock_verifier) -> None:

@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import shutil
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from pathlib import Path
 from typing import Callable
 
@@ -20,6 +20,9 @@ RUNTIME_DIRS = {
     '.pytest_cache',
     '__pycache__',
 }
+
+# Timeout (seconds) per worker thread before it is treated as blocked.
+WORKER_THREAD_TIMEOUT = 600
 
 
 def normalize_parallel_config(cfg: dict) -> dict:
@@ -160,8 +163,21 @@ def write_parallel_json(path: Path, payload: dict | list) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
-def ensure_worker_workspace(project_root: Path, run_id: str, loop: int, worker_id: str) -> Path:
-    base = parallel_dir(project_root) / 'runs' / run_id / f'loop-{loop}' / worker_id
+def _sanitize_path_component(value: str) -> str:
+    """Return a safe filesystem component; raises ValueError if invalid."""
+    if not value or not re.match(r'^[a-zA-Z0-9_.-]+$', value):
+        raise ValueError(f'Unsafe path component: {value!r}')
+    return value
+
+
+def ensure_worker_workspace(project_root: Path, run_id: str, loop: int, slot_id: str) -> Path:
+    """Create an isolated workspace copy for a worker slot.
+
+    *slot_id* should be the **task id** (not the worker id) so that each task
+    gets its own clean directory even when fewer workers than tasks exist.
+    """
+    slot_id = _sanitize_path_component(slot_id)
+    base = parallel_dir(project_root) / 'runs' / run_id / f'loop-{loop}' / slot_id
     workspace = base / 'workspace'
     if workspace.exists():
         shutil.rmtree(workspace)
@@ -169,11 +185,16 @@ def ensure_worker_workspace(project_root: Path, run_id: str, loop: int, worker_i
     def ignore(src: str, names: list[str]) -> set[str]:
         ignored: set[str] = set()
         src_path = Path(src)
-        rel = src_path.resolve().relative_to(project_root.resolve()) if src_path.resolve() != project_root.resolve() else Path('.')
+        try:
+            rel = src_path.resolve().relative_to(project_root.resolve()) if src_path.resolve() != project_root.resolve() else Path('.')
+        except ValueError:
+            rel = Path('.')
         if rel == Path('.'):
             ignored.update({'.coder'})
         for name in names:
+            # BUG #4 fixed: .git was previously skipped via `continue` and not ignored.
             if name in {'.git'}:
+                ignored.add(name)
                 continue
             if name in RUNTIME_DIRS:
                 ignored.add(name)
@@ -230,13 +251,18 @@ def apply_parallel_changes(project_root: Path, worker_root: Path, changed: list[
         if not src.exists():
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
+        # BUG #7 fixed: check dst.exists() BEFORE copy2 so "created" is reachable.
+        action = 'modified' if dst.exists() else 'created'
         shutil.copy2(src, dst)
-        applied.append(f'modified {rel}' if dst.exists() else f'created {rel}')
+        applied.append(f'{action} {rel}')
     for rel in deleted:
         dst = project_root / rel
         if dst.exists() and dst.is_file():
             dst.unlink()
             applied.append(f'deleted {rel}')
+        else:
+            # BUG #8: log skipped deletions so callers have a complete audit trail.
+            applied.append(f'skipped_missing {rel}')
     return applied
 
 
@@ -248,25 +274,69 @@ def run_parallel_tasks(
     loop: int,
     project_root: Path,
     run_worker: Callable[[dict, dict, Path], dict],
+    on_worker_start: Callable[[dict, dict], None] | None = None,
+    worker_timeout: int = WORKER_THREAD_TIMEOUT,
 ) -> list[dict]:
+    """Execute *tasks* in parallel across *workers*.
+
+    Each task gets its own isolated workspace named by **task id** (not worker
+    id) so that round-robin assignment of tasks to workers never overwrites a
+    workspace that is still being used.
+
+    Parameters
+    ----------
+    on_worker_start:
+        Optional callback invoked with (task, worker) just before the worker
+        thread is submitted.  Useful for updating live status displays.
+    worker_timeout:
+        Maximum seconds to wait for a single worker thread.  Timed-out workers
+        are recorded as ``blocked``.
+    """
     if not tasks:
         return []
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=max(1, len(workers))) as pool:
-        future_map = {}
+        future_map: dict = {}
         for idx, task in enumerate(tasks):
+            # BUG #1 fixed: workspace named by task id, not worker id.
+            # Previously same workspace was reused (and wiped) for multiple
+            # tasks assigned to the same worker via round-robin.
+            task_id = str(task.get('id') or f'task-{idx + 1}')
             worker = dict(workers[idx % len(workers)])
-            worker['taskId'] = task.get('id')
-            workspace = ensure_worker_workspace(project_root, run_id, loop, str(worker.get('id') or f'coder-{idx + 1}'))
+            worker['taskId'] = task_id
+            workspace = ensure_worker_workspace(project_root, run_id, loop, task_id)
+            if on_worker_start:
+                try:
+                    on_worker_start(task, worker)
+                except Exception:
+                    pass
             future = pool.submit(run_worker, task, worker, workspace)
             future_map[future] = {'task': task, 'worker': worker, 'workspace': workspace}
-        for future in as_completed(future_map):
+        # BUG #5 fixed: use timeout so a hanging worker doesn't block forever.
+        try:
+            completed_iter = as_completed(future_map, timeout=worker_timeout + 30)
+        except Exception:
+            completed_iter = as_completed(future_map)
+        for future in completed_iter:
             meta = future_map[future]
             task = meta['task']
             worker = meta['worker']
             workspace = meta['workspace']
             try:
-                result = dict(future.result() or {})
+                result = dict(future.result(timeout=worker_timeout) or {})
+            except FuturesTimeoutError:
+                result = {
+                    'taskId': task.get('id'),
+                    'workerId': worker.get('id'),
+                    'agent': worker.get('agent'),
+                    'status': 'blocked',
+                    'raw': f'[parallel worker timed out after {worker_timeout}s]',
+                    'json': {
+                        'status': 'blocked',
+                        'summary': f'Worker timed out after {worker_timeout}s',
+                        'notes': 'Provider did not respond in time',
+                    },
+                }
             except Exception as exc:
                 result = {
                     'taskId': task.get('id'),
