@@ -13,6 +13,7 @@ from coder.orchestrator import (
     bash_completion_script,
     boss_recovery_policy,
     boss_stage_timeout,
+    _api_coder_timeout,
     build_verifier_prompt,
     build_boss_dispatch_prompt,
     build_boss_review_prompt,
@@ -324,6 +325,39 @@ line 2",
         self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 120)
         self.assertEqual(run_agent_mock.call_args_list[1].kwargs['timeout'], 90)
 
+    @patch('coder.orchestrator.run_agent')
+    def test_verifier_retry_uses_single_compact_prompt_for_append_only_protocol_loop(self, run_agent_mock) -> None:
+        run_agent_mock.return_value = '{"status":"accepted","risk_level":"low","must_fix":[],"findings":[],"summary":"ok"}'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'Projekt-Plan.md'
+            target.write_text('# Projekt-Plan\n' + ('Historie\n' * 400), encoding='utf-8')
+            raw, parsed = run_verifier_with_retry(
+                AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.5'),
+                'PLAN\n1. Analyse',
+                1,
+                {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                root,
+                {'goal': 'goal', 'verifier_focus': ['focus'], 'done_when': ['done']},
+                '{"status":"implemented"}',
+                {
+                    'status': 'implemented',
+                    'changes': ['appended Projekt-Plan.md'],
+                    'file_appends': [{'path': 'Projekt-Plan.md', 'content': '\n## Loop 1\nKonkrete Analyse\n'}],
+                },
+                [],
+                warmup_profiles={'verifier': {'handshake': {'suggested_timeout_sec': 120}}},
+            )
+
+        self.assertEqual(parsed['status'], 'accepted')
+        self.assertIn('accepted', raw)
+        self.assertEqual(run_agent_mock.call_count, 1)
+        prompt = run_agent_mock.call_args_list[0].args[1]
+        self.assertIn('Konkrete Analyse', prompt)
+        self.assertNotIn('### Projekt-Plan.md ...(Dateiende, Anfang gekuerzt)...', prompt)
+        self.assertLess(len(prompt), 4200)
+        self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 75)
+
     def test_build_verifier_prompt_prefers_focus_file_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -571,9 +605,13 @@ line 2",
                 )
 
         self.assertIn('Wenn ein Suchtext mehrfach vorkommt', prompt)
+        self.assertIn('setze status=partial', prompt)
         self.assertIn('ZIELDATEIEN', prompt)
         self.assertIn('Projekt-Plan.md', prompt)
         self.assertIn('DATEI-KONTEXT', prompt)
+        self.assertIn('file_appends', prompt)
+        self.assertIn('fast immer besser geeignet', prompt)
+        self.assertIn('historische Protokollbloecke nicht umschreiben', prompt)
 
     def test_boss_dispatch_prompt_is_compact_for_codex_self_extension(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -610,12 +648,19 @@ line 2",
                 )
 
         self.assertIn('Halte deinen Output und das Arbeitspaket bewusst kompakt.', prompt)
-        self.assertLess(len(prompt), 4300)
+        self.assertIn('API-CODER-HINWEIS', prompt)
+        self.assertIn('APPEND-ONLY-PROTOKOLLHINWEIS', prompt)
+        self.assertLess(len(prompt), 4600)
 
     def test_boss_stage_timeout_uses_shorter_codex_defaults(self) -> None:
         self.assertEqual(boss_stage_timeout('codex', 'dispatch'), 240)
         self.assertEqual(boss_stage_timeout('codex', 'review'), 240)
         self.assertEqual(boss_stage_timeout('claude', 'dispatch'), 1800)
+
+    def test_api_coder_timeout_scales_with_prompt_length(self) -> None:
+        self.assertEqual(_api_coder_timeout(180, 'x' * 1000), 180)
+        self.assertEqual(_api_coder_timeout(180, 'x' * 3800), 240)
+        self.assertEqual(_api_coder_timeout(180, 'x' * 5000), 270)
 
     def test_build_compact_verifier_prompt_stays_small_for_structured_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -747,6 +792,23 @@ line 2",
         self.assertIn('modified src/app.py', applied)
         self.assertIn('modified src/app.py', payload['changes'])
 
+    def test_apply_structured_coder_changes_appends_to_protocol_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'Projekt-Plan.md'
+            target.write_text('bestehender inhalt\n', encoding='utf-8')
+            payload = {
+                'status': 'implemented',
+                'changes': [],
+                'file_appends': [{'path': 'Projekt-Plan.md', 'content': '\n## Neuer Eintrag\nAnalyse\n'}],
+            }
+
+            applied = apply_structured_coder_changes(root, payload)
+            self.assertEqual(target.read_text(encoding='utf-8'), 'bestehender inhalt\n\n## Neuer Eintrag\nAnalyse\n')
+
+        self.assertIn('appended Projekt-Plan.md', applied)
+        self.assertIn('appended Projekt-Plan.md', payload['changes'])
+
     def test_apply_structured_coder_changes_blocks_when_requested_patch_cannot_apply(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -773,6 +835,22 @@ line 2",
         self.assertIn('Keine strukturierten Änderungen konnten im Workspace angewendet werden.', payload['summary'])
         self.assertIn('patch search hits=0', payload['notes'])
 
+    def test_validate_stage_payload_accepts_file_appends_as_structured_change(self) -> None:
+        payload = normalize_stage_payload(
+            'coder',
+            {
+                'loop': 1,
+                'status': 'implemented',
+                'changes': [],
+                'tests': [],
+                'summary': 'ok',
+                'notes': '',
+                'file_appends': [{'path': 'Projekt-Plan.md', 'content': '\n## Neuer Eintrag\n'}],
+            },
+            loop=1,
+        )
+        self.assertEqual(validate_stage_payload('coder', payload), [])
+
     def test_validate_stage_payload_accepts_file_patches_as_structured_change(self) -> None:
         payload = normalize_stage_payload(
             'coder',
@@ -797,7 +875,7 @@ line 2",
             payload = {
                 'status': 'implemented',
                 'changes': ['generic summary'],
-                'file_patches': [{'path': 'Projekt-Plan.md', 'search': 'inhalt', 'replace': 'neu'}],
+                'file_appends': [{'path': 'Projekt-Plan.md', 'content': '\n## Neuer Eintrag\n'}],
             }
 
             focus = _extract_focus_paths(root, payload)

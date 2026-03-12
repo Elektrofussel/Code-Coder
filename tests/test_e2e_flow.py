@@ -266,6 +266,170 @@ class EndToEndFlowTest(TestCase):
             actions = [str(event.get('action') or '') for event in recovery.get('events') or []]
             self.assertIn('auto_retry', actions)
 
+    def test_run_skips_real_verifier_call_when_coder_is_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project_root = Path(tmp) / 'demo'
+            project_root.mkdir(parents=True, exist_ok=True)
+            project_file = project_root / 'Projekt.md'
+            project_file.write_text('Erstelle einen append-only Analyse-Eintrag.', encoding='utf-8')
+
+            cfg = {
+                'workspace': str(project_root),
+                'lastProjectRoot': str(project_root),
+                'lastProjectFile': str(project_file),
+                'roles': {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                'fallbacks': {},
+                'agents': {
+                    'codex': {'cmd': 'codex', 'model': '', 'oauthReady': True, 'available': True},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1', 'oauthReady': True, 'available': True},
+                    'zai': {'cmd': 'codex', 'model': 'glm-4.7', 'oauthReady': True, 'available': True},
+                },
+            }
+
+            verifier_called = {'value': 0}
+
+            def fake_run_agent(agent, prompt, workdir, timeout=600):
+                text = str(prompt)
+                if '# DU BIST DER BOSS/ORCHESTRATOR' in text:
+                    return json.dumps({
+                        'summary': 'Plan erstellt',
+                        'project_name': 'demo',
+                        'structure': ['Projekt-Plan.md'],
+                        'plan_steps': [{'id': 'S1', 'title': 'Analyse', 'goal': 'Append-only Eintrag ergaenzen'}],
+                        'init_commands': [],
+                    })
+                if '# LOOP 1 - BOSS DISPATCH' in text:
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'dispatch',
+                        'summary': 'Analyse protokollieren',
+                        'goal': 'Append-only Eintrag in Projekt-Plan.md',
+                        'coder_prompt': 'Ergaenze Projekt-Plan.md um einen Analyseblock am Ende.',
+                        'verifier_focus': ['Projekt-Plan.md wurde nur angehaengt'],
+                        'done_when': ['Projekt-Plan.md hat einen neuen Append-only Block'],
+                        'notes': '',
+                    })
+                if '# LOOP 1 - API CODER EXECUTION' in text:
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'implemented',
+                        'changes': ['Projekt-Plan.md: Analyse ergaenzt'],
+                        'tests': [],
+                        'summary': 'Analyse notiert',
+                        'notes': 'Patch konnte nicht angewendet werden.',
+                        'file_patches': [{'path': 'Projekt-Plan.md', 'search': 'nicht vorhanden', 'replace': 'ersetzt'}],
+                    })
+                if '# LOOP 1 - VERIFIER REVIEW' in text:
+                    verifier_called['value'] += 1
+                    raise AssertionError('Verifier sollte bei blockiertem Coder nicht real aufgerufen werden')
+                if '# LOOP 1 - BOSS REVIEW' in text:
+                    self.assertIn('Verifier uebersprungen, weil der Coder technisch blockiert war', text)
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'continue',
+                        'summary': 'Coder-Blocker erkannt',
+                        'decision': 'continue',
+                        'changes_required': ['Append-only Dateioperation berichtigen'],
+                        'next_goal': 'Nutze file_appends statt fehlerhaftem Patch',
+                        'notes': '',
+                    })
+                raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
+
+            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+                patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
+                patch('coder.orchestrator.set_state'), \
+                patch('coder.orchestrator.append_log'), \
+                patch('coder.orchestrator.open_boss_live'), \
+                patch('coder.orchestrator.run_agent', side_effect=fake_run_agent):
+                from coder.orchestrator import init_project, run
+
+                init_project(str(project_file), no_agents=False, live=False)
+                run(str(project_file), max_loops=1, no_agents=False, live=False)
+
+            self.assertEqual(verifier_called['value'], 0)
+            verifier = json.loads((project_root / '.coder' / 'verifier_loop_1.json').read_text(encoding='utf-8'))
+            self.assertEqual(verifier['status'], 'blocked')
+            self.assertIn('Verifier uebersprungen', verifier['summary'])
+
+    def test_run_normalizes_missing_coder_json_to_blocked_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project_root = Path(tmp) / 'demo'
+            project_root.mkdir(parents=True, exist_ok=True)
+            project_file = project_root / 'Projekt.md'
+            project_file.write_text('Erstelle eine Benchmark-Konfigdatei.', encoding='utf-8')
+
+            cfg = {
+                'workspace': str(project_root),
+                'lastProjectRoot': str(project_root),
+                'lastProjectFile': str(project_file),
+                'roles': {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                'fallbacks': {},
+                'agents': {
+                    'codex': {'cmd': 'codex', 'model': '', 'oauthReady': True, 'available': True},
+                    'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1', 'oauthReady': True, 'available': True},
+                    'zai': {'cmd': 'codex', 'model': 'glm-4.7', 'oauthReady': True, 'available': True},
+                },
+            }
+
+            verifier_called = {'value': 0}
+
+            def fake_run_agent(agent, prompt, workdir, timeout=600):
+                text = str(prompt)
+                if '# DU BIST DER BOSS/ORCHESTRATOR' in text:
+                    return json.dumps({
+                        'summary': 'Plan erstellt',
+                        'project_name': 'demo',
+                        'structure': ['README.md'],
+                        'plan_steps': [{'id': 'S1', 'title': 'Benchmark', 'goal': 'Neue Datei anlegen'}],
+                        'init_commands': [],
+                    })
+                if '# LOOP 1 - BOSS DISPATCH' in text:
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'dispatch',
+                        'summary': 'Neue Benchmark-Datei vorbereiten',
+                        'goal': 'Benchmark-Konfigdatei anlegen',
+                        'coder_prompt': 'Erstelle eine Benchmark-Konfigdatei.',
+                        'verifier_focus': ['Datei vorhanden'],
+                        'done_when': ['Datei vorhanden'],
+                        'notes': '',
+                    })
+                if '# LOOP 1 - API CODER EXECUTION' in text:
+                    raise RuntimeError('Agent zai failed: timed out after 81 seconds')
+                if '# LOOP 1 - VERIFIER REVIEW' in text:
+                    verifier_called['value'] += 1
+                    raise AssertionError('Verifier sollte bei fehlendem Coder-JSON nicht real aufgerufen werden')
+                if '# LOOP 1 - BOSS REVIEW' in text:
+                    self.assertIn('Coder konnte kein verlässliches Ergebnis liefern', text)
+                    return json.dumps({
+                        'loop': 1,
+                        'status': 'continue',
+                        'summary': 'Coder-Timeout erkannt',
+                        'decision': 'continue',
+                        'changes_required': ['Coder erneut mit kleinerem Paket fahren'],
+                        'next_goal': 'Kleineres Paket dispatchen',
+                        'notes': '',
+                    })
+                raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
+
+            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+                patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
+                patch('coder.orchestrator.set_state'), \
+                patch('coder.orchestrator.append_log'), \
+                patch('coder.orchestrator.open_boss_live'), \
+                patch('coder.orchestrator.run_agent', side_effect=fake_run_agent):
+                from coder.orchestrator import init_project, run
+
+                init_project(str(project_file), no_agents=False, live=False)
+                run(str(project_file), max_loops=1, no_agents=False, live=False)
+
+            self.assertEqual(verifier_called['value'], 0)
+            coder = json.loads((project_root / '.coder' / 'coder_loop_1.json').read_text(encoding='utf-8'))
+            verifier = json.loads((project_root / '.coder' / 'verifier_loop_1.json').read_text(encoding='utf-8'))
+            self.assertEqual(coder['status'], 'blocked')
+            self.assertIn('timed out after 81 seconds', coder['summary'])
+            self.assertEqual(verifier['status'], 'blocked')
+
     def test_run_applies_pause_request_on_safe_stage_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project_root = Path(tmp) / 'demo'

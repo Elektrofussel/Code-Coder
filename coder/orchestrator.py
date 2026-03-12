@@ -566,7 +566,7 @@ def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[st
     if not coder_json:
         return []
     focus: list[str] = []
-    for bucket in ('file_writes', 'file_patches'):
+    for bucket in ('file_writes', 'file_patches', 'file_appends'):
         for item in coder_json.get(bucket) or []:
             if not isinstance(item, dict):
                 continue
@@ -644,6 +644,77 @@ def _extract_dispatch_focus_paths(project_root: Path, dispatch: dict) -> list[st
         if path.exists() and path.is_file() and rel_text not in focus:
             focus.append(rel_text)
     return focus
+
+
+def _is_protocol_plan_file(path: str) -> bool:
+    text = str(path or '').strip()
+    return text == 'Projekt-Plan.md' or text.startswith('Projekt-Plan-')
+
+
+def _is_protocol_append_only_review(project_root: Path, coder_json: dict | None) -> bool:
+    if not isinstance(coder_json, dict):
+        return False
+    focus_paths = _extract_focus_paths(project_root, coder_json)
+    if not focus_paths or not all(_is_protocol_plan_file(path) for path in focus_paths):
+        return False
+    if coder_json.get('mkdirs') or coder_json.get('file_writes') or coder_json.get('file_patches') or coder_json.get('file_deletes'):
+        return False
+    appends = coder_json.get('file_appends') or []
+    return bool(appends)
+
+
+def _protocol_append_preview(coder_json: dict | None, limit: int = 1200) -> str:
+    if not isinstance(coder_json, dict):
+        return '(kein append-only Protokollblock vorhanden)'
+    blocks: list[str] = []
+    for item in coder_json.get('file_appends') or []:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get('path') or '').strip().lstrip('./')
+        if not _is_protocol_plan_file(path):
+            continue
+        content = str(item.get('content') or '').strip()
+        if not content:
+            continue
+        blocks.append(f"### {path}\n{content}")
+    if not blocks:
+        return '(kein append-only Protokollblock vorhanden)'
+    return _trim_text('\n\n'.join(blocks), limit)
+
+
+def _coder_dispatch_guidance(roles: dict) -> str:
+    coder_name = str(roles.get('coder') or '').strip().lower()
+    mode = agent_execution_mode(coder_name) if coder_name else ''
+    if mode == 'api_structured_coder':
+        return (
+            "API-CODER-HINWEIS:\n"
+            f"- Der aktive Coder `{coder_name}` arbeitet als strukturierter API-Coder ohne direkten Workspace-Zugriff.\n"
+            "- Formuliere deshalb nur kleine, klar begrenzte Pakete.\n"
+            "- Bevorzuge maximal 1 Kernmodul plus hoechstens 1 zugehoerige Testdatei in einem Loop.\n"
+            "- Wenn ein groesseres Ziel ansteht, zerlege es in mehrere explizite Teilschritte statt ein breites Gesamtpaket zu dispatchen.\n"
+            "- Fuer Textkorrekturen oder Protokolle: immer die konkrete Zieldatei und den relevanten Abschnitt benennen.\n"
+            "- Fuer append-only Protokolle oder Logs: formuliere den Auftrag so, dass der Coder einen reinen Dateianhang liefern kann, statt historische Textbloecke zu patchen.\n\n"
+        )
+    return ''
+
+
+def _protocol_dispatch_guidance() -> str:
+    return (
+        "APPEND-ONLY-PROTOKOLLHINWEIS:\n"
+        "- `Projekt-Plan.md` und `Projekt-Plan-*.md` sind historische Protokolle und werden nicht bereinigt, umgeschrieben oder gekuerzt.\n"
+        "- Wenn dort ein Widerspruch auftaucht, dispatch nur eine neue klarstellende Ergaenzung am Dateiende.\n"
+        "- Niemals historische rohe Agent-Prompts, JSON-Bloecke oder alte Logeintraege umschreiben lassen.\n\n"
+    )
+
+
+def _api_coder_timeout(base_timeout: int, prompt: str) -> int:
+    timeout = max(60, int(base_timeout or 60))
+    length = len(prompt or '')
+    if length >= 4500:
+        return max(timeout, 270)
+    if length >= 3600:
+        return max(timeout, 240)
+    return timeout
 
 
 def workspace_snapshot_text(project_root: Path, limit: int = 12, preview_bytes: int = 160, preferred_paths: list[str] | None = None) -> str:
@@ -3137,6 +3208,16 @@ def normalize_stage_payload(stage: str, payload: dict | None, loop: int = 0) -> 
                 continue
             file_patches.append({'path': path, 'search': search, 'replace': replace})
         data['file_patches'] = file_patches
+        file_appends = []
+        for item in data.get('file_appends') or []:
+            if not isinstance(item, dict):
+                continue
+            path = _normalize_text_value(item.get('path'))
+            content = str(item.get('content') or '')
+            if not path or not content:
+                continue
+            file_appends.append({'path': path, 'content': content})
+        data['file_appends'] = file_appends
         data['file_deletes'] = _normalize_text_list(data.get('file_deletes'))
         return data
 
@@ -3195,7 +3276,13 @@ def validate_stage_payload(stage: str, payload: dict | None) -> list[str]:
         status = str(payload.get('status') or '').lower()
         if status not in ('implemented', 'partial_success', 'blocked'):
             issues.append(f'status invalid={status}')
-        structured = bool(payload.get('mkdirs') or payload.get('file_writes') or payload.get('file_patches') or payload.get('file_deletes'))
+        structured = bool(
+            payload.get('mkdirs')
+            or payload.get('file_writes')
+            or payload.get('file_patches')
+            or payload.get('file_appends')
+            or payload.get('file_deletes')
+        )
         if status == 'implemented' and not (payload.get('changes') or structured or payload.get('tests')):
             issues.append('implemented without changes')
         for item in payload.get('file_writes') or []:
@@ -3205,6 +3292,10 @@ def validate_stage_payload(stage: str, payload: dict | None) -> list[str]:
         for item in payload.get('file_patches') or []:
             if not isinstance(item, dict) or not item.get('path') or not item.get('search'):
                 issues.append('file_patches invalid')
+                break
+        for item in payload.get('file_appends') or []:
+            if not isinstance(item, dict) or not item.get('path') or not str(item.get('content') or ''):
+                issues.append('file_appends invalid')
                 break
         return issues
 
@@ -3294,6 +3385,8 @@ def build_boss_dispatch_prompt(
     warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}), 320 if compact_boss else 900)
     plan_section = _trim_text(plan_text, 1100 if compact_boss else 2200)
     protocol_section = _trim_text(protocol_recent, 1200 if compact_boss else 2600)
+    coder_guidance = _coder_dispatch_guidance(roles)
+    protocol_guidance = _protocol_dispatch_guidance()
     return (
         f"# LOOP {step_index} - BOSS DISPATCH ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3313,6 +3406,8 @@ def build_boss_dispatch_prompt(
         "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
         "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
         + ("- Halte deinen Output und das Arbeitspaket bewusst kompakt.\n\n" if compact_boss else "")
+        + coder_guidance
+        + protocol_guidance
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
         + f"AGENT-HANDSHAKES:\n{warmup_section}\n\n"
         "FORMATREGELN:\n"
@@ -3344,6 +3439,7 @@ def build_coder_execution_prompt(
         "notes": "string",
         "mkdirs": ["relative/path"],
         "file_patches": [{"path": "relative/path", "search": "exact old text", "replace": "new text"}],
+        "file_appends": [{"path": "relative/path", "content": "text appended at end"}],
         "file_writes": [{"path": "relative/path", "content": "full file content"}],
         "file_deletes": ["relative/path"],
     }
@@ -3366,10 +3462,12 @@ def build_coder_execution_prompt(
         "Du arbeitest DIREKT im Workspace und setzt den Boss-Auftrag um.\n"
         "Ändere die Projektdateien im Workspace. Antworte nur als JSON.\n"
         "WENN du keinen direkten Workspace-Zugriff hast, liefere stattdessen strukturierte Dateioperationen.\n"
-        "Verwende dann nur relative Pfade innerhalb des Projekts in mkdirs, file_patches, file_writes und file_deletes.\n"
+        "Verwende dann nur relative Pfade innerhalb des Projekts in mkdirs, file_patches, file_appends, file_writes und file_deletes.\n"
         "Bevorzuge file_patches fuer bestehende Dateien, damit der Output kompakt bleibt.\n"
+        "Nutze file_appends fuer append-only Dateien wie Projektprotokolle oder Logs.\n"
         "Nutze file_writes nur fuer neue Dateien oder wenn ein kompletter kleiner Dateiinhalt sinnvoller ist.\n"
         "file_patches.search muss exakt im Zielfile vorkommen; replace ist der neue Text fuer genau diesen Treffer.\n"
+        "file_appends.content ist der neue Textblock, der am Dateiende angehaengt wird.\n"
         "file_writes.content muss immer den vollständigen Ziel-Dateiinhalt enthalten.\n\n"
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
         + f"PLAN:\n{plan_section}\n\n"
@@ -3405,6 +3503,7 @@ def build_api_coder_prompt(
         "notes": "string",
         "mkdirs": ["relative/path"],
         "file_patches": [{"path": "relative/path", "search": "exact old text", "replace": "new text"}],
+        "file_appends": [{"path": "relative/path", "content": "text appended at end"}],
         "file_writes": [{"path": "relative/path", "content": "full file content"}],
         "file_deletes": ["relative/path"],
     }
@@ -3412,20 +3511,21 @@ def build_api_coder_prompt(
         key: value for key, value in (warmup_profiles or {}).items()
         if key in ('coder', 'coder_fallback')
     }
-    warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 360)
+    warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 280)
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
-    ref_repo_section = _trim_text(ref_repo_section, 320)
-    boss_goal = _trim_text(str(dispatch.get('goal', '')), 260)
-    coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 2200)
-    done_when = json.dumps((dispatch.get('done_when') or [])[:4], ensure_ascii=False, indent=2)
-    verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:4], ensure_ascii=False, indent=2)
+    ref_repo_section = _trim_text(ref_repo_section, 220)
+    boss_goal = _trim_text(str(dispatch.get('goal', '')), 220)
+    coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 1600)
+    done_when = json.dumps((dispatch.get('done_when') or [])[:3], ensure_ascii=False, indent=2)
+    verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:3], ensure_ascii=False, indent=2)
     open_items_text = pending_items_text((open_items or [])[:6])
     focus_paths = _extract_dispatch_focus_paths(project_root, dispatch)
     focus_status = _trim_text(focused_file_status_text(project_root, focus_paths, limit=4), 220) if focus_paths else ''
     focus_context = _trim_text(
         focused_file_context_text(project_root, focus_paths, compact=True, fallback_limit=2, coder_json=None),
-        700,
+        500,
     ) if focus_paths else ''
+    protocol_focus = any(path == 'Projekt-Plan.md' or path.startswith('Projekt-Plan-') for path in focus_paths)
     parts = [
         f"# LOOP {loop} - API CODER EXECUTION\n\n",
         f"Du bist der Coder-Agent {roles['coder']}.\n",
@@ -3433,8 +3533,10 @@ def build_api_coder_prompt(
         "Du hast KEINEN direkten Workspace-Zugriff.\n",
         "Liefere deshalb ausschliesslich strukturierte Dateioperationen als JSON.\n",
         "Nutze bevorzugt file_patches fuer bestehende Dateien.\n",
+        "Nutze file_appends fuer append-only Dateien oder Protokolle, wenn am Dateiende nur ein neuer Block angehaengt werden soll.\n",
         "Wenn ein Suchtext mehrfach vorkommt, muss file_patches.search den umgebenden eindeutigen Absatz oder die ganze Zielzeile enthalten.\n",
-        "Behaupte keine physischen Dateiaenderungen, die nicht in mkdirs/file_patches/file_writes/file_deletes beschrieben sind.\n\n",
+        "Wenn der Auftrag fuer einen Loop zu gross ist, implementiere die kleinste in sich nuetzliche Teilschicht, setze status=partial und benenne den Rest klar in notes.\n",
+        "Behaupte keine physischen Dateiaenderungen, die nicht in mkdirs/file_patches/file_appends/file_writes/file_deletes beschrieben sind.\n\n",
     ]
     if ref_repo_section:
         parts.append(f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n")
@@ -3450,6 +3552,16 @@ def build_api_coder_prompt(
             f"ZIELDATEIEN:\n{pending_items_text(focus_paths)}\n\n",
             f"DATEI-STATUS:\n{focus_status}\n\n",
             f"DATEI-KONTEXT:\n{focus_context}\n\n",
+        ])
+    if protocol_focus:
+        parts.extend([
+            "APPEND-ONLY-PROTOKOLLREGEL:\n",
+            "- Wenn `Projekt-Plan.md` betroffen ist, darfst du historische Protokollbloecke nicht umschreiben oder bereinigen.\n",
+            "- Aendere keine rohen Boss-/Coder-/Verifier-Prompts oder JSON-Protokolleintraege im Verlauf der Datei.\n",
+            "- Loese Widersprueche nur durch einen neuen klarstellenden Eintrag am Dateiende.\n",
+            "- Fuer solche Aufgaben ist `file_appends` fast immer besser geeignet als `file_patches`.\n",
+            "- Nenne fuer Analyseaufgaben konkrete Symbolnamen, Funktionen, Klassen oder Subcommands statt generischer Beschreibungen wie nur 'Orchestrator class'.\n",
+            "- Wenn der Auftrag nur durch Umschreiben alter Protokollbloecke loesbar waere, liefere status=blocked oder status=partial mit einer kurzen Begruendung.\n\n",
         ])
     parts.extend([
         f"WARM-UP-PROFIL:\n{warmup_text}\n\n",
@@ -3485,7 +3597,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     applied: list[str] = []
     skipped: list[str] = []
     structured_requested = any(
-        coder_json.get(key) for key in ('mkdirs', 'file_writes', 'file_patches', 'file_deletes')
+        coder_json.get(key) for key in ('mkdirs', 'file_writes', 'file_patches', 'file_appends', 'file_deletes')
     )
 
     for raw_dir in coder_json.get('mkdirs') or []:
@@ -3537,6 +3649,24 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
             continue
         path.write_text(updated, encoding='utf-8')
         applied.append(f'modified {rel}')
+
+    for item in coder_json.get('file_appends') or []:
+        if not isinstance(item, dict):
+            continue
+        path, rel = _safe_project_rel_path(project_root, str(item.get('path') or ''))
+        if not path:
+            if item.get('path'):
+                skipped.append(str(item.get('path')))
+            continue
+        content = str(item.get('content') or '')
+        if not content:
+            skipped.append(f'{rel} (empty append content)')
+            continue
+        existed = path.exists()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as f:
+            f.write(content)
+        applied.append(f'{"appended" if existed else "created"} {rel}')
 
     for raw_file in coder_json.get('file_deletes') or []:
         path, rel = _safe_project_rel_path(project_root, str(raw_file))
@@ -3594,18 +3724,25 @@ def build_verifier_prompt(
         "summary": "string",
     }
     focus_paths = _extract_focus_paths(project_root, coder_json)
+    protocol_append_only = _is_protocol_append_only_review(project_root, coder_json)
     coder_section = compact_agent_output(coder_json, coder_raw, limit=320 if compact else 1400)
     workspace_status = focused_file_status_text(project_root, focus_paths, limit=6 if compact else 10)
-    workspace_section = focused_file_context_text(
-        project_root,
-        focus_paths,
-        compact=compact,
-        fallback_limit=3 if compact else 5,
-        coder_json=coder_json,
-    )
+    if protocol_append_only:
+        workspace_section = _protocol_append_preview(coder_json, limit=700 if compact else 1400)
+    else:
+        workspace_section = focused_file_context_text(
+            project_root,
+            focus_paths,
+            compact=compact,
+            fallback_limit=3 if compact else 5,
+            coder_json=coder_json,
+        )
     if compact:
         workspace_section = _trim_text(workspace_section, 900)
         workspace_status = _trim_text(workspace_status, 260)
+    elif protocol_append_only:
+        workspace_section = _trim_text(workspace_section, 1400)
+        workspace_status = _trim_text(workspace_status, 320)
     plan_section = _trim_text(plan_text, 320 if compact else 1200)
     goal_section = _trim_text(str(dispatch.get('goal', '')), 240 if compact else 500)
     verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:4] if compact else (dispatch.get('verifier_focus') or []), ensure_ascii=False, indent=2)
@@ -3614,6 +3751,8 @@ def build_verifier_prompt(
     focus_section = pending_items_text(focus_paths[:4] if compact else focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
     warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 360 if compact else 1400)
     ref_repo_section = reference_repo_context_text(project_root, compact=compact)
+    if protocol_append_only:
+        ref_repo_section = _trim_text(ref_repo_section, 180 if compact else 280)
     if compact:
         ref_repo_section = _trim_text(ref_repo_section, 320)
     append_only_note = (
@@ -3668,6 +3807,27 @@ def build_verifier_failure_result(loop: int, error_text: str) -> dict:
         'findings': [error_text],
         'risk_level': 'high',
         'summary': f'Verifier konnte keinen verlässlichen Review liefern: {error_text}',
+    }
+
+
+def build_coder_failure_result(loop: int, error_text: str) -> dict:
+    clean = str(error_text or '').replace('\x00', ' ').strip()
+    if len(clean) > 600:
+        clean = clean[:600] + '...'
+    if not clean:
+        clean = 'Coder blieb fehlerhaft.'
+    return {
+        'loop': loop,
+        'status': 'blocked',
+        'changes': [],
+        'tests': [],
+        'summary': f'Coder konnte kein verlässliches Ergebnis liefern: {clean}',
+        'notes': clean,
+        'mkdirs': [],
+        'file_patches': [],
+        'file_appends': [],
+        'file_writes': [],
+        'file_deletes': [],
     }
 
 
@@ -3799,6 +3959,7 @@ def run_coder_with_fallback(
                     "- file_writes.content muss den vollständigen Dateiinhalt enthalten.\n"
                     "- Behaupte keine physische Dateierstellung, wenn du nur JSON lieferst.\n\n"
                 ) + prompt
+            timeout = _api_coder_timeout(timeout, agent_prompt)
         try:
             phase = f'coder-loop-{loop}-attempt-{idx + 1}'
             watchdog_begin(project_root, name, phase, timeout, detail='Coder-Auftrag gestartet')
@@ -3919,14 +4080,33 @@ def run_verifier_with_retry(
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None = None,
 ) -> tuple[str, dict | None]:
-    prompts = [
-        build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=False, warmup_profiles=warmup_profiles),
-        build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=True, warmup_profiles=warmup_profiles),
-    ]
+    protocol_append_only = _is_protocol_append_only_review(project_root, coder_json)
+    if protocol_append_only:
+        prompts = [
+            build_verifier_prompt(
+                plan,
+                loop,
+                roles,
+                project_root,
+                dispatch_json,
+                coder_raw,
+                coder_json,
+                open_items,
+                compact=True,
+                warmup_profiles=warmup_profiles,
+            ),
+        ]
+    else:
+        prompts = [
+            build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=False, warmup_profiles=warmup_profiles),
+            build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=True, warmup_profiles=warmup_profiles),
+        ]
     last_raw = ''
     last_json: dict | None = None
     last_error = ''
     base_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 75, cap=300)
+    if protocol_append_only:
+        base_timeout = min(base_timeout, 75)
     retry_timeout = max(45, min(180, int(base_timeout * 0.75)))
     for idx, prompt in enumerate(prompts, start=1):
         timeout = base_timeout if idx == 1 else retry_timeout
@@ -4582,6 +4762,8 @@ def run(
                     open_items=open_items,
                     warmup_profiles=warmup_profiles,
                 )
+                if not isinstance(coder_json, dict):
+                    coder_json = build_coder_failure_result(i, coder_raw)
                 applied_changes = apply_structured_coder_changes(project_root, coder_json)
                 if applied_changes:
                     append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
@@ -4617,7 +4799,20 @@ def run(
                 f"Verifier focus:\n{pending_items_text(dispatch_json.get('verifier_focus') or [])}\n\n"
                 f"Open items:\n{pending_items_text(open_items)}\n",
             )
-            if loop_resume_stage in ('dispatch', 'coder', 'verifier'):
+            coder_status = str((coder_json or {}).get('status') or '').lower()
+            if coder_status == 'blocked':
+                detail = str((coder_json or {}).get('summary') or (coder_json or {}).get('notes') or 'Coder blockiert vor Verifier.')
+                verifier_json = {
+                    'loop': i,
+                    'status': 'blocked',
+                    'must_fix': ['Coder-Blocker beheben und danach erneut verifizieren.'],
+                    'findings': [detail],
+                    'risk_level': 'high',
+                    'summary': f'Verifier uebersprungen, weil der Coder technisch blockiert war: {detail}',
+                }
+                verifier_raw = json.dumps(verifier_json, ensure_ascii=False, indent=2)
+                append_protocol(project_root, 'system', f'verifier-skip-{i}', 'Verifier uebersprungen, da der Coder bereits blockiert war.')
+            elif loop_resume_stage in ('dispatch', 'coder', 'verifier'):
                 verifier_raw, verifier_json = run_verifier_with_retry(
                     verifier,
                     plan,
