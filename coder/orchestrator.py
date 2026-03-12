@@ -584,6 +584,24 @@ def _allowed_change_roots(project_root: Path) -> list[Path]:
     return roots
 
 
+def _prefer_reference_repo_for_relative_path(project_root: Path, rel_path: str) -> bool:
+    ref_root = _reference_repo_allowed_root(project_root)
+    if not ref_root:
+        return False
+    rel = (rel_path or '').strip().lstrip('./')
+    if not rel:
+        return False
+    top_level = rel.split('/', 1)[0]
+    if top_level in {'coder', 'tests', 'docs', 'scripts'}:
+        return True
+    if rel in {'README.md', 'CHANGELOG.md', 'VERSION', 'install-coder.sh'}:
+        return True
+    try:
+        return (ref_root / rel).exists()
+    except Exception:
+        return False
+
+
 def _resolve_allowed_change_path(project_root: Path, raw_path: str) -> tuple[Path | None, str]:
     text = (raw_path or '').strip()
     if not text:
@@ -599,8 +617,13 @@ def _resolve_allowed_change_path(project_root: Path, raw_path: str) -> tuple[Pat
         source_text = text
     else:
         rel = text.lstrip('./')
+        base_root = project_resolved
+        if _prefer_reference_repo_for_relative_path(project_root, rel):
+            ref_root = _reference_repo_allowed_root(project_root)
+            if ref_root:
+                base_root = ref_root
         try:
-            candidate = (project_resolved / rel).resolve()
+            candidate = (base_root / rel).resolve()
         except Exception:
             return None, rel
         source_text = rel
