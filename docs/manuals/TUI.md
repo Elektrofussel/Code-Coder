@@ -97,6 +97,7 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 
 Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
+- `w`, `W` und `R` fragen bei Bedarf direkt nach Parallelmodus, Worker-Pool und Max-Parallelität
 - `W` startet zuerst den Warm-up-Handshake und danach den Lauf
 - `R` erzwingt einen frischen Warm-up-Handshake und startet danach den Lauf
 - `B` startet einen schnellen Gesundheits- und Konfigurations-Benchmark

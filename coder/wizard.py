@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import load_cfg, save_cfg
+from .parallel import normalize_parallel_config, parse_worker_spec, resolve_worker_pool
 from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
 from .provider_matrix import (
     AGENT_CATALOG,
@@ -34,6 +35,51 @@ SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 BASHRC_FILE = Path.home() / '.bashrc'
 CLAUDE_PERMISSION_MODES = ['bypassPermissions', 'default', 'acceptEdits', 'dontAsk', 'plan', 'auto']
 EXPERIMENTAL_PROVIDER_NAMES = ['openrouter', 'kimi', 'grok', 'gemini']
+
+
+def _parallel_agent_choices(agents: dict) -> list[str]:
+    names = _ordered_agent_names(set(agents.keys()))
+    return agents_for_role(names, 'coder')
+
+
+def _parallel_workers_to_spec(parallel_cfg: dict | None, agents: dict, roles: dict) -> str:
+    cfg = normalize_parallel_config({'parallel': parallel_cfg or {}, 'agents': agents, 'roles': roles})
+    pool = resolve_worker_pool(cfg)
+    items = [str(item.get('agent') or '').strip() for item in (pool.get('workers') or []) if str(item.get('agent') or '').strip()]
+    return ','.join(items)
+
+
+def _prompt_parallel_settings(current_parallel: dict, agents: dict, roles: dict) -> dict:
+    current = normalize_parallel_config({'parallel': current_parallel}).get('parallel', {})
+    coder_choices = set(_parallel_agent_choices(agents))
+    enabled = ask_yes_no('Parallel-Coder Modus aktivieren?', bool(current.get('enabled')))
+    if not enabled:
+        return {
+            'enabled': False,
+            'maxWorkers': 1,
+            'workers': [],
+            'verifierBacklogThreshold': int(current.get('verifierBacklogThreshold') or 2),
+        }
+    default_spec = _parallel_workers_to_spec(current, agents, roles)
+    if not default_spec:
+        default_spec = str(roles.get('coder') or 'codex')
+    while True:
+        raw_spec = ask('Parallel Worker Pool', default_spec).strip().lower()
+        parsed = [item for item in parse_worker_spec(raw_spec) if item in coder_choices]
+        if parsed:
+            break
+        print('Bitte mindestens einen gueltigen Coder-Agent im Worker-Pool angeben.')
+    max_default = int(current.get('maxWorkers') or len(parsed) or 1)
+    max_workers = max(1, min(5, int(ask('Max parallele Coder', str(max_default)))))
+    parsed = parsed[:max_workers]
+    backlog_default = int(current.get('verifierBacklogThreshold') or 2)
+    backlog = max(1, int(ask('Verifier Backlog Schwellwert', str(backlog_default))))
+    return {
+        'enabled': len(parsed) > 1,
+        'maxWorkers': max_workers,
+        'workers': [{'agent': item, 'count': 1} for item in parsed],
+        'verifierBacklogThreshold': backlog,
+    }
 
 
 def has_whiptail() -> bool:
@@ -1222,6 +1268,16 @@ def _preview_config_changes(
         profile = support_profile_for_roles(after.get('roles', {}), after_fallback if after_fallback != '-' else '')
         rows.append(('Support Path', f"{profile.get('label') or '-'} ({profile.get('status') or '-'})"))
 
+    before_parallel = normalize_parallel_config({'parallel': before.get('parallel', {})}).get('parallel', {})
+    after_parallel = normalize_parallel_config({'parallel': after.get('parallel', {})}).get('parallel', {})
+    if before_parallel != after_parallel or 'parallel' in touched:
+        before_workers = ','.join(str(x.get('agent') or '') for x in (before_parallel.get('workers') or []) if str(x.get('agent') or '').strip())
+        after_workers = ','.join(str(x.get('agent') or '') for x in (after_parallel.get('workers') or []) if str(x.get('agent') or '').strip())
+        rows.append(('Parallel', f"{before_parallel.get('enabled', False)} -> {after_parallel.get('enabled', False)}"))
+        rows.append(('Parallel Workers', f"{before_workers or '-'} -> {after_workers or '-'}"))
+        rows.append(('Max Parallel', f"{before_parallel.get('maxWorkers', 1)} -> {after_parallel.get('maxWorkers', 1)}"))
+        rows.append(('Verifier Backlog', f"{before_parallel.get('verifierBacklogThreshold', 2)} -> {after_parallel.get('verifierBacklogThreshold', 2)}"))
+
     for label in secret_updates or []:
         rows.append((f'Secret {label}', 'neu setzen/aktualisieren'))
     for label in secret_removals or []:
@@ -1630,6 +1686,7 @@ def run_config_wizard(strict: bool = True) -> None:
     fallback_default = cfg.get('fallbacks', {}).get('coder', '-')
     fallback = choose('Coder Fallback', fallback_choices, _choice_default(fallback_choices, fallback_default, '-'))
     fallbacks = {'coder': fallback} if fallback != '-' else {}
+    parallel_cfg = _prompt_parallel_settings(cfg.get('parallel', {}), agents, roles)
 
     _set_agent_metadata(agents, claude_cmd, codex_cmd, 'zai' in agents)
     next_cfg = json.loads(json.dumps(cfg))
@@ -1638,6 +1695,7 @@ def run_config_wizard(strict: bool = True) -> None:
         'agents': agents,
         'roles': roles,
         'fallbacks': fallbacks,
+        'parallel': parallel_cfg,
     })
     if not _save_config_after_preview(
         before_cfg,
@@ -1646,11 +1704,11 @@ def run_config_wizard(strict: bool = True) -> None:
         roles,
         workspace,
         'Config Preview',
-        {'workspace', 'roles', 'claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES},
+        {'workspace', 'roles', 'parallel', 'claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES},
         secret_updates,
         secret_removals,
         'Config Summary',
-        [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-')), *_support_profile_rows(roles, fallbacks.get('coder', '-'))],
+        [('Workspace', str(workspace)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-')), ('Parallel', str(parallel_cfg.get('enabled'))), ('Parallel Workers', _parallel_workers_to_spec(parallel_cfg, agents, roles) or '-'), ('Max Parallel', str(parallel_cfg.get('maxWorkers') or 1)), ('Verifier Backlog', str(parallel_cfg.get('verifierBacklogThreshold') or 2)), *_support_profile_rows(roles, fallbacks.get('coder', '-'))],
     ):
         return
 
@@ -1683,6 +1741,7 @@ def run_wizard(strict: bool = True) -> None:
                     ('grok', 'Grok Agent'),
                     ('gemini', 'Gemini Agent'),
                     ('roles', 'Rollen und Coder-Fallback'),
+                    ('parallel', 'Parallel-Coder Pool'),
                 ],
                 [],
             )
@@ -1703,6 +1762,7 @@ def run_wizard(strict: bool = True) -> None:
     run_basics = (not edit_mode) or ('basics' in selected_sections)
     run_workspace = (not edit_mode) or ('workspace' in selected_sections)
     run_role_editor = (not edit_mode) or ('roles' in selected_sections)
+    run_parallel_editor = (not edit_mode) or ('parallel' in selected_sections)
     selected_agent_sections = {
         name
         for name in ['claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES]
@@ -1835,6 +1895,12 @@ def run_wizard(strict: bool = True) -> None:
         valid_fallbacks = [n for n in _role_choices(agents)[1] if n in agents and n != roles.get('coder')]
         fallbacks = {'coder': fallback} if fallback in valid_fallbacks else {}
 
+    current_parallel = cfg.get('parallel', {})
+    if run_parallel_editor:
+        parallel_cfg = _prompt_parallel_settings(current_parallel, agents, roles)
+    else:
+        parallel_cfg = normalize_parallel_config({'parallel': current_parallel}).get('parallel', {})
+
     required_agents = [
         name
         for name in _ordered_agent_names({roles.get('boss', ''), roles.get('coder', ''), roles.get('verifier', ''), fallbacks.get('coder', '')})
@@ -1848,8 +1914,8 @@ def run_wizard(strict: bool = True) -> None:
         current_fallback = fallbacks.get('coder', '')
         fallbacks = {'coder': current_fallback} if current_fallback and current_fallback in fallback_choices else {}
     next_cfg = json.loads(json.dumps(cfg))
-    next_cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks})
-    preview_sections = set(selected_sections) if edit_mode else {'basics', 'workspace', 'claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES, 'roles'}
+    next_cfg.update({'workspace': str(workspace), 'agents': agents, 'roles': roles, 'fallbacks': fallbacks, 'parallel': parallel_cfg})
+    preview_sections = set(selected_sections) if edit_mode else {'basics', 'workspace', 'claude', 'codex', 'minimax', 'zai', *EXPERIMENTAL_PROVIDER_NAMES, 'roles', 'parallel'}
     if not _save_config_after_preview(
         before_cfg,
         next_cfg,
@@ -1861,7 +1927,7 @@ def run_wizard(strict: bool = True) -> None:
         secret_updates,
         secret_removals,
         'Setup Summary',
-        [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-')), *_support_profile_rows(roles, fallbacks.get('coder', '-'))],
+        [('Workspace', str(workspace)), ('Strict', str(strict)), ('Boss', roles['boss']), ('Coder', roles['coder']), ('Verifier', roles['verifier']), ('Coder Fallback', fallbacks.get('coder', '-')), ('Parallel', str(parallel_cfg.get('enabled'))), ('Parallel Workers', _parallel_workers_to_spec(parallel_cfg, agents, roles) or '-'), ('Max Parallel', str(parallel_cfg.get('maxWorkers') or 1)), ('Verifier Backlog', str(parallel_cfg.get('verifierBacklogThreshold') or 2)), *_support_profile_rows(roles, fallbacks.get('coder', '-'))],
     ):
         return
 

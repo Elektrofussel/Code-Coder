@@ -63,10 +63,16 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertEqual(_parse_palette_command('restart 2'), ('restart-loop', '2'))
 
     def test_parse_code_run_args_understands_warmup_modes(self) -> None:
-        self.assertEqual(_parse_code_run_args('2'), (2, 'off'))
-        self.assertEqual(_parse_code_run_args('warmup 3'), (3, 'warmup'))
-        self.assertEqual(_parse_code_run_args('warmup-refresh 1'), (1, 'refresh'))
-        self.assertEqual(_parse_code_run_args('refresh 4'), (4, 'refresh'))
+        self.assertEqual(_parse_code_run_args('2'), (2, 'off', False, 0, ''))
+        self.assertEqual(_parse_code_run_args('warmup 3'), (3, 'warmup', False, 0, ''))
+        self.assertEqual(_parse_code_run_args('warmup-refresh 1'), (1, 'refresh', False, 0, ''))
+        self.assertEqual(_parse_code_run_args('refresh 4'), (4, 'refresh', False, 0, ''))
+
+    def test_parse_code_run_args_understands_parallel_options(self) -> None:
+        self.assertEqual(
+            _parse_code_run_args('2 parallel max-parallel=3 workers=codex,zai'),
+            (2, 'off', True, 3, 'codex,zai'),
+        )
 
     @patch('coder.tui._run_bg', return_value=('started', None))
     def test_start_code_run_uses_no_live_command(self, run_bg_mock) -> None:
@@ -85,6 +91,13 @@ class TuiHelpersTest(unittest.TestCase):
         _start_code_run(1, warmup_mode='refresh')
         refresh_cmd = run_bg_mock.call_args.args[0]
         self.assertIn('--warmup-refresh', refresh_cmd)
+
+    @patch('coder.tui._run_bg', return_value=('started', None))
+    def test_start_code_run_supports_parallel_flags(self, run_bg_mock) -> None:
+        _start_code_run(2, parallel_enabled=True, max_parallel=3, workers='codex,zai')
+        cmd = run_bg_mock.call_args.args[0]
+        self.assertIn('--parallel', cmd)
+        self.assertEqual(cmd[-4:], ['--max-parallel', '3', '--workers', 'codex,zai'])
 
     @patch('coder.tui._run_bg', return_value=('started', None))
     def test_start_resume_run_builds_resume_command(self, run_bg_mock) -> None:

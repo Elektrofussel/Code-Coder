@@ -488,6 +488,7 @@ Konfiguriert:
 - optional Codex-Modell
 - YOLO-Flags je Agent
 - Rollenverteilung mit Validierung
+- Parallel-Coder-Pool mit Worker-Mix, Max-Parallelität und Verifier-Backlog
 - Modellwahl per Pfeiltasten für `MiniMax` und `z.ai`
 - Optional: Modelltest für `MiniMax` und `z.ai`
 - Optional: `z.ai` als Coder oder Fallback-Coder per API-Key
@@ -540,6 +541,7 @@ coder config --wizard --no-strict
 - Logins und API-Keys neu eintragen
 - Modelle für `claude`, `codex`, `MiniMax` und `z.ai` ändern
 - Rollen und Fallback neu setzen
+- Parallelmodus, Worker-Pool und Verifier-Backlog anpassen
 - zeigt vor dem Schreiben eine Änderungsübersicht und verlangt Bestätigung
 - `z.ai` kann nach Einrichtung auch als Primär-Coder gewählt werden
 
@@ -796,6 +798,7 @@ Shortcuts in TUI:
 - `G` = Git / Gitea Menü
 - `h` = Hilfe-Seite
 - `w` = startet den kompletten `coder code`-Lauf im Hintergrund
+- `w` fragt jetzt optional direkt nach Parallelmodus, Worker-Pool und Max-Parallelität
 - `W` = startet `coder code --warmup`
 - `R` = startet `coder code --warmup-refresh`
 - `B` = startet `coder benchmark --quick`
