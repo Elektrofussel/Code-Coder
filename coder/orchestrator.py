@@ -9,6 +9,7 @@ import subprocess
 import time
 import hashlib
 import tempfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from .benchmark import main as benchmark_main
@@ -574,6 +575,21 @@ def _trim_head_tail_text(text: str, limit: int) -> str:
     head = max(240, limit // 3)
     tail = max(420, limit - head - 32)
     return clean[:head] + '\n...(Mitte gekuerzt)...\n' + clean[-tail:]
+
+
+def _markdown_outline(text: str, limit: int = 600, max_lines: int = 14) -> str:
+    lines: list[str] = []
+    for raw in (text or '').replace('\x00', '').splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith('#') or line.startswith('- ') or line.startswith('* ') or re.match(r'^\d+\.', line):
+            lines.append(line)
+        if len(lines) >= max_lines:
+            break
+    if not lines:
+        return _trim_text(text, limit)
+    return _trim_text('\n'.join(lines), limit)
 
 
 def _is_previewable_text_file(path: Path, sample_bytes: int = 4096) -> bool:
@@ -3468,6 +3484,8 @@ def build_boss_dispatch_prompt(
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None = None,
     parallel_plan: dict | None = None,
+    ultra_compact: bool = False,
+    minimal: bool = False,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
@@ -3500,15 +3518,78 @@ def build_boss_dispatch_prompt(
         schema["parallel_strategy"] = "string"
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
     if compact_boss:
-        ref_repo_section = _trim_text(ref_repo_section, 520)
-    warmup_limit = 220 if parallel_enabled and compact_boss else (320 if compact_boss else 900)
-    plan_limit = 700 if parallel_enabled and compact_boss else (1100 if compact_boss else 2200)
-    protocol_limit = 800 if parallel_enabled and compact_boss else (1200 if compact_boss else 2600)
+        ref_repo_section = _trim_text(ref_repo_section, 140 if ultra_compact else 520)
+    warmup_limit = 40 if minimal else (60 if ultra_compact else (220 if parallel_enabled and compact_boss else (320 if compact_boss else 900)))
+    plan_limit = 120 if minimal else (180 if ultra_compact else (700 if parallel_enabled and compact_boss else (1100 if compact_boss else 2200)))
+    protocol_limit = 80 if minimal else (160 if ultra_compact else (800 if parallel_enabled and compact_boss else (1200 if compact_boss else 2600)))
     warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}), warmup_limit)
-    plan_section = _trim_text(plan_text, plan_limit)
-    protocol_section = _trim_text(protocol_recent, protocol_limit)
+    plan_section = _markdown_outline(plan_text, plan_limit) if minimal else _trim_text(plan_text, plan_limit)
+    protocol_section = _markdown_outline(protocol_recent, protocol_limit, max_lines=8) if minimal else _trim_text(protocol_recent, protocol_limit)
     coder_guidance = _coder_dispatch_guidance(roles)
     protocol_guidance = _protocol_dispatch_guidance()
+    if minimal:
+        schema_text = (
+            '{"loop":1,"status":"dispatch|done|blocked","goal":"...","coder_prompt":"...",'
+            '"verifier_focus":["..."],"done_when":["..."],'
+            '"coding_tasks":[{"id":"task-1","goal":"...","coder_prompt":"...",'
+            '"done_when":["..."],"focus_paths":["relative/path"]}]}'
+            if parallel_enabled else
+            '{"loop":1,"status":"dispatch|done|blocked","goal":"...","coder_prompt":"...",'
+            '"verifier_focus":["..."],"done_when":["..."]}'
+        )
+        parallel_note = (
+            f"PARALLEL: max {int(parallel_plan.get('maxWorkers') or 1)} tasks; nur getrennte Ziele; "
+            "sonst nur EIN coder_prompt.\n\n"
+            if parallel_enabled else ""
+        )
+        return (
+            f"# LOOP {step_index} BOSS DISPATCH ({boss_name})\n\n"
+            f"Projekt={project_root}\nBoss={roles['boss']}\nCoder={roles['coder']}\nVerifier={roles['verifier']}\n\n"
+            "Nur planen. Keine Dateien. Keine Shell. Nur JSON.\n"
+            "Nur real vorhandene Dateien zaehlen als umgesetzt.\n\n"
+            + parallel_note
+            + f"OFFENE PUNKTE:\n{_trim_text(pending_items_text(open_items), 180)}\n\n"
+            + f"PLAN-OUTLINE:\n{plan_section}\n\n"
+            + f"PROTOKOLL-OUTLINE:\n{protocol_section}\n\n"
+            + "SCHEMA:\n"
+            + schema_text
+        )
+    if ultra_compact:
+        schema_text = (
+            '{"loop":1,"status":"dispatch|done|blocked","summary":"...","goal":"...",'
+            '"coder_prompt":"...","verifier_focus":["..."],"done_when":["..."],"notes":"...",'
+            '"coding_tasks":[{"id":"task-1","title":"...","goal":"...","coder_prompt":"...",'
+            '"verifier_focus":["..."],"done_when":["..."],"priority":"high|medium|low",'
+            '"focus_paths":["relative/path"]}],"parallel_strategy":"..."}'
+            if parallel_enabled else
+            '{"loop":1,"status":"dispatch|done|blocked","summary":"...","goal":"...",'
+            '"coder_prompt":"...","verifier_focus":["..."],"done_when":["..."],"notes":"..."}'
+        )
+        parallel_note = (
+            f"PARALLEL: bis zu {int(parallel_plan.get('maxWorkers') or 1)} coding_tasks; nur klar getrennte Aufgaben; "
+            "bei Unsicherheit nur EIN coder_prompt.\n\n"
+            if parallel_enabled else ""
+        )
+        ref_repo_line = f"REFERENZ-REPO:\n{ref_repo_section}\n\n" if ref_repo_section else ""
+        return (
+            f"# LOOP {step_index} BOSS DISPATCH ({boss_name})\n\n"
+            f"Projekt={project_root}\nBoss={roles['boss']}\nCoder={roles['coder']}\nVerifier={roles['verifier']}\n\n"
+            "Nur planen. Keine Dateioperationen. Keine Shell-Kommandos. Nur ein JSON-Objekt.\n"
+            "Waehle den kleinstmoeglichen naechsten umsetzbaren Slice.\n"
+            "Nur physisch sichtbare Dateien im REFERENZ-REPO gelten als umgesetzt.\n\n"
+            + parallel_note
+            + f"OFFENE PUNKTE:\n{pending_items_text(open_items)}\n\n"
+            + f"PLAN-KERN:\n{plan_section}\n\n"
+            + f"PROTOKOLL-KERN:\n{protocol_section}\n\n"
+            + f"WARMUP-HINWEISE:\n{warmup_section}\n\n"
+            + ref_repo_line
+            + "JSON-REGELN:\n"
+            "- kein Markdown\n"
+            "- keine Prosa ausserhalb des JSON\n"
+            "- coding_tasks nur wenn wirklich parallelisierbar\n\n"
+            + "SCHEMA:\n"
+            + schema_text
+        )
     repo_truth_note = (
         "PRODUKT-REPO-WAHRHEITSREGEL:\n"
         "- Nur physisch vorhandene Dateien im REFERENZ-REPO zaehlen als umgesetzt.\n"
@@ -3547,6 +3628,7 @@ def build_boss_dispatch_prompt(
             if parallel_enabled else ""
         )
         + ("- Halte deinen Output und das Arbeitspaket bewusst kompakt.\n\n" if compact_boss else "")
+        + ("- ULTRA-COMPACT: Liefere nur die kleinstmoegliche verwertbare Dispatch-Entscheidung fuer diesen Loop.\n\n" if ultra_compact else "")
         + coder_guidance
         + protocol_guidance
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
@@ -4267,6 +4349,7 @@ def build_boss_review_prompt(
     verifier_raw: str,
     protocol_recent: str,
     open_items: list[str],
+    ultra_compact: bool = False,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
@@ -4279,17 +4362,17 @@ def build_boss_review_prompt(
         "next_goal": "string",
         "notes": "string",
     }
-    workspace_section = workspace_snapshot_text(project_root, limit=5 if compact_boss else 10, preview_bytes=120 if compact_boss else 160)
+    workspace_section = workspace_snapshot_text(project_root, limit=3 if ultra_compact else (5 if compact_boss else 10), preview_bytes=90 if ultra_compact else (120 if compact_boss else 160))
     if compact_boss:
-        workspace_section = _trim_text(workspace_section, 700)
+        workspace_section = _trim_text(workspace_section, 360 if ultra_compact else 700)
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
     if compact_boss:
-        ref_repo_section = _trim_text(ref_repo_section, 700)
-    plan_section = _trim_text(plan_text, 900 if compact_boss else 2200)
-    dispatch_section = _trim_text(dispatch_raw, 2000 if compact_boss else 6000)
-    coder_section = _trim_text(coder_raw, 2000 if compact_boss else 6000)
-    verifier_section = _trim_text(verifier_raw, 2000 if compact_boss else 6000)
-    protocol_section = _trim_text(protocol_recent, 1200 if compact_boss else 2600)
+        ref_repo_section = _trim_text(ref_repo_section, 360 if ultra_compact else 700)
+    plan_section = _trim_text(plan_text, 420 if ultra_compact else (900 if compact_boss else 2200))
+    dispatch_section = _trim_text(dispatch_raw, 900 if ultra_compact else (2000 if compact_boss else 6000))
+    coder_section = _trim_text(coder_raw, 900 if ultra_compact else (2000 if compact_boss else 6000))
+    verifier_section = _trim_text(verifier_raw, 900 if ultra_compact else (2000 if compact_boss else 6000))
+    protocol_section = _trim_text(protocol_recent, 420 if ultra_compact else (1200 if compact_boss else 2600))
     append_only_note = (
         "APPEND-ONLY-PROTOKOLLREGEL:\n"
         "- `Projekt-Plan.md` und `Projekt-Plan-*.md` sind historische Protokolle.\n"
@@ -4316,6 +4399,7 @@ def build_boss_review_prompt(
         "Setze status=done nur wenn das Arbeitspaket und der relevante Plan-Teil vollständig erfüllt sind.\n"
         "Setze status=continue wenn weitere Arbeit nötig ist.\n"
         "Setze status=blocked wenn der Loop nicht sicher fortgesetzt werden kann.\n\n"
+        + ("ULTRA-COMPACT:\n- Entscheide nur done|continue|blocked mit kuerzester belastbarer Begruendung.\n\n" if ultra_compact else "")
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
         + (repo_truth_note if ref_repo_section else "")
         + append_only_note
@@ -4334,19 +4418,44 @@ def build_boss_review_prompt(
     )
 
 
-def boss_stage_timeout(role_name: str, stage: str) -> int:
+def boss_stage_timeouts(role_name: str, stage: str) -> list[int]:
     role = str(role_name or '').strip().lower()
     if role == 'codex':
-        return {
+        base = {
             'init': 600,
             'dispatch': 240,
             'review': 240,
         }.get(stage, 240)
-    return {
+        return [base, max(90, int(base * 0.5))]
+    if role == 'claude':
+        base = {
+            'init': 420,
+            'dispatch': 150,
+            'review': 150,
+        }.get(stage, 240)
+        return [base, max(75, int(base * 0.5))]
+    base = {
         'init': 1200,
         'dispatch': 1800,
         'review': 1800,
     }.get(stage, 1800)
+    return [base, max(90, int(base * 0.5))]
+
+
+def boss_stage_timeout(role_name: str, stage: str) -> int:
+    return boss_stage_timeouts(role_name, stage)[0]
+
+
+def boss_runtime_agent(agent: AgentSpec, stage: str) -> AgentSpec:
+    if agent.name != 'claude' or stage not in ('dispatch', 'review'):
+        return agent
+    return replace(
+        agent,
+        allowed_tools='',
+        tools='',
+        permission_mode='',
+        include_partial_messages=False,
+    )
 
 
 def run_coder_with_fallback(
@@ -4678,17 +4787,22 @@ def run_boss_stage_with_policy(
     boss_name: str,
     stage: str,
     loop: int,
-    prompt: str,
-    timeout: int,
+    prompt: str | list[str],
+    timeout: int | list[int],
 ) -> tuple[str, dict | None]:
     last_detail = ''
     last_raw = ''
-    max_attempts = 2
+    prompts = prompt if isinstance(prompt, list) else [prompt, prompt]
+    timeouts = timeout if isinstance(timeout, list) else [timeout, timeout]
+    max_attempts = max(len(prompts), len(timeouts), 2)
     for attempt in range(1, max_attempts + 1):
         phase = f'boss-{stage}-{loop}-attempt-{attempt}'
+        current_prompt = prompts[min(attempt - 1, len(prompts) - 1)]
+        current_timeout = timeouts[min(attempt - 1, len(timeouts) - 1)]
+        current_boss = boss_runtime_agent(boss, stage)
         try:
-            watchdog_begin(project_root, boss_name, phase, timeout, detail=f'Boss-{stage} gestartet')
-            raw = run_agent(boss, prompt, project_root, timeout=timeout)
+            watchdog_begin(project_root, boss_name, phase, current_timeout, detail=f'Boss-{stage} gestartet')
+            raw = run_agent(current_boss, current_prompt, project_root, timeout=current_timeout)
             parsed = normalize_stage_payload(stage, extract_json(raw), loop=loop)
             validation = validate_stage_payload(stage, parsed)
             if parsed and not validation:
@@ -4728,7 +4842,7 @@ def run_boss_stage_with_policy(
                 project_root,
                 boss_name,
                 phase,
-                timeout,
+                current_timeout,
                 detail=policy['detail'],
                 recovery=policy['summary'],
                 retries=policy['retries'],
@@ -5115,6 +5229,31 @@ def run(
                 warmup_profiles=warmup_profiles,
                 parallel_plan=parallel_settings,
             )
+            dispatch_prompts = [
+                dispatch_prompt,
+                build_boss_dispatch_prompt(
+                    plan,
+                    i,
+                    roles,
+                    project_root,
+                    protocol_excerpt(project_root),
+                    open_items,
+                    warmup_profiles=warmup_profiles,
+                    parallel_plan=parallel_settings,
+                    ultra_compact=True,
+                ),
+                build_boss_dispatch_prompt(
+                    plan,
+                    i,
+                    roles,
+                    project_root,
+                    protocol_excerpt(project_root),
+                    open_items,
+                    warmup_profiles=warmup_profiles,
+                    parallel_plan=parallel_settings,
+                    minimal=True,
+                ),
+            ]
             write_handoff(
                 project_root,
                 roles['boss'],
@@ -5128,8 +5267,8 @@ def run(
                     roles['boss'],
                     'dispatch',
                     i,
-                    dispatch_prompt,
-                    boss_stage_timeout(roles['boss'], 'dispatch'),
+                    dispatch_prompts,
+                    boss_stage_timeouts(roles['boss'], 'dispatch'),
                 )
             else:
                 dispatch_raw = str(loop_cached_artifacts.get('dispatch_raw') or '')
@@ -5339,14 +5478,29 @@ def run(
                 protocol_excerpt(project_root),
                 open_items,
             )
+            review_prompts = [
+                review_prompt,
+                build_boss_review_prompt(
+                    plan,
+                    i,
+                    roles,
+                    project_root,
+                    dispatch_raw,
+                    coder_raw,
+                    verifier_raw,
+                    protocol_excerpt(project_root),
+                    open_items,
+                    ultra_compact=True,
+                ),
+            ]
             review_raw, review_json = run_boss_stage_with_policy(
                 boss,
                 project_root,
                 roles['boss'],
                 'review',
                 i,
-                review_prompt,
-                boss_stage_timeout(roles['boss'], 'review'),
+                review_prompts,
+                boss_stage_timeouts(roles['boss'], 'review'),
             )
             review_json = normalize_review_result(review_json, verifier_json, coder_json)
             write_loop_artifacts(project_root, 'boss_review', i, review_raw, review_json, aliases=('boss_loop',))

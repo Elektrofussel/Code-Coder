@@ -12,6 +12,7 @@ from coder.orchestrator import (
     append_protocol,
     bash_completion_script,
     boss_recovery_policy,
+    boss_runtime_agent,
     boss_stage_timeout,
     _api_coder_timeout,
     build_verifier_prompt,
@@ -692,10 +693,23 @@ line 2",
         self.assertIn('APPEND-ONLY-PROTOKOLLHINWEIS', prompt)
         self.assertLess(len(prompt), 4600)
 
-    def test_boss_stage_timeout_uses_shorter_codex_defaults(self) -> None:
+    def test_boss_stage_timeout_uses_shorter_boss_defaults(self) -> None:
         self.assertEqual(boss_stage_timeout('codex', 'dispatch'), 240)
         self.assertEqual(boss_stage_timeout('codex', 'review'), 240)
-        self.assertEqual(boss_stage_timeout('claude', 'dispatch'), 1800)
+        self.assertEqual(boss_stage_timeout('claude', 'dispatch'), 150)
+
+    def test_boss_runtime_agent_strips_claude_tools_for_dispatch(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {
+                'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+            },
+        }
+        boss = agent_from_name(cfg, 'claude', role_key='boss')
+        self.assertTrue(boss.allowed_tools)
+        runtime = boss_runtime_agent(boss, 'dispatch')
+        self.assertEqual(runtime.allowed_tools, '')
+        self.assertEqual(runtime.permission_mode, '')
 
     def test_api_coder_timeout_scales_with_prompt_length(self) -> None:
         self.assertEqual(_api_coder_timeout(180, 'x' * 1000), 180)
