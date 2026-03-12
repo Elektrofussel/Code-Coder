@@ -809,6 +809,84 @@ line 2",
         self.assertIn('appended Projekt-Plan.md', applied)
         self.assertIn('appended Projekt-Plan.md', payload['changes'])
 
+    def test_apply_structured_coder_changes_can_write_into_reference_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / 'workspace'
+            workspace.mkdir()
+            (workspace / '.coder').mkdir()
+            (workspace / '.coder' / 'REQUIREMENTS.md').write_text(
+                'Dieses Projekt erweitert das bestehende Code-Coder Repository.',
+                encoding='utf-8',
+            )
+            repo = Path(tmp) / 'repo'
+            (repo / 'coder').mkdir(parents=True)
+            (repo / 'tests').mkdir(parents=True)
+            (repo / 'README.md').write_text('# Code-Coder\n', encoding='utf-8')
+            (repo / 'VERSION').write_text('1.0.0\n', encoding='utf-8')
+            (repo / 'coder' / 'orchestrator.py').write_text('def main():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'adapters.py').write_text('class X:\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'tui.py').write_text('def tui():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'config.py').write_text('CFG={}\n', encoding='utf-8')
+            (repo / 'tests' / 'test_orchestrator.py').write_text('def test_x():\n    pass\n', encoding='utf-8')
+            (repo / 'tests' / 'test_adapters.py').write_text('def test_y():\n    pass\n', encoding='utf-8')
+            target = repo / 'coder' / 'benchmark_models.py'
+            payload = {
+                'status': 'implemented',
+                'changes': [],
+                'file_writes': [{'path': str(target), 'content': 'VALUE = 1\n'}],
+            }
+
+            with patch('coder.orchestrator._install_root', return_value=repo):
+                applied = apply_structured_coder_changes(workspace, payload)
+                self.assertEqual(target.read_text(encoding='utf-8'), 'VALUE = 1\n')
+                self.assertIn(f'created {target}', applied)
+                self.assertIn(f'created {target}', payload['changes'])
+
+    def test_extract_focus_paths_prefers_real_reference_repo_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp) / 'workspace'
+            workspace.mkdir()
+            (workspace / '.coder').mkdir()
+            (workspace / '.coder' / 'REQUIREMENTS.md').write_text(
+                'Dieses Projekt erweitert das bestehende Code-Coder Repository.',
+                encoding='utf-8',
+            )
+            repo = Path(tmp) / 'repo'
+            (repo / 'coder').mkdir(parents=True)
+            (repo / 'tests').mkdir(parents=True)
+            (repo / 'README.md').write_text('# Code-Coder\n', encoding='utf-8')
+            (repo / 'VERSION').write_text('1.0.0\n', encoding='utf-8')
+            (repo / 'coder' / 'orchestrator.py').write_text('def main():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'adapters.py').write_text('class X:\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'tui.py').write_text('def tui():\n    pass\n', encoding='utf-8')
+            (repo / 'coder' / 'config.py').write_text('CFG={}\n', encoding='utf-8')
+            (repo / 'tests' / 'test_orchestrator.py').write_text('def test_x():\n    pass\n', encoding='utf-8')
+            (repo / 'tests' / 'test_adapters.py').write_text('def test_y():\n    pass\n', encoding='utf-8')
+            target = repo / 'coder' / 'benchmark_models.py'
+            target.write_text('VALUE = 1\n', encoding='utf-8')
+            payload = {
+                'status': 'implemented',
+                'changes': [],
+                'file_writes': [{'path': str(target), 'content': 'VALUE = 2\n'}],
+            }
+
+            with patch('coder.orchestrator._install_root', return_value=repo):
+                focus = _extract_focus_paths(workspace, payload)
+                prompt = build_verifier_prompt(
+                    'PLAN\n1. Benchmark',
+                    1,
+                    {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'},
+                    workspace,
+                    {'goal': 'Update benchmark model', 'coder_prompt': 'write model', 'verifier_focus': [], 'done_when': []},
+                    json.dumps(payload, ensure_ascii=False),
+                    payload,
+                    [],
+                    compact=False,
+                    warmup_profiles=None,
+                )
+                self.assertEqual(focus, [str(target)])
+                self.assertIn(str(target), prompt)
+
     def test_apply_structured_coder_changes_blocks_when_requested_patch_cannot_apply(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

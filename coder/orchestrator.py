@@ -562,6 +562,61 @@ def _is_previewable_text_file(path: Path, sample_bytes: int = 4096) -> bool:
             return False
 
 
+def _reference_repo_allowed_root(project_root: Path) -> Path | None:
+    ref_root = reference_repo_root(project_root)
+    if not ref_root:
+        return None
+    try:
+        return ref_root.resolve()
+    except Exception:
+        return None
+
+
+def _allowed_change_roots(project_root: Path) -> list[Path]:
+    roots: list[Path] = []
+    try:
+        roots.append(project_root.resolve())
+    except Exception:
+        roots.append(project_root)
+    ref_root = _reference_repo_allowed_root(project_root)
+    if ref_root and ref_root not in roots:
+        roots.append(ref_root)
+    return roots
+
+
+def _resolve_allowed_change_path(project_root: Path, raw_path: str) -> tuple[Path | None, str]:
+    text = (raw_path or '').strip()
+    if not text:
+        return None, ''
+    roots = _allowed_change_roots(project_root)
+    project_resolved = roots[0]
+    path_obj = Path(text)
+    if path_obj.is_absolute():
+        try:
+            candidate = path_obj.resolve()
+        except Exception:
+            return None, text
+        source_text = text
+    else:
+        rel = text.lstrip('./')
+        try:
+            candidate = (project_resolved / rel).resolve()
+        except Exception:
+            return None, rel
+        source_text = rel
+    for root in roots:
+        try:
+            rel_path = candidate.relative_to(root)
+        except ValueError:
+            continue
+        rel_text = str(rel_path)
+        if any(part in {'.coder', '.git', 'Coder', 'Verifier', '.claude', '.codex'} for part in rel_path.parts):
+            return None, str(candidate) if root != project_resolved else rel_text
+        display = str(candidate) if root != project_resolved else rel_text
+        return candidate, display
+    return None, source_text
+
+
 def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[str]:
     if not coder_json:
         return []
@@ -570,29 +625,17 @@ def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[st
         for item in coder_json.get(bucket) or []:
             if not isinstance(item, dict):
                 continue
-            candidate = str(item.get('path') or '').strip().lstrip('./')
-            if not candidate:
+            candidate_path, candidate = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
+            if not candidate_path or not candidate:
                 continue
-            path = (project_root / candidate).resolve()
-            try:
-                rel_path = path.relative_to(project_root)
-            except ValueError:
-                continue
-            rel_text = str(rel_path)
-            if rel_text not in focus:
-                focus.append(rel_text)
+            if candidate not in focus:
+                focus.append(candidate)
     for raw_file in coder_json.get('file_deletes') or []:
-        candidate = str(raw_file or '').strip().lstrip('./')
-        if not candidate:
+        candidate_path, candidate = _resolve_allowed_change_path(project_root, str(raw_file or ''))
+        if not candidate_path or not candidate:
             continue
-        path = (project_root / candidate).resolve()
-        try:
-            rel_path = path.relative_to(project_root)
-        except ValueError:
-            continue
-        rel_text = str(rel_path)
-        if rel_text not in focus:
-            focus.append(rel_text)
+        if candidate not in focus:
+            focus.append(candidate)
     for change in coder_json.get('changes') or []:
         if not isinstance(change, str):
             continue
@@ -609,15 +652,9 @@ def _extract_focus_paths(project_root: Path, coder_json: dict | None) -> list[st
                 candidate = generic.group(1)
         if not candidate:
             continue
-        rel = candidate.strip().lstrip('./')
-        path = (project_root / rel).resolve()
-        try:
-            rel_path = path.relative_to(project_root)
-        except ValueError:
+        path, rel_text = _resolve_allowed_change_path(project_root, candidate)
+        if not path or not path.exists() or not path.is_file():
             continue
-        if not path.exists() or not path.is_file():
-            continue
-        rel_text = str(rel_path)
         if rel_text not in focus:
             focus.append(rel_text)
     return focus
@@ -631,17 +668,11 @@ def _extract_dispatch_focus_paths(project_root: Path, dispatch: dict) -> list[st
     texts.extend(str(item) for item in (dispatch.get('verifier_focus') or []))
     texts.extend(str(item) for item in (dispatch.get('done_when') or []))
     combined = '\n'.join(texts)
-    candidates = re.findall(r'([A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)', combined)
+    candidates = re.findall(r'(/?[A-Za-z0-9_./-]+\.[A-Za-z0-9_]+)', combined)
     focus: list[str] = []
     for candidate in candidates:
-        rel = candidate.strip().lstrip('./')
-        path = (project_root / rel).resolve()
-        try:
-            rel_path = path.relative_to(project_root)
-        except ValueError:
-            continue
-        rel_text = str(rel_path)
-        if path.exists() and path.is_file() and rel_text not in focus:
+        path, rel_text = _resolve_allowed_change_path(project_root, candidate)
+        if path and path.exists() and path.is_file() and rel_text not in focus:
             focus.append(rel_text)
     return focus
 
@@ -823,19 +854,17 @@ def focused_file_status_text(project_root: Path, paths: list[str], limit: int = 
         return '(keine Fokus-Dateien erkannt)'
     rows: list[str] = []
     for rel_text in paths[:limit]:
-        path = (project_root / rel_text).resolve()
-        try:
-            rel = path.relative_to(project_root)
-        except ValueError:
+        path, display = _resolve_allowed_change_path(project_root, rel_text)
+        if not path:
             continue
         if path.exists() and path.is_file():
             try:
                 size = path.stat().st_size
             except Exception:
                 size = 0
-            rows.append(f'- {rel} | exists=yes | size={size}')
+            rows.append(f'- {display} | exists=yes | size={size}')
         else:
-            rows.append(f'- {rel} | exists=no')
+            rows.append(f'- {display} | exists=no')
     return '\n'.join(rows) if rows else '(keine Fokus-Dateien erkannt)'
 
 
@@ -848,15 +877,15 @@ def _prefer_tail_focus_context(path: Path, content: str, per_file_chars: int) ->
     return len(content) > (per_file_chars * 2)
 
 
-def _structured_focus_hints(coder_json: dict | None, rel_text: str, *, compact: bool = False) -> str:
+def _structured_focus_hints(project_root: Path, coder_json: dict | None, rel_text: str, *, compact: bool = False) -> str:
     if not isinstance(coder_json, dict):
         return ''
-    rel = rel_text.strip().lstrip('./')
+    rel = rel_text.strip()
     hints: list[str] = []
     for item in coder_json.get('file_patches') or []:
         if not isinstance(item, dict):
             continue
-        path = str(item.get('path') or '').strip().lstrip('./')
+        _, path = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
         if path != rel:
             continue
         search = _trim_text(str(item.get('search') or ''), 180 if compact else 420)
@@ -869,7 +898,7 @@ def _structured_focus_hints(coder_json: dict | None, rel_text: str, *, compact: 
     for item in coder_json.get('file_writes') or []:
         if not isinstance(item, dict):
             continue
-        path = str(item.get('path') or '').strip().lstrip('./')
+        _, path = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
         if path != rel:
             continue
         content = _trim_text(str(item.get('content') or ''), 220 if compact else 520)
@@ -904,25 +933,23 @@ def focused_file_context_text(
     used = 0
 
     for rel_text in paths[:max_files]:
-        path = (project_root / rel_text).resolve()
-        try:
-            rel = path.relative_to(project_root)
-        except ValueError:
+        path, display = _resolve_allowed_change_path(project_root, rel_text)
+        if not path:
             continue
         if not path.exists() or not path.is_file():
-            blocks.append(f"### {rel}\n(fehlend)\n")
+            blocks.append(f"### {display}\n(fehlend)\n")
             continue
         if not _is_previewable_text_file(path):
-            blocks.append(f"### {rel}\n(nicht als Text vorschau-fähig)\n")
+            blocks.append(f"### {display}\n(nicht als Text vorschau-fähig)\n")
             continue
         content = path.read_text(encoding='utf-8', errors='ignore')
         if _prefer_tail_focus_context(path, content, per_file_chars):
             snippet = _trim_tail_text(content, per_file_chars)
         else:
             snippet = _trim_head_tail_text(content, per_file_chars)
-        hint_text = _structured_focus_hints(coder_json, str(rel), compact=compact)
+        hint_text = _structured_focus_hints(project_root, coder_json, display, compact=compact)
         hint_block = f"HINWEIS ZUR GEPLANTEN AENDERUNG:\n{hint_text}\n\n" if hint_text else ''
-        block = f"### {rel}\n{hint_block}{snippet}\n"
+        block = f"### {display}\n{hint_block}{snippet}\n"
         if used + len(block) > max_chars and blocks:
             break
         blocks.append(block)
@@ -3471,7 +3498,8 @@ def build_coder_execution_prompt(
         "Du arbeitest DIREKT im Workspace und setzt den Boss-Auftrag um.\n"
         "Ändere die Projektdateien im Workspace. Antworte nur als JSON.\n"
         "WENN du keinen direkten Workspace-Zugriff hast, liefere stattdessen strukturierte Dateioperationen.\n"
-        "Verwende dann nur relative Pfade innerhalb des Projekts in mkdirs, file_patches, file_appends, file_writes und file_deletes.\n"
+        "Verwende dann relative Pfade innerhalb des Projekts in mkdirs, file_patches, file_appends, file_writes und file_deletes.\n"
+        "Wenn der Boss explizit absolute Pfade innerhalb eines REFERENZ-REPOS nennt, darfst du genau diese absoluten Pfade verwenden.\n"
         "Bevorzuge file_patches fuer bestehende Dateien, damit der Output kompakt bleibt.\n"
         "Nutze file_appends fuer append-only Dateien wie Projektprotokolle oder Logs.\n"
         "Nutze file_writes nur fuer neue Dateien oder wenn ein kompletter kleiner Dateiinhalt sinnvoller ist.\n"
@@ -3585,20 +3613,6 @@ def build_api_coder_prompt(
     return ''.join(parts)
 
 
-def _safe_project_rel_path(project_root: Path, rel_text: str) -> tuple[Path | None, str]:
-    rel = (rel_text or '').strip().lstrip('./')
-    if not rel:
-        return None, ''
-    candidate = (project_root / rel).resolve()
-    try:
-        rel_path = candidate.relative_to(project_root)
-    except ValueError:
-        return None, rel
-    if any(part in {'.coder', '.git', 'Coder', 'Verifier', '.claude', '.codex'} for part in rel_path.parts):
-        return None, str(rel_path)
-    return candidate, str(rel_path)
-
-
 def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) -> list[str]:
     if not isinstance(coder_json, dict):
         return []
@@ -3610,7 +3624,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     )
 
     for raw_dir in coder_json.get('mkdirs') or []:
-        path, rel = _safe_project_rel_path(project_root, str(raw_dir))
+        path, rel = _resolve_allowed_change_path(project_root, str(raw_dir))
         if not path:
             if rel:
                 skipped.append(rel)
@@ -3621,7 +3635,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     for item in coder_json.get('file_writes') or []:
         if not isinstance(item, dict):
             continue
-        path, rel = _safe_project_rel_path(project_root, str(item.get('path') or ''))
+        path, rel = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
         if not path:
             if item.get('path'):
                 skipped.append(str(item.get('path')))
@@ -3635,7 +3649,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     for item in coder_json.get('file_patches') or []:
         if not isinstance(item, dict):
             continue
-        path, rel = _safe_project_rel_path(project_root, str(item.get('path') or ''))
+        path, rel = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
         if not path:
             if item.get('path'):
                 skipped.append(str(item.get('path')))
@@ -3662,7 +3676,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     for item in coder_json.get('file_appends') or []:
         if not isinstance(item, dict):
             continue
-        path, rel = _safe_project_rel_path(project_root, str(item.get('path') or ''))
+        path, rel = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
         if not path:
             if item.get('path'):
                 skipped.append(str(item.get('path')))
@@ -3678,7 +3692,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
         applied.append(f'{"appended" if existed else "created"} {rel}')
 
     for raw_file in coder_json.get('file_deletes') or []:
-        path, rel = _safe_project_rel_path(project_root, str(raw_file))
+        path, rel = _resolve_allowed_change_path(project_root, str(raw_file))
         if not path:
             if rel:
                 skipped.append(rel)
