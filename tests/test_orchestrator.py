@@ -1186,6 +1186,32 @@ line 2",
         self.assertTrue(recommendation['ok'])
         self.assertEqual(recommendation['action'], 'restart')
 
+    def test_recommend_runtime_recovery_restarts_api_coder_after_review_block(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir()
+            (root / '.coder' / 'resume_points.json').write_text(
+                json.dumps({'runId': 'run-5', 'latestLoop': 1, 'safePoint': 'after_review', 'resumeable': True, 'pendingItems': ['fix'], 'lastReviewStatus': 'blocked'}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'current_run.json').write_text(
+                json.dumps({'runId': 'run-5', 'status': 'blocked', 'roles': {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'}}),
+                encoding='utf-8',
+            )
+            (root / '.coder' / 'agent_watchdog.json').write_text(
+                json.dumps({'actors': {'zai': {'status': 'blocked', 'heartbeatAt': '2000-01-01T00:00:00', 'timeoutSec': 5}}}),
+                encoding='utf-8',
+            )
+
+            recommendation = recommend_runtime_recovery(
+                root,
+                cfg={'roles': {'boss': 'codex', 'coder': 'zai', 'verifier': 'minimax'}, 'fallbacks': {}, 'agents': {}},
+            )
+
+        self.assertTrue(recommendation['ok'])
+        self.assertEqual(recommendation['action'], 'restart')
+        self.assertEqual(recommendation['actor'], 'coder')
+
     def test_workspace_snapshot_skips_binary_cache_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

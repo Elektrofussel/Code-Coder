@@ -2463,6 +2463,7 @@ def recommend_runtime_recovery(project_root: Path, cfg: dict | None = None) -> d
     verifier_names = {str(roles.get('verifier') or '')} - {''}
     boss_names = {str(roles.get('boss') or '')} - {''}
     coder_names = {str(roles.get('coder') or ''), str((cfg.get('fallbacks') or {}).get('coder') or '')} - {''}
+    primary_coder_mode = agent_execution_mode(str(roles.get('coder') or ''))
     history = {'events': list(recovery.get('events') or [])}
     last_review_status = str(resume.get('lastReviewStatus') or '').lower()
 
@@ -2491,6 +2492,14 @@ def recommend_runtime_recovery(project_root: Path, cfg: dict | None = None) -> d
         }
 
     if coder_names & troubled and safe_point in ('after_dispatch', 'after_coder', 'after_verifier', 'after_review'):
+        if primary_coder_mode == 'api_structured_coder' and safe_point in ('after_review', 'after_verifier'):
+            return {
+                'ok': True,
+                'action': 'restart',
+                'loop': latest_loop or 1,
+                'actor': 'coder',
+                'reason': f'API-Coder blieb fuer Loop {latest_loop or 1} nach Review/Verifier zu unpraezise oder instabil; Boss soll den Loop neu und kleiner dispatchen.',
+            }
         if _recent_recovery_score(history, coder_names, latest_loop) >= 2:
             return {
                 'ok': True,
