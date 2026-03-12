@@ -3580,10 +3580,14 @@ def build_api_coder_prompt(
         if key in ('coder', 'coder_fallback')
     }
     warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 280)
-    ref_repo_section = reference_repo_context_text(project_root, compact=True)
-    ref_repo_section = _trim_text(ref_repo_section, 220)
     boss_goal = _trim_text(str(dispatch.get('goal', '')), 220)
     coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 1600)
+    repo_scan_focus = any(
+        token in (boss_goal + '\n' + coder_explicit).lower()
+        for token in ('repo-scan', 'integrationskarte', 'integrationspunkte', 'produkt-repo', 'referenz-repo')
+    )
+    ref_repo_section = reference_repo_context_text(project_root, compact=not repo_scan_focus)
+    ref_repo_section = _trim_text(ref_repo_section, 520 if repo_scan_focus else 220)
     done_when = json.dumps((dispatch.get('done_when') or [])[:3], ensure_ascii=False, indent=2)
     verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:3], ensure_ascii=False, indent=2)
     open_items_text = pending_items_text((open_items or [])[:6])
@@ -3608,6 +3612,11 @@ def build_api_coder_prompt(
     ]
     if ref_repo_section:
         parts.append(f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n")
+        parts.append(
+            "REFERENZ-REPO-ANALYSEREGEL:\n"
+            "- Nenne nur Pfade, Dateien, Module oder Entry-Points, die im eingebetteten Referenz-Snapshot sichtbar sind oder explizit im Auftrag genannt werden.\n"
+            "- Wenn ein Bereich aus dem Snapshot nicht belastbar ableitbar ist, markiere ihn als offen/unklar statt generische Standardstrukturen zu erfinden.\n\n"
+        )
     parts.extend([
         f"BOSS GOAL:\n{boss_goal}\n\n",
         f"KONKRETER ARBEITSAUFTRAG:\n{coder_explicit}\n\n",

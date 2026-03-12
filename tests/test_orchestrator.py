@@ -572,6 +572,7 @@ line 2",
 
         self.assertIn('REFERENZ-REPO FUER PRODUKTARBEIT', api_prompt)
         self.assertIn(str(repo), api_prompt)
+        self.assertIn('REFERENZ-REPO-ANALYSEREGEL', api_prompt)
         self.assertLess(len(api_prompt), len(full_prompt))
         self.assertLess(len(api_prompt), 7000)
         self.assertIn('Kein Markdown, keine Code-Fences', api_prompt)
