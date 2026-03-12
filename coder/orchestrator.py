@@ -847,12 +847,12 @@ def reference_repo_context_text(project_root: Path, *, compact: bool = False) ->
     if not ref_root:
         return ''
     preferred_paths = [
-        'README.md',
-        'VERSION',
         'coder/orchestrator.py',
         'coder/adapters.py',
         'coder/tui.py',
         'coder/config.py',
+        'README.md',
+        'VERSION',
         'tests/test_orchestrator.py',
         'tests/test_adapters.py',
     ]
@@ -3440,12 +3440,22 @@ def build_boss_dispatch_prompt(
     }
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
     if compact_boss:
-        ref_repo_section = _trim_text(ref_repo_section, 700)
+        ref_repo_section = _trim_text(ref_repo_section, 520)
     warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}), 320 if compact_boss else 900)
     plan_section = _trim_text(plan_text, 1100 if compact_boss else 2200)
     protocol_section = _trim_text(protocol_recent, 1200 if compact_boss else 2600)
     coder_guidance = _coder_dispatch_guidance(roles)
     protocol_guidance = _protocol_dispatch_guidance()
+    repo_truth_note = (
+        "PRODUKT-REPO-WAHRHEITSREGEL:\n"
+        "- Nur physisch vorhandene Dateien im REFERENZ-REPO zaehlen als umgesetzt.\n"
+        "- Historische Claims ohne realen Dateistand bleiben offen.\n\n"
+        if compact_boss else
+        "PRODUKT-REPO-WAHRHEITSREGEL:\n"
+        "- Fuer Selbstverbesserungs- oder Repo-Erweiterungsaufgaben zaehlen nur physisch vorhandene Dateien im REFERENZ-REPO als umgesetzt.\n"
+        "- Alte Protokoll-Eintraege, historische JSON-Artefakte oder behauptete fruehere Erfolge ersetzen keinen realen Dateistand.\n"
+        "- Wenn eine frueher behauptete Produktdatei im REFERENZ-REPO aktuell fehlt, behandle den Teil weiterhin als offen.\n\n"
+    )
     return (
         f"# LOOP {step_index} - BOSS DISPATCH ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3468,6 +3478,7 @@ def build_boss_dispatch_prompt(
         + coder_guidance
         + protocol_guidance
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + (repo_truth_note if ref_repo_section else "")
         + f"AGENT-HANDSHAKES:\n{warmup_section}\n\n"
         "FORMATREGELN:\n"
         "- Ein einzelnes JSON-Objekt, sonst nichts.\n"
@@ -3917,6 +3928,16 @@ def build_boss_review_prompt(
         "- Widersprueche werden durch neue klarstellende Eintraege aufgeloest.\n"
         "- Werte den Loop deshalb nach dem neuesten klaren Protokollstand, nicht nach dem Entfernen alter Historie.\n\n"
     )
+    repo_truth_note = (
+        "PRODUKT-REPO-WAHRHEITSREGEL:\n"
+        "- Beurteile Repo-Loops nach dem physischen REFERENZ-REPO, nicht nach alten Claims.\n"
+        "- Fehlende Produktdateien bleiben offen.\n\n"
+        if compact_boss else
+        "PRODUKT-REPO-WAHRHEITSREGEL:\n"
+        "- Fuer Repo-Erweiterungen und Selbstverbesserungs-Loops gilt der reale Dateistand im REFERENZ-REPO als Wahrheitsquelle.\n"
+        "- Alte Protokoll- oder JSON-Claims gelten nicht als erbracht, wenn die entsprechenden Produktdateien aktuell fehlen.\n"
+        "- Beurteile done/continue/blocked deshalb nach dem physischen Referenz-Repo plus Verifier-Review, nicht nach Historienbehauptungen.\n\n"
+    )
     return (
         f"# LOOP {loop} - BOSS REVIEW ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -3927,6 +3948,7 @@ def build_boss_review_prompt(
         "Setze status=continue wenn weitere Arbeit nötig ist.\n"
         "Setze status=blocked wenn der Loop nicht sicher fortgesetzt werden kann.\n\n"
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
+        + (repo_truth_note if ref_repo_section else "")
         + append_only_note
         + "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
