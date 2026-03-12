@@ -11,6 +11,7 @@ import hashlib
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from .benchmark import main as benchmark_main
 from .config import load_cfg, save_cfg, append_log, set_state, get_state
 from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd
 from .provider_matrix import (
@@ -65,6 +66,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'doctor': ['--fix', '--repair', '--dry-run', '-h', '--help'],
     'dashboard': ['--tail', '-h', '--help'],
     'agent-status': ['coder', 'verifier', '--tail', '-h', '--help'],
+    'benchmark': ['--quick', '--full', '--json', '--project', '--no-probe', '-h', '--help'],
     'tui': ['--tail', '--refresh', '-h', '--help'],
     'logs': ['-n', '-h', '--help'],
     'completion': ['bash', '-h', '--help'],
@@ -305,6 +307,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_tui.add_argument('--tail', type=int, default=20, help='Anzahl der initial geladenen Logzeilen.')
     s_tui.add_argument('--refresh', type=float, default=1.0, help='Refresh-Intervall in Sekunden.')
+
+    s_benchmark = sub.add_parser(
+        'benchmark',
+        help='Fuehrt einen Benchmark der aktuellen Konfiguration aus.',
+        description='Ermittelt die aktive Rollen-/Agent-Konfiguration, fuehrt Quick- oder Full-Checks aus und speichert das Ergebnis unter ~/.coder/benchmarks.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    mode_group = s_benchmark.add_mutually_exclusive_group()
+    mode_group.add_argument('--quick', action='store_true', help='Kurzer Benchmark mit Kernchecks (Standard).')
+    mode_group.add_argument('--full', action='store_true', help='Ausfuehrlicher Benchmark mit zusaetzlichen State-/Supervisor-Pruefungen.')
+    s_benchmark.add_argument('--json', action='store_true', help='Gib das Ergebnis als JSON aus.')
+    s_benchmark.add_argument('--project', default='.', help='Projektpfad fuer projektbezogene Benchmark-Pruefungen.')
+    s_benchmark.add_argument('--no-probe', action='store_true', help='Ueberspringe Agent-Probes und fuehre nur Konfigurationschecks aus.')
 
     s_logs = sub.add_parser(
         'logs',
@@ -5542,6 +5557,8 @@ def main() -> None:
         dashboard(a.tail); return
     if a.cmd == 'agent-status':
         agent_status(a.agent, a.tail); return
+    if a.cmd == 'benchmark':
+        raise SystemExit(benchmark_main(a))
     if a.cmd == 'tui':
         from .tui import run_tui
         run_tui(a.tail, a.refresh); return

@@ -77,6 +77,8 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `w`: startet den kompletten `coder code`-Lauf im Hintergrund
 - `W`: startet `coder code --warmup`
 - `R`: startet `coder code --warmup-refresh`
+- `B`: startet `coder benchmark --quick`
+- `F`: startet `coder benchmark --full`
 - `P`: fordert `coder pause` an
 - `E`: startet `coder recover`
 - `e`: startet `coder resume`
@@ -90,6 +92,8 @@ Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
 - `W` startet zuerst den Warm-up-Handshake und danach den Lauf
 - `R` erzwingt einen frischen Warm-up-Handshake und startet danach den Lauf
+- `B` startet einen schnellen Gesundheits- und Konfigurations-Benchmark
+- `F` startet den erweiterten Benchmark-Lauf
 - `P` fordert eine kontrollierte Pause an, die am naechsten sicheren Stage-Uebergang greift
 - `E` laesst den Supervisor automatisch zwischen `resume`, `retry` und `restart-loop` entscheiden
 - `e` setzt vom letzten sicheren Punkt fort
@@ -137,6 +141,26 @@ Moegliche Aktionen:
 Wichtig:
 - Tokens werden in `~/.coder/secrets.env` gespeichert
 - vor `pull` warnt die TUI bei dirty tree
+
+## Benchmark in der TUI
+
+Die Summary-Seite zeigt ein eigenes Benchmark-Panel.
+
+Dort siehst du:
+- letzten Benchmark-Modus
+- Score
+- Zeitstempel
+- Kurzfazit
+
+Typische Nutzung:
+1. `B` fuer einen schnellen Vorabcheck
+2. `F` fuer einen groesseren Vollcheck
+3. Ergebnis im Benchmark-Panel oder als JSON/Markdown unter `~/.coder/benchmarks/` nachlesen
+
+Der Benchmark ist sinnvoll, wenn du:
+- nach einem Wizard-/Config-Wechsel den Stand kurz pruefen willst
+- vor einem groesseren Projektlauf die Agent-Kette sanity-checken willst
+- einen reproduzierbaren Report fuer spaetere `doctor`- oder Release-Pruefungen brauchst
 
 ## Typischer TUI-Workflow
 

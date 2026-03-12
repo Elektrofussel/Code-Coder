@@ -14,6 +14,7 @@ from pathlib import Path
 from datetime import datetime
 from urllib.parse import quote, urlsplit, urlunsplit
 
+from .benchmark import benchmark_status_for_doctor
 from .config import get_state, load_cfg, save_cfg
 
 try:
@@ -792,6 +793,20 @@ def _git_panel(project_root: Path) -> Panel:
     return Panel(txt, title='Git', border_style='bright_magenta')
 
 
+def _benchmark_panel() -> Panel:
+    snap = benchmark_status_for_doctor()
+    status = str(snap.get('status') or 'warn')
+    status_style = 'green' if status == 'ok' else ('yellow' if status == 'warn' else 'red')
+    txt = Text()
+    txt.append('Benchmark\n', style='bold cyan')
+    txt.append(f'Status: {status}\n', style=status_style)
+    txt.append(f"Score: {snap.get('last_score') if snap.get('last_score') is not None else '-'}\n")
+    txt.append(f"Zeitpunkt: {_compact_text(str(snap.get('last_timestamp') or '-'), 40)}\n")
+    txt.append(f"Summary: {_compact_text(str(snap.get('summary_line') or '-'), 88)}\n")
+    txt.append('[B] benchmark quick  [F] benchmark full', style='dim')
+    return Panel(txt, title='Benchmark', border_style='bright_yellow')
+
+
 def _agent_table(cfg: dict) -> Table:
     t = Table(box=box.SIMPLE_HEAVY, expand=True)
     t.add_column("Agent", style="bold")
@@ -873,7 +888,7 @@ def _help_panel() -> Panel:
     txt.append('- Seite 3: 1 Dateien 2 Diff/History 3 Artefakte 0 all\n')
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
-    txt.append('- g setup  i init  w code-run\n')
+    txt.append('- g setup  i init  w code-run  B benchmark quick  F benchmark full\n')
     txt.append('- W startet den ersten Code-Lauf mit Warm-up-Cache\n')
     txt.append('- R startet einen Code-Lauf mit Warm-up-Refresh\n')
     txt.append('- P fordert eine kontrollierte Pause am nächsten sicheren Stage-Übergang an\n')
@@ -890,7 +905,7 @@ def _help_panel() -> Panel:
     txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session hart\n')
     txt.append('- a attach  b boss start  x stop run/boss\n')
     txt.append('- d doctor  s status  G git menu\n')
-    txt.append('- : palette, z.B. `code 2`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
+    txt.append('- : palette, z.B. `code 2`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
@@ -899,7 +914,7 @@ def _help_panel() -> Panel:
 
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
-    line.append('[g]setup [i]init [w]code [c]config [u]update [n]uninstall [G]git', style='bold')
+    line.append('[g]setup [i]init [w]code [B]bench [F]full-bench [c]config [u]update [n]uninstall [G]git', style='bold')
     line.append('\n[W]warmup-run [R]warmup-refresh [P]pause [E]auto-recover [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
@@ -1276,6 +1291,7 @@ def _actions_panel() -> Panel:
     txt = Text()
     txt.append('Project Actions\n', style='bold cyan')
     txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
+    txt.append('[B] benchmark quick  [F] benchmark full\n')
     txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
     txt.append('[P] pause request  [E] auto-recover  [e] resume safe point\n')
     txt.append('[y] retry actor  [l] restart loop\n')
@@ -1283,7 +1299,8 @@ def _actions_panel() -> Panel:
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
     txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
-    txt.append('git: setup / status / pull / commit / push / branch / history', style='dim')
+    txt.append('git: setup / status / pull / commit / push / branch / history\n', style='dim')
+    txt.append('benchmark: quick / full / json via palette', style='dim')
     return Panel(txt, title='Actions', border_style='bright_blue')
 
 
@@ -1297,6 +1314,7 @@ def _parse_palette_command(cmd: str) -> tuple[str, str]:
         '?': 'help',
         'run': 'code',
         'restart': 'restart-loop',
+        'bench': 'benchmark',
     }
     return (aliases.get(head, head), tail)
 
@@ -1327,6 +1345,15 @@ def _start_code_run(max_loops: int, warmup_mode: str = 'off') -> tuple[str, int 
         cmd,
         cwd=_repo_root(),
     )
+
+
+def _start_benchmark(mode: str = 'quick') -> tuple[str, int | None]:
+    cmd = ['python3', '-m', 'coder.orchestrator', 'benchmark']
+    if mode == 'full':
+        cmd.append('--full')
+    else:
+        cmd.append('--quick')
+    return _run_bg(cmd, cwd=_repo_root())
 
 
 def _start_resume_run(max_loops: int = 1) -> tuple[str, int | None]:
@@ -1446,9 +1473,9 @@ def build_layout(
         )
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
-    left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _agent_table(cfg))
+    left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _agent_table(cfg))
     if show_help:
-        left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _help_panel(), _agent_table(cfg))
+        left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _help_panel(), _agent_table(cfg))
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
     right = Layout()
@@ -1523,7 +1550,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops|warmup|warmup-refresh],pause [reason],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops|warmup|warmup-refresh],benchmark [quick|full],pause [reason],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1562,6 +1589,12 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=_repo_root(), title='Doctor'), {})
     if action == 'status':
         return (*_run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root(), title='Status'), {})
+    if action == 'benchmark':
+        mode = arg.lower() if arg else 'quick'
+        if mode not in ('quick', 'full'):
+            return ('benchmark expects: quick|full', 1, {})
+        m, rc = _start_benchmark(mode=mode)
+        return (m, rc, {})
     if action == 'pause':
         return (*_request_pause_run(arg), {})
     if action == 'attach':
@@ -1877,6 +1910,14 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _start_code_run(loops)
                     last_action='code run'; last_rc=0 if rc is None else rc
                     toast_msg = f'Code run requested (loops={loops})'; toast_ts = time.time()
+                elif ch == 'B':
+                    status_msg, rc = _start_benchmark('quick')
+                    last_action='benchmark quick'; last_rc=0 if rc is None else rc
+                    toast_msg = 'Benchmark quick requested'; toast_ts = time.time()
+                elif ch == 'F':
+                    status_msg, rc = _start_benchmark('full')
+                    last_action='benchmark full'; last_rc=0 if rc is None else rc
+                    toast_msg = 'Benchmark full requested'; toast_ts = time.time()
                 elif ch == 'W':
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Warm-up Run', '1')
                     try:

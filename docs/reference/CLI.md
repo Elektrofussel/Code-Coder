@@ -77,6 +77,37 @@ Optional startet vorher ein strukturierter Warm-up-Handshake fuer Coder, Verifie
 
 Alias fuer `coder code`.
 
+### `coder benchmark`
+
+```bash
+coder benchmark --quick
+coder benchmark --full
+coder benchmark --quick --json
+coder benchmark --full --project /pfad/zum/workspace
+coder benchmark --full --no-probe
+```
+
+Fuehrt einen Konfigurations- und Laufzeit-Benchmark fuer den aktuellen Coder-Stand aus.
+
+Quick-Modus:
+- prueft die aktive Rollen-/Agent-Konfiguration
+- fuehrt leichte Erreichbarkeits- und Dateisystemchecks aus
+- eignet sich fuer schnelle Vorabpruefungen oder TUI-Nutzung
+
+Full-Modus:
+- erweitert den Bericht um zusaetzliche Zustands- und Dateisystempruefungen
+- schreibt wie der Quick-Modus einen Report nach `~/.coder/benchmarks/`
+
+Wichtige Optionen:
+- `--json`: gibt das Ergebnis direkt als JSON aus
+- `--project`: fuehrt projektbezogene Checks gegen einen bestimmten Workspace aus
+- `--no-probe`: ueberspringt aktive Agent-Probes und bewertet nur vorhandene Konfiguration und lokale Zustandsdateien
+
+Typische Nutzung:
+- vor einem neuen Projektlauf
+- nach Setup-/Config-Aenderungen
+- als Basis fuer kuenftige `coder doctor`-Erweiterungen
+
 ### `coder recover`
 
 ```bash

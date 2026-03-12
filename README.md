@@ -582,6 +582,8 @@ coder stop
 ### Status
 ```bash
 coder status
+coder benchmark --quick
+coder benchmark --full
 coder logs -n 120
 coder agent-status coder --tail 200
 coder agent-status verifier --tail 200
@@ -590,6 +592,8 @@ coder completion bash
 ```
 
 `coder completion bash` gibt das Bash-Completion-Skript aus, damit nach `coder` per Doppeltab passende Unterbefehle und Standardoptionen vorgeschlagen werden.
+
+`coder benchmark` fuehrt einen Quick- oder Full-Benchmark gegen den aktuellen Coder-Stand aus, speichert Reports unter `~/.coder/benchmarks/` und eignet sich fuer schnelle Sanity-Checks nach Setup-, Update- oder Config-Aenderungen.
 
 `coder doctor` prüft u.a.:
 - Config vorhanden
@@ -790,6 +794,8 @@ Shortcuts in TUI:
 - `w` = startet den kompletten `coder code`-Lauf im Hintergrund
 - `W` = startet `coder code --warmup`
 - `R` = startet `coder code --warmup-refresh`
+- `B` = startet `coder benchmark --quick`
+- `F` = startet `coder benchmark --full`
 - `P` = fordert eine kontrollierte Pause am nächsten sicheren Stage-Übergang an
 - `E` = Supervisor waehlt automatisch `resume`, `retry` oder `restart-loop`
 - `e` = setzt vom letzten sicheren Punkt fort
@@ -803,6 +809,8 @@ Inhalte der drei Seiten:
 - `Summary`: lesbare Zusammenfassungen von Coder, Verifier und Protokoll
 - `Live Monitor`: Boss-, Coder- und Verifier-Live-Logs mit Scroll- und Suchfunktion
 - `Review / Diff`: geänderte Dateien, Git-Diff/History und aktuelle `.coder`-Artefakte
+
+Zusaetzlich zeigt die Summary-Seite ein Benchmark-Panel mit letztem Modus, Score, Zeitstempel und Kurzfazit. Der Benchmark kann direkt aus der TUI per `B` oder `F` gestartet werden.
 
 Run-Artefakte:
 - jeder neue `coder code`-Lauf schreibt in einen eigenen Run unter `.coder/runs/<runId>/`
@@ -850,6 +858,8 @@ Die TUI speichert letzte Werte in `~/.coder/ui.json`:
 In der Command Palette (`:`) zusätzlich:
 - `tail 80`
 - `refresh 0.5`
+- `benchmark quick`
+- `benchmark full`
 
 
 Palette extras:
