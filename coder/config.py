@@ -9,6 +9,7 @@ from .provider_matrix import (
     agents_for_role,
     ordered_agent_names,
 )
+from .parallel import normalize_parallel_config
 from .release import APP_VERSION, CONFIG_VERSION, STATE_VERSION
 
 BASE = Path.home() / '.coder'
@@ -38,6 +39,10 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
     if not isinstance(fallbacks, dict):
         fallbacks = {}
         data['fallbacks'] = fallbacks
+        changed = True
+    normalized_parallel = normalize_parallel_config(data).get('parallel', {})
+    if data.get('parallel') != normalized_parallel:
+        data['parallel'] = normalized_parallel
         changed = True
 
     for name, entry in list(agents.items()):

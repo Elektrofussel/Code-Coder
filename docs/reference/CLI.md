@@ -68,10 +68,17 @@ coder code --max-loops 3
 coder code --no-live
 coder code --warmup
 coder code --warmup-refresh
+coder code --parallel --max-parallel 2 --workers codex,zai
 ```
 
 Startet den Boss-Coder-Verifier-Loop.
 Optional startet vorher ein strukturierter Warm-up-Handshake fuer Coder, Verifier und Fallback.
+
+Parallelmodus:
+- `--parallel` aktiviert einen Worker-Pool fuer mehrere Coder-Aufgaben innerhalb eines Loops
+- `--max-parallel` begrenzt die Zahl gleichzeitig laufender Worker
+- `--workers` erlaubt Pools wie `3xcodex,2xzai` oder `codex,codex,zai`
+- der Single-Coder-Modus bleibt Standard, wenn `--parallel` nicht gesetzt ist
 
 ### `coder run`
 

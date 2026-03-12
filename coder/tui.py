@@ -694,9 +694,11 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     snap = _pipeline_snapshot(project_root, cfg, state)
     watchdog = _watchdog_snapshot(project_root)
     support = {'label': '-', 'status': '-'}
+    parallel = {'enabled': False, 'workers': [], 'taskQueue': [], 'verifierQueue': []}
     try:
-        from .orchestrator import runtime_support_profile
+        from .orchestrator import runtime_support_profile, parallel_runtime_snapshot
         support = runtime_support_profile(cfg)
+        parallel = parallel_runtime_snapshot(project_root, cfg)
     except Exception:
         pass
     txt = Text()
@@ -707,6 +709,10 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     txt.append(f"Loop: {snap['loop'] or '-'}\n")
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
     txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
+    if parallel.get('enabled'):
+        txt.append(f"Parallel: {len(parallel.get('workers') or [])} Worker\n")
+        txt.append(f"Task-Queue: {len(parallel.get('taskQueue') or [])}\n")
+        txt.append(f"Verifier-Queue: {len(parallel.get('verifierQueue') or [])}\n")
     txt.append(f"Watchdog aktiv: {', '.join(watchdog['active']) if watchdog['active'] else '-'}\n")
     if watchdog.get('starting'):
         txt.append(f"Watchdog startet: {', '.join(watchdog['starting'])}\n", style='yellow')
@@ -987,9 +993,11 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     roles = cfg.get('roles', {})
     fallback = cfg.get('fallbacks', {}).get('coder', '-')
     support = {'label': '-', 'status': '-'}
+    parallel = {'enabled': False, 'workers': []}
     try:
-        from .orchestrator import runtime_support_profile
+        from .orchestrator import runtime_support_profile, parallel_runtime_snapshot
         support = runtime_support_profile(cfg)
+        parallel = parallel_runtime_snapshot(project_root, cfg)
     except Exception:
         pass
     t = Table(box=box.MINIMAL, show_header=False, expand=True)
@@ -1002,6 +1010,8 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     t.add_row('Verifier', str(roles.get('verifier', '-')))
     if fallback != '-':
         t.add_row('Fallback', str(fallback))
+    if parallel.get('enabled'):
+        t.add_row('Parallel', f"{len(parallel.get('workers') or [])} Worker")
     t.add_row('Support', f"{support.get('label', '-')} ({support.get('status', '-')})")
     if state.get('runId'):
         t.add_row('Run', str(state.get('runId')))

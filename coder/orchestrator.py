@@ -20,6 +20,17 @@ from .provider_matrix import (
     ordered_agent_names,
     support_profile_for_roles,
 )
+from .parallel import (
+    apply_parallel_changes,
+    detect_parallel_conflicts,
+    normalize_dispatch_tasks,
+    resolve_worker_pool,
+    run_parallel_tasks,
+    task_queue_path,
+    verifier_queue_path,
+    workers_state_path,
+    write_parallel_json,
+)
 from .release import APP_VERSION
 from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
@@ -48,8 +59,8 @@ INLINE_AUTO_RECOVERY_LIMIT = 1
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
-    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
-    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '-h', '--help'],
+    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '-h', '--help'],
+    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '-h', '--help'],
     'recover': ['--max-loops', '--no-agents', '--no-live', '--dry-run', '-h', '--help'],
     'pause': ['--reason', '-h', '--help'],
     'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
@@ -166,6 +177,9 @@ def build_parser() -> argparse.ArgumentParser:
     s_run.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
     s_run.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
     s_run.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
+    s_run.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
+    s_run.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
+    s_run.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
 
     s_code = sub.add_parser(
         'code',
@@ -180,6 +194,9 @@ def build_parser() -> argparse.ArgumentParser:
     s_code.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
     s_code.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
     s_code.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
+    s_code.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
+    s_code.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
+    s_code.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
 
     s_recover = sub.add_parser(
         'recover',
@@ -3450,9 +3467,12 @@ def build_boss_dispatch_prompt(
     protocol_recent: str,
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None = None,
+    parallel_plan: dict | None = None,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
+    parallel_plan = parallel_plan or {}
+    parallel_enabled = bool(parallel_plan.get('enabled'))
     schema = {
         "loop": step_index,
         "status": "dispatch|done|blocked",
@@ -3463,12 +3483,30 @@ def build_boss_dispatch_prompt(
         "done_when": ["..."],
         "notes": "string",
     }
+    if parallel_enabled:
+        schema["coding_tasks"] = [
+            {
+                "id": "task-1",
+                "title": "string",
+                "goal": "string",
+                "summary": "string",
+                "coder_prompt": "string",
+                "verifier_focus": ["..."],
+                "done_when": ["..."],
+                "priority": "high|medium|low",
+                "focus_paths": ["relative/path"],
+            }
+        ]
+        schema["parallel_strategy"] = "string"
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
     if compact_boss:
         ref_repo_section = _trim_text(ref_repo_section, 520)
-    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}), 320 if compact_boss else 900)
-    plan_section = _trim_text(plan_text, 1100 if compact_boss else 2200)
-    protocol_section = _trim_text(protocol_recent, 1200 if compact_boss else 2600)
+    warmup_limit = 220 if parallel_enabled and compact_boss else (320 if compact_boss else 900)
+    plan_limit = 700 if parallel_enabled and compact_boss else (1100 if compact_boss else 2200)
+    protocol_limit = 800 if parallel_enabled and compact_boss else (1200 if compact_boss else 2600)
+    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}), warmup_limit)
+    plan_section = _trim_text(plan_text, plan_limit)
+    protocol_section = _trim_text(protocol_recent, protocol_limit)
     coder_guidance = _coder_dispatch_guidance(roles)
     protocol_guidance = _protocol_dispatch_guidance()
     repo_truth_note = (
@@ -3499,6 +3537,15 @@ def build_boss_dispatch_prompt(
         "- Liefere ein EINZELNES fokussiertes Arbeitspaket pro Loop.\n"
         "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
         "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
+        + (
+            "PARALLELMODUS:\n"
+            f"- Du darfst bis zu {int(parallel_plan.get('maxWorkers') or 1)} klar getrennte coding_tasks erzeugen.\n"
+            "- Zerlege nur wirklich unabhaengige Arbeitspakete.\n"
+            "- Vermeide parallele Aufgaben mit demselben Zielpfad.\n"
+            "- Halte coding_tasks extrem kompakt und fokussiert.\n"
+            "- Wenn keine sinnvolle Parallelisierung moeglich ist, liefere nur das normale einzelne coder_prompt.\n\n"
+            if parallel_enabled else ""
+        )
         + ("- Halte deinen Output und das Arbeitspaket bewusst kompakt.\n\n" if compact_boss else "")
         + coder_guidance
         + protocol_guidance
@@ -3792,6 +3839,288 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
         coder_json['status'] = 'partial_success'
 
     return applied
+
+
+def parallel_runtime_settings(cfg: dict, enabled: bool = False, max_parallel: int = 0, workers: str = '') -> dict:
+    runtime_cfg = dict(cfg)
+    runtime_cfg['parallel'] = dict(cfg.get('parallel') or {})
+    if enabled:
+        runtime_cfg['parallel']['enabled'] = True
+    if max_parallel:
+        runtime_cfg['parallel']['maxWorkers'] = int(max_parallel)
+    if workers:
+        runtime_cfg['parallel']['workers'] = [{'agent': item, 'count': 1} for item in workers.split(',') if item.strip()]
+    return resolve_worker_pool(runtime_cfg, override_workers=workers, override_max=max_parallel)
+
+
+def parallel_runtime_snapshot(project_root: Path, cfg: dict) -> dict:
+    settings = resolve_worker_pool(cfg)
+    task_queue = {}
+    verifier_queue = {}
+    workers_state = {}
+    for path, target in (
+        (task_queue_path(project_root), 'task_queue'),
+        (verifier_queue_path(project_root), 'verifier_queue'),
+        (workers_state_path(project_root), 'workers_state'),
+    ):
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except Exception:
+                data = {}
+        else:
+            data = {}
+        if target == 'task_queue':
+            task_queue = data if isinstance(data, dict) else {}
+        elif target == 'verifier_queue':
+            verifier_queue = data if isinstance(data, dict) else {}
+        else:
+            workers_state = data if isinstance(data, dict) else {}
+    return {
+        'enabled': bool(settings.get('enabled')),
+        'maxWorkers': int(settings.get('maxWorkers') or 1),
+        'workers': list((workers_state or {}).get('workers') or settings.get('workers') or []),
+        'taskQueue': list((task_queue or {}).get('tasks') or []),
+        'verifierQueue': list((verifier_queue or {}).get('tasks') or []),
+    }
+
+
+def _parallel_task_dispatch(dispatch_json: dict, task: dict) -> dict:
+    merged = dict(dispatch_json or {})
+    merged.update(
+        {
+            'goal': str(task.get('goal') or dispatch_json.get('goal') or task.get('title') or ''),
+            'summary': str(task.get('summary') or task.get('title') or dispatch_json.get('summary') or ''),
+            'coder_prompt': str(task.get('coder_prompt') or ''),
+            'done_when': list(task.get('done_when') or dispatch_json.get('done_when') or []),
+            'verifier_focus': list(task.get('verifier_focus') or dispatch_json.get('verifier_focus') or []),
+            'focus_paths': list(task.get('focus_paths') or []),
+        }
+    )
+    return merged
+
+
+def _parallel_state_payload(loop: int, tasks: list[dict], workers: list[dict], stage: str = 'queued') -> dict:
+    return {
+        'loop': int(loop),
+        'stage': stage,
+        'tasks': tasks,
+        'workers': workers,
+        'updatedAt': ts(),
+    }
+
+
+def _run_parallel_worker_task(
+    cfg: dict,
+    plan: str,
+    loop: int,
+    task: dict,
+    worker: dict,
+    workspace: Path,
+    open_items: list[str],
+    warmup_profiles: dict[str, dict] | None,
+) -> dict:
+    worker_cfg = json.loads(json.dumps(cfg))
+    worker_cfg['roles']['coder'] = str(worker.get('agent') or cfg.get('roles', {}).get('coder') or '')
+    worker_cfg['fallbacks'] = {}
+    task_dispatch = _parallel_task_dispatch({}, task)
+    coder_prompt = build_coder_execution_prompt(
+        plan,
+        loop,
+        worker_cfg['roles'],
+        workspace,
+        task_dispatch,
+        open_items,
+        warmup_profiles=warmup_profiles,
+    )
+    coder_raw, coder_json, coder_used = run_coder_with_fallback(
+        worker_cfg,
+        workspace,
+        loop,
+        coder_prompt,
+        dispatch=task_dispatch,
+        open_items=open_items,
+        warmup_profiles=warmup_profiles,
+    )
+    if not isinstance(coder_json, dict):
+        coder_json = build_coder_failure_result(loop, coder_raw)
+    apply_structured_coder_changes(workspace, coder_json)
+    return {
+        'taskId': str(task.get('id') or ''),
+        'workerId': str(worker.get('id') or ''),
+        'agent': str(coder_used or worker.get('agent') or ''),
+        'raw': coder_raw,
+        'json': coder_json,
+        'dispatch': task_dispatch,
+    }
+
+
+def run_parallel_coder_loop(
+    cfg: dict,
+    plan: str,
+    loop: int,
+    project_root: Path,
+    run_meta: dict,
+    dispatch_json: dict,
+    open_items: list[str],
+    warmup_profiles: dict[str, dict] | None,
+    parallel_settings: dict,
+) -> tuple[str, dict, list[dict]]:
+    workers = list(parallel_settings.get('workers') or [])
+    tasks = normalize_dispatch_tasks(dispatch_json, len(workers))
+    task_rows = []
+    for idx, task in enumerate(tasks):
+        assigned = workers[idx % len(workers)] if workers else {'id': 'coder-1', 'agent': cfg['roles']['coder']}
+        task_rows.append(
+            {
+                'id': str(task.get('id') or f'task-{idx + 1}'),
+                'title': str(task.get('title') or ''),
+                'workerId': str(assigned.get('id') or ''),
+                'agent': str(assigned.get('agent') or ''),
+                'status': 'queued',
+            }
+        )
+    write_parallel_json(task_queue_path(project_root), _parallel_state_payload(loop, task_rows, workers, stage='queued'))
+    write_parallel_json(workers_state_path(project_root), {'loop': int(loop), 'workers': workers, 'updatedAt': ts()})
+
+    def _runner(task: dict, worker: dict, workspace: Path) -> dict:
+        return _run_parallel_worker_task(cfg, plan, loop, task, worker, workspace, open_items, warmup_profiles)
+
+    results = run_parallel_tasks(
+        tasks=tasks,
+        workers=workers,
+        run_id=str(run_meta.get('runId') or ''),
+        loop=loop,
+        project_root=project_root,
+        run_worker=_runner,
+    )
+    conflicts = detect_parallel_conflicts(results)
+    conflict_map = {str(item.get('taskId') or ''): list(item.get('paths') or []) for item in conflicts}
+    aggregated_changes: list[str] = []
+    aggregated_tests: list[str] = []
+    merged_tasks: list[dict] = []
+    summaries: list[str] = []
+    task_details: list[dict] = []
+    for result in results:
+        task_id = str(result.get('taskId') or '')
+        coder_json = dict(result.get('json') or {})
+        if task_id in conflict_map:
+            coder_json['status'] = 'blocked'
+            detail = f"Konflikt mit parallelen Aenderungen an: {', '.join(conflict_map[task_id][:4])}"
+            coder_json['summary'] = detail
+            coder_json['notes'] = detail
+        elif str(coder_json.get('status') or '').lower() != 'blocked':
+            applied = apply_parallel_changes(
+                project_root,
+                Path(result.get('workspace') or project_root),
+                list(result.get('changedFiles') or []),
+                list(result.get('deletedFiles') or []),
+            )
+            result['appliedChanges'] = applied
+            aggregated_changes.extend(applied)
+            aggregated_tests.extend([str(item) for item in (coder_json.get('tests') or []) if str(item).strip()])
+            merged_tasks.append(result)
+        detail = {
+            'taskId': task_id,
+            'workerId': str(result.get('workerId') or ''),
+            'agent': str(result.get('agent') or ''),
+            'status': str(coder_json.get('status') or 'blocked'),
+            'title': str((result.get('dispatch') or {}).get('summary') or ''),
+            'changedFiles': list(result.get('changedFiles') or []),
+            'deletedFiles': list(result.get('deletedFiles') or []),
+            'summary': str(coder_json.get('summary') or ''),
+        }
+        task_details.append(detail)
+        summaries.append(f"{task_id}:{detail['status']}")
+        parallel_artifact = parallel_dir(project_root) / f'coder_task_{loop}_{task_id}.json'
+        write_parallel_json(parallel_artifact, {'dispatch': result.get('dispatch') or {}, 'result': coder_json, 'meta': detail})
+
+    write_parallel_json(task_queue_path(project_root), _parallel_state_payload(loop, task_details, workers, stage='coder-finished'))
+    overall_status = 'implemented'
+    if not merged_tasks:
+        overall_status = 'blocked'
+    elif any(str(item.get('status') or '').lower() == 'blocked' for item in task_details):
+        overall_status = 'partial'
+    coder_json = {
+        'loop': int(loop),
+        'status': overall_status,
+        'changes': list(dict.fromkeys([item for item in aggregated_changes if item])),
+        'tests': list(dict.fromkeys([item for item in aggregated_tests if item])),
+        'summary': f"Parallel-Loop mit {len(task_details)} Tasks und {len(merged_tasks)} gemergten Ergebnissen abgeschlossen.",
+        'notes': '; '.join(summaries),
+        'parallelTasks': task_details,
+    }
+    coder_raw = json.dumps(coder_json, ensure_ascii=False, indent=2)
+    return coder_raw, coder_json, merged_tasks
+
+
+def run_parallel_verifier_queue(
+    verifier: AgentSpec,
+    plan: str,
+    loop: int,
+    roles: dict,
+    project_root: Path,
+    merged_tasks: list[dict],
+    open_items: list[str],
+    warmup_profiles: dict[str, dict] | None,
+    backlog_threshold: int = 2,
+) -> tuple[str, dict]:
+    queue_rows = []
+    must_fix: list[str] = []
+    findings: list[str] = []
+    accepted = 0
+    blocked = 0
+    for item in merged_tasks:
+        dispatch = dict(item.get('dispatch') or {})
+        coder_json = dict(item.get('json') or {})
+        task_id = str(item.get('taskId') or '')
+        verifier_raw, verifier_json = run_verifier_with_retry(
+            verifier,
+            plan,
+            loop,
+            roles,
+            project_root,
+            dispatch,
+            str(item.get('raw') or ''),
+            coder_json,
+            open_items,
+            warmup_profiles=warmup_profiles,
+        )
+        status = str((verifier_json or {}).get('status') or 'blocked').lower()
+        queue_rows.append(
+            {
+                'taskId': task_id,
+                'workerId': str(item.get('workerId') or ''),
+                'agent': str(item.get('agent') or ''),
+                'status': status,
+                'summary': str((verifier_json or {}).get('summary') or ''),
+            }
+        )
+        write_parallel_json(parallel_dir(project_root) / f'verifier_task_{loop}_{task_id}.json', {'result': verifier_json or {}, 'raw': verifier_raw})
+        if status == 'accepted':
+            accepted += 1
+        elif status == 'blocked':
+            blocked += 1
+        must_fix.extend([str(x) for x in ((verifier_json or {}).get('must_fix') or []) if str(x).strip()])
+        findings.extend([str(x) for x in ((verifier_json or {}).get('findings') or []) if str(x).strip()])
+    if len(queue_rows) > backlog_threshold:
+        findings.append(f'Verifier-Backlog hoch: {len(queue_rows)} Task-Reviews in diesem Loop.')
+    write_parallel_json(verifier_queue_path(project_root), {'loop': int(loop), 'tasks': queue_rows, 'updatedAt': ts()})
+    status = 'accepted'
+    if blocked:
+        status = 'blocked'
+    elif must_fix:
+        status = 'needs_fix'
+    verifier_json = {
+        'loop': int(loop),
+        'status': status,
+        'must_fix': list(dict.fromkeys(must_fix)),
+        'findings': list(dict.fromkeys(findings)),
+        'risk_level': 'high' if blocked else ('medium' if must_fix else 'low'),
+        'summary': f'Parallel-Verifier: {accepted}/{len(queue_rows)} akzeptiert, {blocked} blockiert.',
+        'parallelQueue': queue_rows,
+    }
+    return json.dumps(verifier_json, ensure_ascii=False, indent=2), verifier_json
 
 
 def build_verifier_prompt(
@@ -4650,6 +4979,9 @@ def run(
     live: bool = True,
     warmup: bool = False,
     warmup_refresh: bool = False,
+    parallel: bool = False,
+    max_parallel: int = 0,
+    workers: str = '',
     auto_recover: bool = True,
     start_loop: int = 1,
     resume_stage: str = 'dispatch',
@@ -4682,12 +5014,14 @@ def run(
             save_cfg(cfg)
 
     roles = cfg['roles']
+    parallel_settings = parallel_runtime_settings(cfg, enabled=parallel, max_parallel=max_parallel, workers=workers)
     reconcile_runtime_state(cfg, repair=True)
     clear_pause_request(project_root)
     run_meta = prepare_run_workspace(project_root, roles, max_loops, initial_loop_state=seed_loop_state)
     if warmup_refresh:
         warmup = True
     run_meta['warmupMode'] = 'refresh' if warmup_refresh else ('warmup' if warmup else 'off')
+    run_meta['parallel'] = parallel_settings
     run_meta['startLoop'] = int(start_loop)
     run_meta['resumeStage'] = resume_stage
     run_meta['runtimeActionNote'] = runtime_action_note[:200]
@@ -4771,7 +5105,16 @@ def run(
             loop_resume_stage = loop_resume_stage_map.get(i, 'dispatch')
             loop_cached_artifacts = dict(loop_cached_artifacts_map.get(i) or {})
             open_items = loop_state.get('pending_items', []) or []
-            dispatch_prompt = build_boss_dispatch_prompt(plan, i, roles, project_root, protocol_excerpt(project_root), open_items, warmup_profiles=warmup_profiles)
+            dispatch_prompt = build_boss_dispatch_prompt(
+                plan,
+                i,
+                roles,
+                project_root,
+                protocol_excerpt(project_root),
+                open_items,
+                warmup_profiles=warmup_profiles,
+                parallel_plan=parallel_settings,
+            )
             write_handoff(
                 project_root,
                 roles['boss'],
@@ -4849,6 +5192,7 @@ def run(
             if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='coder', loop=i):
                 return
 
+            parallel_mode = bool(parallel_settings.get('enabled')) and len(normalize_dispatch_tasks(dispatch_json, len(parallel_settings.get('workers') or []))) > 1
             coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json, open_items, warmup_profiles=warmup_profiles)
             write_handoff(
                 project_root,
@@ -4860,21 +5204,36 @@ def run(
                 f"Open items:\n{pending_items_text(open_items)}\n\n"
                 f"Done when:\n{pending_items_text(dispatch_json.get('done_when') or [])}\n",
             )
+            merged_parallel_tasks: list[dict] = []
             if loop_resume_stage in ('dispatch', 'coder'):
-                coder_raw, coder_json, coder_used = run_coder_with_fallback(
-                    cfg,
-                    project_root,
-                    i,
-                    coder_prompt,
-                    dispatch=dispatch_json,
-                    open_items=open_items,
-                    warmup_profiles=warmup_profiles,
-                )
-                if not isinstance(coder_json, dict):
-                    coder_json = build_coder_failure_result(i, coder_raw)
-                applied_changes = apply_structured_coder_changes(project_root, coder_json)
-                if applied_changes:
-                    append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
+                if parallel_mode:
+                    coder_raw, coder_json, merged_parallel_tasks = run_parallel_coder_loop(
+                        cfg,
+                        plan,
+                        i,
+                        project_root,
+                        run_meta,
+                        dispatch_json,
+                        open_items,
+                        warmup_profiles,
+                        parallel_settings,
+                    )
+                    coder_used = 'parallel'
+                else:
+                    coder_raw, coder_json, coder_used = run_coder_with_fallback(
+                        cfg,
+                        project_root,
+                        i,
+                        coder_prompt,
+                        dispatch=dispatch_json,
+                        open_items=open_items,
+                        warmup_profiles=warmup_profiles,
+                    )
+                    if not isinstance(coder_json, dict):
+                        coder_json = build_coder_failure_result(i, coder_raw)
+                    applied_changes = apply_structured_coder_changes(project_root, coder_json)
+                    if applied_changes:
+                        append_protocol(project_root, 'system', f'coder-{coder_used}-applied', '\n'.join(applied_changes))
             else:
                 coder_raw = str(loop_cached_artifacts.get('coder_raw') or '')
                 coder_json = loop_cached_artifacts.get('coder_json')
@@ -4921,18 +5280,31 @@ def run(
                 verifier_raw = json.dumps(verifier_json, ensure_ascii=False, indent=2)
                 append_protocol(project_root, 'system', f'verifier-skip-{i}', 'Verifier uebersprungen, da der Coder bereits blockiert war.')
             elif loop_resume_stage in ('dispatch', 'coder', 'verifier'):
-                verifier_raw, verifier_json = run_verifier_with_retry(
-                    verifier,
-                    plan,
-                    i,
-                    roles,
-                    project_root,
-                    dispatch_json,
-                    coder_raw,
-                    coder_json,
-                    open_items,
-                    warmup_profiles=warmup_profiles,
-                )
+                if parallel_mode and merged_parallel_tasks:
+                    verifier_raw, verifier_json = run_parallel_verifier_queue(
+                        verifier,
+                        plan,
+                        i,
+                        roles,
+                        project_root,
+                        merged_parallel_tasks,
+                        open_items,
+                        warmup_profiles,
+                        backlog_threshold=int(parallel_settings.get('verifierBacklogThreshold') or 2),
+                    )
+                else:
+                    verifier_raw, verifier_json = run_verifier_with_retry(
+                        verifier,
+                        plan,
+                        i,
+                        roles,
+                        project_root,
+                        dispatch_json,
+                        coder_raw,
+                        coder_json,
+                        open_items,
+                        warmup_profiles=warmup_profiles,
+                    )
             else:
                 verifier_raw = str(loop_cached_artifacts.get('verifier_raw') or '')
                 verifier_json = loop_cached_artifacts.get('verifier_json')
@@ -5085,6 +5457,7 @@ def status() -> None:
     pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     if pr.exists():
         snap = supervisor_snapshot(pr, cfg=cfg, persist=True)
+        parallel = parallel_runtime_snapshot(pr, cfg)
         sup_state = snap.get('state') or {}
         print_kv(
             'Supervisor',
@@ -5116,6 +5489,16 @@ def status() -> None:
                     ('reason', str(recommendation.get('reason') or '-')),
                 ],
             )
+        print_kv(
+            'Parallel',
+            [
+                ('enabled', str(parallel.get('enabled') or False)),
+                ('maxWorkers', str(parallel.get('maxWorkers') or 1)),
+                ('workers', ', '.join(f"{item.get('id')}={item.get('agent')}" for item in (parallel.get('workers') or [])) or '-'),
+                ('taskQueue', str(len(parallel.get('taskQueue') or []))),
+                ('verifierQueue', str(len(parallel.get('verifierQueue') or []))),
+            ],
+        )
 
 
 def logs(lines: int = 80) -> None:
@@ -5512,6 +5895,9 @@ def main() -> None:
             live=not a.no_live,
             warmup=a.warmup or a.warmup_refresh,
             warmup_refresh=a.warmup_refresh,
+            parallel=a.parallel,
+            max_parallel=a.max_parallel,
+            workers=a.workers,
         ); return
     if a.cmd == 'code':
         run(
@@ -5521,6 +5907,9 @@ def main() -> None:
             live=not a.no_live,
             warmup=a.warmup or a.warmup_refresh,
             warmup_refresh=a.warmup_refresh,
+            parallel=a.parallel,
+            max_parallel=a.max_parallel,
+            workers=a.workers,
         ); return
     if a.cmd == 'recover':
         recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return

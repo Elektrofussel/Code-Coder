@@ -37,6 +37,7 @@ Die Summary-Seite zeigt:
 - Boss-Status
 - Git-Status
 - Agent-Ampel im Control Panel
+- Parallel-Status mit Worker-Zahl sowie Task-/Verifier-Queue
 - lesbare Zusammenfassungen fuer Coder, Verifier und Protokoll
 
 Diese Seite ist die beste Startseite fuer den Alltag.

@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import Callable
+
+PARALLEL_DIR = 'parallel'
+TASK_QUEUE_FILE = 'task_queue.json'
+VERIFIER_QUEUE_FILE = 'verifier_queue.json'
+WORKERS_FILE = 'coder_workers.json'
+
+RUNTIME_DIRS = {
+    '.coder',
+    'Coder',
+    'Verifier',
+    '.pytest_cache',
+    '__pycache__',
+}
+
+
+def normalize_parallel_config(cfg: dict) -> dict:
+    data = dict(cfg or {})
+    block = data.get('parallel')
+    changed = False
+    if not isinstance(block, dict):
+        block = {}
+        changed = True
+    if 'enabled' not in block:
+        block['enabled'] = False
+        changed = True
+    if int(block.get('maxWorkers') or 0) <= 0:
+        block['maxWorkers'] = 1
+        changed = True
+    workers = block.get('workers')
+    if not isinstance(workers, list):
+        block['workers'] = []
+        changed = True
+    if int(block.get('verifierBacklogThreshold') or 0) <= 0:
+        block['verifierBacklogThreshold'] = 2
+        changed = True
+    if changed:
+        data['parallel'] = block
+    return data
+
+
+def parse_worker_spec(value: str) -> list[str]:
+    items: list[str] = []
+    for raw in (value or '').split(','):
+        token = raw.strip().lower()
+        if not token:
+            continue
+        match = re.match(r'^(\d+)x([a-z0-9_-]+)$', token)
+        if match:
+            left, right = match.groups()
+            try:
+                count = max(1, min(5, int(left)))
+            except Exception:
+                count = 1
+            items.extend([right.strip()] * count)
+        else:
+            items.append(token)
+    return [item for item in items if item]
+
+
+def resolve_worker_pool(cfg: dict, override_workers: str = '', override_max: int = 0) -> dict:
+    cfg = normalize_parallel_config(cfg)
+    block = cfg.get('parallel', {})
+    enabled = bool(block.get('enabled'))
+    max_workers = int(override_max or block.get('maxWorkers') or 1)
+    raw_workers = parse_worker_spec(override_workers)
+    if not raw_workers:
+        stored = block.get('workers') or []
+        if isinstance(stored, list):
+            for item in stored:
+                if isinstance(item, dict):
+                    name = str(item.get('agent') or '').strip().lower()
+                    count = max(1, min(5, int(item.get('count') or 1)))
+                    raw_workers.extend([name] * count)
+                else:
+                    raw_workers.extend(parse_worker_spec(str(item)))
+    if not raw_workers:
+        coder_name = str((cfg.get('roles') or {}).get('coder') or 'codex').strip().lower()
+        raw_workers = [coder_name]
+    raw_workers = [item for item in raw_workers if item]
+    if max_workers <= 0:
+        max_workers = len(raw_workers) or 1
+    raw_workers = raw_workers[:max_workers]
+    workers = [
+        {'id': f'coder-{idx + 1}', 'agent': agent_name, 'status': 'idle'}
+        for idx, agent_name in enumerate(raw_workers)
+    ]
+    return {
+        'enabled': bool(enabled and len(workers) > 1),
+        'maxWorkers': max_workers,
+        'workers': workers,
+        'verifierBacklogThreshold': int(block.get('verifierBacklogThreshold') or 2),
+    }
+
+
+def normalize_dispatch_tasks(dispatch: dict, worker_count: int) -> list[dict]:
+    tasks: list[dict] = []
+    for idx, item in enumerate(dispatch.get('coding_tasks') or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        prompt = str(item.get('coder_prompt') or '').strip()
+        if not prompt:
+            continue
+        tasks.append(
+            {
+                'id': str(item.get('id') or f'task-{idx}'),
+                'title': str(item.get('title') or item.get('goal') or f'Task {idx}'),
+                'coder_prompt': prompt,
+                'goal': str(item.get('goal') or item.get('title') or ''),
+                'summary': str(item.get('summary') or item.get('title') or ''),
+                'done_when': [str(x) for x in (item.get('done_when') or []) if str(x).strip()],
+                'verifier_focus': [str(x) for x in (item.get('verifier_focus') or []) if str(x).strip()],
+                'priority': str(item.get('priority') or 'medium'),
+                'focus_paths': [str(x) for x in (item.get('focus_paths') or []) if str(x).strip()],
+            }
+        )
+    if tasks:
+        return tasks[: max(1, worker_count)]
+    return [
+        {
+            'id': 'task-1',
+            'title': str(dispatch.get('goal') or dispatch.get('summary') or 'Loop Task'),
+            'coder_prompt': str(dispatch.get('coder_prompt') or ''),
+            'goal': str(dispatch.get('goal') or ''),
+            'summary': str(dispatch.get('summary') or ''),
+            'done_when': [str(x) for x in (dispatch.get('done_when') or []) if str(x).strip()],
+            'verifier_focus': [str(x) for x in (dispatch.get('verifier_focus') or []) if str(x).strip()],
+            'priority': 'medium',
+            'focus_paths': [],
+        }
+    ]
+
+
+def parallel_dir(project_root: Path) -> Path:
+    return project_root / '.coder' / PARALLEL_DIR
+
+
+def task_queue_path(project_root: Path) -> Path:
+    return parallel_dir(project_root) / TASK_QUEUE_FILE
+
+
+def verifier_queue_path(project_root: Path) -> Path:
+    return parallel_dir(project_root) / VERIFIER_QUEUE_FILE
+
+
+def workers_state_path(project_root: Path) -> Path:
+    return parallel_dir(project_root) / WORKERS_FILE
+
+
+def write_parallel_json(path: Path, payload: dict | list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
+
+
+def ensure_worker_workspace(project_root: Path, run_id: str, loop: int, worker_id: str) -> Path:
+    base = parallel_dir(project_root) / 'runs' / run_id / f'loop-{loop}' / worker_id
+    workspace = base / 'workspace'
+    if workspace.exists():
+        shutil.rmtree(workspace)
+
+    def ignore(src: str, names: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        src_path = Path(src)
+        rel = src_path.resolve().relative_to(project_root.resolve()) if src_path.resolve() != project_root.resolve() else Path('.')
+        if rel == Path('.'):
+            ignored.update({'.coder'})
+        for name in names:
+            if name in {'.git'}:
+                continue
+            if name in RUNTIME_DIRS:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(project_root, workspace, ignore=ignore, dirs_exist_ok=False)
+    return workspace
+
+
+def _collect_file_map(root: Path) -> dict[str, str]:
+    file_map: dict[str, str] = {}
+    for path in root.rglob('*'):
+        if path.is_dir():
+            if path.name in RUNTIME_DIRS and path != root:
+                continue
+            continue
+        rel = path.relative_to(root)
+        if any(part in RUNTIME_DIRS for part in rel.parts):
+            continue
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except Exception:
+            continue
+        file_map[str(rel)] = digest
+    return file_map
+
+
+def collect_workspace_changes(base_root: Path, worker_root: Path) -> dict:
+    base = _collect_file_map(base_root)
+    worker = _collect_file_map(worker_root)
+    changed = sorted([path for path, digest in worker.items() if base.get(path) != digest])
+    deleted = sorted([path for path in base if path not in worker])
+    return {'changed': changed, 'deleted': deleted}
+
+
+def detect_parallel_conflicts(task_results: list[dict]) -> list[dict]:
+    owners: dict[str, str] = {}
+    conflicts: list[dict] = []
+    for result in task_results:
+        files = set(result.get('changedFiles') or []) | set(result.get('deletedFiles') or [])
+        overlap = sorted([path for path in files if path in owners and owners[path] != result.get('taskId')])
+        if overlap:
+            conflicts.append({'taskId': result.get('taskId'), 'paths': overlap})
+        for path in files:
+            owners.setdefault(path, str(result.get('taskId') or ''))
+    return conflicts
+
+
+def apply_parallel_changes(project_root: Path, worker_root: Path, changed: list[str], deleted: list[str]) -> list[str]:
+    applied: list[str] = []
+    for rel in changed:
+        src = worker_root / rel
+        dst = project_root / rel
+        if not src.exists():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        applied.append(f'modified {rel}' if dst.exists() else f'created {rel}')
+    for rel in deleted:
+        dst = project_root / rel
+        if dst.exists() and dst.is_file():
+            dst.unlink()
+            applied.append(f'deleted {rel}')
+    return applied
+
+
+def run_parallel_tasks(
+    *,
+    tasks: list[dict],
+    workers: list[dict],
+    run_id: str,
+    loop: int,
+    project_root: Path,
+    run_worker: Callable[[dict, dict, Path], dict],
+) -> list[dict]:
+    if not tasks:
+        return []
+    results: list[dict] = []
+    with ThreadPoolExecutor(max_workers=max(1, len(workers))) as pool:
+        future_map = {}
+        for idx, task in enumerate(tasks):
+            worker = dict(workers[idx % len(workers)])
+            worker['taskId'] = task.get('id')
+            workspace = ensure_worker_workspace(project_root, run_id, loop, str(worker.get('id') or f'coder-{idx + 1}'))
+            future = pool.submit(run_worker, task, worker, workspace)
+            future_map[future] = {'task': task, 'worker': worker, 'workspace': workspace}
+        for future in as_completed(future_map):
+            meta = future_map[future]
+            task = meta['task']
+            worker = meta['worker']
+            workspace = meta['workspace']
+            try:
+                result = dict(future.result() or {})
+            except Exception as exc:
+                result = {
+                    'taskId': task.get('id'),
+                    'workerId': worker.get('id'),
+                    'agent': worker.get('agent'),
+                    'status': 'blocked',
+                    'raw': f'[parallel worker failed] {exc}',
+                    'json': {'status': 'blocked', 'summary': str(exc), 'notes': str(exc)},
+                }
+            changes = collect_workspace_changes(project_root, workspace)
+            result['taskId'] = str(task.get('id'))
+            result['workerId'] = str(worker.get('id'))
+            result['agent'] = str(worker.get('agent'))
+            result['workspace'] = str(workspace)
+            result['changedFiles'] = changes['changed']
+            result['deletedFiles'] = changes['deleted']
+            results.append(result)
+    return sorted(results, key=lambda item: str(item.get('taskId') or ''))

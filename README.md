@@ -559,11 +559,15 @@ coder code [--max-loops 3] [--no-agents] [--no-live]
 coder run  [--max-loops 3] [--no-agents] [--no-live]
 coder code --warmup
 coder code --warmup-refresh
+coder code --parallel --max-parallel 2 --workers codex,zai
 ```
 - führt pro Loop den Ablauf Boss Dispatch → Coder → Verifier → Boss Review aus
 - optionaler Warm-up-Handshake: der Boss erfragt vor dem Lauf strukturiert, wie Coder, Verifier und Fallback am besten angesteuert werden
 - `--warmup` nutzt vorhandene Handshakes aus Cache und ergänzt fehlende Profile
 - `--warmup-refresh` erzwingt neue Handshakes und aktualisiert den Cache global unter `/opt/code-coder/.coder/agent-handshakes/` sowie im Workspace unter `.coder/agent-handshakes/`
+- `--parallel` aktiviert einen Worker-Pool fuer mehrere Coder-Tasks pro Loop
+- `--max-parallel` begrenzt die Anzahl gleichzeitiger Worker
+- `--workers` erlaubt gemischte Pools wie `3xcodex,2xzai` oder `codex,codex,zai`
 - nutzt bei Coder-Fehlern optional den konfigurierten Fallback-Coder `zai`
 - schreibt alle Outputs nach `.coder/`
 - schreibt zusätzlich pro Loop Handoff-Dateien und `loop_state.json` für offene Fixes und Verlauf
@@ -826,6 +830,7 @@ Watchdog in der TUI:
 - zeigt aktive Agenten
 - markiert hängende (`stuck`) Läufe
 - zeigt letzte Recovery-Aktion wie Retry oder Fallback
+- zeigt bei aktiviertem Parallelmodus zusätzlich Worker-Zahl sowie Task- und Verifier-Queue im Project-Panel
 
 Git / Gitea in der TUI:
 - Repo-URL + Token einrichten
