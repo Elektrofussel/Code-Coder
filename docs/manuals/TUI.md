@@ -36,9 +36,15 @@ Die Summary-Seite zeigt:
 - aktuelle Aktivitaet
 - Boss-Status
 - Git-Status
+- Agent-Ampel im Control Panel
 - lesbare Zusammenfassungen fuer Coder, Verifier und Protokoll
 
 Diese Seite ist die beste Startseite fuer den Alltag.
+
+Die Agent-Ampel bedeutet:
+- gruen: Agent arbeitet gerade aktiv
+- gelb: Agent ist eingerichtet und wartet, ist pausiert oder in Recovery
+- rot: Agent ist aktuell nicht im Einsatz oder defekt/offline
 
 ### Live Monitor
 

@@ -9,6 +9,8 @@ from rich.console import Console
 
 from coder.tui import (
     _activate_live_match,
+    _agent_led_state,
+    _agent_table,
     _build_auth_url,
     _find_live_matches,
     _git_pull_action,
@@ -211,6 +213,50 @@ class TuiHelpersTest(unittest.TestCase):
         rendered = ''.join(str(cell) for column in table.columns for cell in column.cells)
         self.assertIn('Support', rendered)
         self.assertIn('Stable Path (stable)', rendered)
+
+    def test_agent_led_state_marks_active_waiting_and_unused(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {
+                'claude': {'available': True, 'oauthReady': True},
+                'codex': {'available': True, 'oauthReady': True},
+                'minimax': {'available': True, 'oauthReady': True},
+                'zai': {'available': True, 'oauthReady': True},
+            },
+            'fallbacks': {},
+        }
+        watchdog = {
+            'active': ['claude'],
+            'starting': [],
+            'slow': [],
+            'stuck': [],
+            'recovering': [],
+            'degraded': [],
+            'pause': {'requested': False},
+        }
+
+        self.assertEqual(_agent_led_state('claude', cfg, watchdog, {'status': 'running'})[1:], ('green', 'arbeitet'))
+        self.assertEqual(_agent_led_state('codex', cfg, watchdog, {'status': 'running'})[1:], ('yellow', 'bereit/wartet'))
+        self.assertEqual(_agent_led_state('zai', cfg, watchdog, {'status': 'running'})[1:], ('red', 'nicht benutzt'))
+
+    def test_agent_table_renders_led_and_status_columns(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {
+                'claude': {'cmd': 'claude', 'available': True, 'oauthReady': True},
+                'codex': {'cmd': 'codex', 'available': True, 'oauthReady': True},
+                'minimax': {'cmd': 'claude', 'available': True, 'oauthReady': True},
+            },
+            'fallbacks': {},
+        }
+        table = _agent_table(
+            cfg,
+            {'active': ['claude'], 'starting': [], 'slow': [], 'stuck': [], 'recovering': [], 'degraded': [], 'pause': {'requested': False}},
+            {'status': 'running'},
+        )
+        rendered = ''.join(str(cell) for column in table.columns for cell in column.cells)
+        self.assertIn('arbeitet', rendered)
+        self.assertIn('bereit/wartet', rendered)
 
     def test_human_views_summarize_latest_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

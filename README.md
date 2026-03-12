@@ -811,6 +811,10 @@ Inhalte der drei Seiten:
 - `Review / Diff`: geänderte Dateien, Git-Diff/History und aktuelle `.coder`-Artefakte
 
 Zusaetzlich zeigt die Summary-Seite ein Benchmark-Panel mit letztem Modus, Score, Zeitstempel und Kurzfazit. Der Benchmark kann direkt aus der TUI per `B` oder `F` gestartet werden.
+Im Agent-Panel zeigt eine Ampel pro eingerichtetem Agent:
+- gruen = arbeitet aktiv
+- gelb = wartet, pausiert oder ist in Recovery
+- rot = aktuell ungenutzt oder defekt/offline
 
 Run-Artefakte:
 - jeder neue `coder code`-Lauf schreibt in einen eigenen Run unter `.coder/runs/<runId>/`

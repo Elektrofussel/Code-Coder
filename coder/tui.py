@@ -807,13 +807,49 @@ def _benchmark_panel() -> Panel:
     return Panel(txt, title='Benchmark', border_style='bright_yellow')
 
 
-def _agent_table(cfg: dict) -> Table:
+def _agent_led_state(name: str, cfg: dict, watchdog: dict, state: dict | None = None) -> tuple[str, str, str]:
+    agents = cfg.get('agents', {})
+    agent = agents.get(name, {})
+    roles = cfg.get('roles', {})
+    fallback = (cfg.get('fallbacks') or {}).get('coder')
+    used_names = {
+        str(roles.get('boss') or ''),
+        str(roles.get('coder') or ''),
+        str(roles.get('verifier') or ''),
+        str(fallback or ''),
+    } - {''}
+    active = set(str(item) for item in (watchdog.get('active') or []))
+    starting = set(str(item) for item in (watchdog.get('starting') or []))
+    slow = set(str(item) for item in (watchdog.get('slow') or []))
+    stuck = set(str(item) for item in (watchdog.get('stuck') or []))
+    recovering = set(str(item) for item in (watchdog.get('recovering') or []))
+    degraded = set(str(item) for item in (watchdog.get('degraded') or []))
+    paused = bool((watchdog.get('pause') or {}).get('requested'))
+    run_state = str((state or {}).get('status') or '').lower()
+
+    if not agent.get('available') or not agent.get('oauthReady') or name in stuck or name in degraded:
+        return ('●', 'red', 'defekt/offline')
+    if name in active or name in starting:
+        return ('●', 'green', 'arbeitet')
+    if name in recovering or name in slow:
+        return ('●', 'yellow', 'wartet/recovery')
+    if name in used_names:
+        if paused or run_state == 'paused':
+            return ('●', 'yellow', 'pausiert')
+        return ('●', 'yellow', 'bereit/wartet')
+    return ('●', 'red', 'nicht benutzt')
+
+
+def _agent_table(cfg: dict, watchdog: dict | None = None, state: dict | None = None) -> Table:
+    watchdog = watchdog or {}
     t = Table(box=box.SIMPLE_HEAVY, expand=True)
+    t.add_column("LED")
     t.add_column("Agent", style="bold")
     t.add_column("Cmd")
     t.add_column("Avail")
     t.add_column("OAuth")
     t.add_column("Role")
+    t.add_column("Status")
     roles = cfg.get("roles", {})
     role_map = {roles.get("boss"): "boss", roles.get("coder"): "coder", roles.get("verifier"): "verifier"}
     fallback = cfg.get("fallbacks", {}).get("coder")
@@ -825,7 +861,8 @@ def _agent_table(cfg: dict) -> Table:
         a = cfg.get("agents", {}).get(n, {})
         avail = "✅" if a.get("available") else "❌"
         oauth = "✅" if a.get("oauthReady") else "⚠"
-        t.add_row(n, str(a.get("cmd", "")), avail, oauth, role_map.get(n, "-"))
+        led, led_style, status = _agent_led_state(n, cfg, watchdog, state)
+        t.add_row(f'[{led_style}]{led}[/{led_style}]', n, str(a.get("cmd", "")), avail, oauth, role_map.get(n, "-"), status)
     return t
 
 
@@ -1448,6 +1485,7 @@ def build_layout(
     )
     meta = _meta_table(cfg, pr, st)
     project_panel = _project_status_panel(pr, cfg, st)
+    watchdog = _watchdog_snapshot(pr)
     live_search_total = len(_find_live_matches(pr, live_search_scope, live_search)) if page == 'live' and live_search else 0
     session_panel = _session_panel(
         page,
@@ -1473,9 +1511,9 @@ def build_layout(
         )
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
-    left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _agent_table(cfg))
+    left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _agent_table(cfg, watchdog, st))
     if show_help:
-        left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _help_panel(), _agent_table(cfg))
+        left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _help_panel(), _agent_table(cfg, watchdog, st))
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
     right = Layout()
