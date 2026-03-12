@@ -676,6 +676,13 @@ line 2",
         self.assertEqual(_api_coder_timeout(180, 'x' * 1000), 180)
         self.assertEqual(_api_coder_timeout(180, 'x' * 3800), 240)
         self.assertEqual(_api_coder_timeout(180, 'x' * 5000), 270)
+        self.assertEqual(
+            _api_coder_timeout(
+                180,
+                'Arbeite im Produkt-Repo /opt/code-coder und implementiere ein Resolver-Modul unter src/benchmark/config/ plus Tests unter tests/benchmark/.',
+            ),
+            360,
+        )
 
     def test_build_compact_verifier_prompt_stays_small_for_structured_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

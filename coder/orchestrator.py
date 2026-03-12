@@ -760,7 +760,14 @@ def _protocol_dispatch_guidance() -> str:
 
 def _api_coder_timeout(base_timeout: int, prompt: str) -> int:
     timeout = max(60, int(base_timeout or 60))
-    length = len(prompt or '')
+    prompt_text = prompt or ''
+    lowered = prompt_text.lower()
+    length = len(prompt_text)
+    if (
+        ('/opt/code-coder' in lowered or 'produkt-repo' in lowered or 'referenz-repo' in lowered)
+        and ('src/' in lowered or 'tests/' in lowered or 'implementiere' in lowered or 'resolver-modul' in lowered)
+    ):
+        return max(timeout, 360)
     if length >= 4500:
         return max(timeout, 270)
     if length >= 3600:
