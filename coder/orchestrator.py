@@ -3829,6 +3829,12 @@ def build_verifier_prompt(
     ]
     if ref_repo_section:
         parts.append(f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n")
+        parts.append(
+            "REFERENZ-REPO-VERIFIKATIONSREGEL:\n"
+            "- Wenn Produktpfade im Referenz-Repo beurteilt werden sollen, nutze den eingebetteten Referenz-Repo-Snapshot als Verifikationsbasis.\n"
+            "- Markiere den Loop nicht allein deshalb als blocked, weil du das Referenz-Repo nicht selbst oeffnen kannst.\n"
+            "- Beurteile blocked nur, wenn die eingebetteten Informationen fuer die Akzeptanzkriterien wirklich nicht ausreichen.\n\n"
+        )
     parts.extend([
         f"PLAN:\n{plan_section}\n\n",
         f"BOSS GOAL:\n{goal_section}\n\n",

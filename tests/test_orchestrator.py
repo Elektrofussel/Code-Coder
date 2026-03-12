@@ -519,6 +519,7 @@ line 2",
             self.assertIn('Orchestrierungs-/Laufzeit-Artefakte', prompt)
             self.assertIn('coder/orchestrator.py', prompt)
         self.assertIn('PRODUKT-REPO-WAHRHEITSREGEL', dispatch_prompt)
+        self.assertIn('REFERENZ-REPO-VERIFIKATIONSREGEL', verifier_prompt)
         self.assertIn('PRODUKT-REPO-WAHRHEITSREGEL', review_prompt)
 
     def test_build_api_coder_prompt_is_shorter_than_full_prompt_for_self_extension(self) -> None:
