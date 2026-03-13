@@ -21,8 +21,13 @@ RUNTIME_DIRS = {
     '__pycache__',
 }
 
-# Timeout (seconds) per worker thread before it is treated as blocked.
+# Default timeout (seconds) per worker thread before it is treated as blocked.
+# Overridable via parallel.workerTimeoutSecs in config or --worker-timeout CLI flag.
 WORKER_THREAD_TIMEOUT = 600
+
+# How many past run directories to keep in .coder/parallel/runs/ before pruning.
+# Overridable via parallel.keepRuns in config.
+DEFAULT_KEEP_RUNS = 5
 
 
 def normalize_parallel_config(cfg: dict) -> dict:
@@ -44,6 +49,12 @@ def normalize_parallel_config(cfg: dict) -> dict:
         changed = True
     if int(block.get('verifierBacklogThreshold') or 0) <= 0:
         block['verifierBacklogThreshold'] = 2
+        changed = True
+    if int(block.get('workerTimeoutSecs') or 0) <= 0:
+        block['workerTimeoutSecs'] = WORKER_THREAD_TIMEOUT
+        changed = True
+    if int(block.get('keepRuns') or 0) <= 0:
+        block['keepRuns'] = DEFAULT_KEEP_RUNS
         changed = True
     if changed:
         data['parallel'] = block
@@ -101,6 +112,8 @@ def resolve_worker_pool(cfg: dict, override_workers: str = '', override_max: int
         'maxWorkers': max_workers,
         'workers': workers,
         'verifierBacklogThreshold': int(block.get('verifierBacklogThreshold') or 2),
+        'workerTimeoutSecs': int(block.get('workerTimeoutSecs') or WORKER_THREAD_TIMEOUT),
+        'keepRuns': int(block.get('keepRuns') or DEFAULT_KEEP_RUNS),
     }
 
 
@@ -161,6 +174,30 @@ def workers_state_path(project_root: Path) -> Path:
 def write_parallel_json(path: Path, payload: dict | list) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
+
+
+def cleanup_parallel_runs(project_root: Path, keep: int = DEFAULT_KEEP_RUNS) -> list[str]:
+    """Delete old run directories under .coder/parallel/runs/, keeping the *keep* newest.
+
+    Returns a list of paths that were removed.
+    """
+    runs_dir = parallel_dir(project_root) / 'runs'
+    if not runs_dir.exists():
+        return []
+    keep = max(1, int(keep))
+    run_dirs = sorted(
+        [d for d in runs_dir.iterdir() if d.is_dir()],
+        key=lambda d: d.stat().st_mtime,
+    )
+    to_delete = run_dirs[: max(0, len(run_dirs) - keep)]
+    removed: list[str] = []
+    for d in to_delete:
+        try:
+            shutil.rmtree(d)
+            removed.append(str(d))
+        except Exception:
+            pass
+    return removed
 
 
 def _sanitize_path_component(value: str) -> str:

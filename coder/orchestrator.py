@@ -23,6 +23,7 @@ from .provider_matrix import (
 )
 from .parallel import (
     apply_parallel_changes,
+    cleanup_parallel_runs,
     detect_parallel_conflicts,
     normalize_dispatch_tasks,
     parallel_dir,
@@ -61,8 +62,8 @@ INLINE_AUTO_RECOVERY_LIMIT = 1
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
-    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '-h', '--help'],
-    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '-h', '--help'],
+    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '-h', '--help'],
+    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '-h', '--help'],
     'recover': ['--max-loops', '--no-agents', '--no-live', '--dry-run', '-h', '--help'],
     'pause': ['--reason', '-h', '--help'],
     'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
@@ -182,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_run.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
     s_run.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
     s_run.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
+    s_run.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
 
     s_code = sub.add_parser(
         'code',
@@ -199,6 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_code.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
     s_code.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
     s_code.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
+    s_code.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
 
     s_recover = sub.add_parser(
         'recover',
@@ -3932,7 +3935,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     return applied
 
 
-def parallel_runtime_settings(cfg: dict, enabled: bool = False, max_parallel: int = 0, workers: str = '') -> dict:
+def parallel_runtime_settings(cfg: dict, enabled: bool = False, max_parallel: int = 0, workers: str = '', worker_timeout: int = 0) -> dict:
     runtime_cfg = dict(cfg)
     runtime_cfg['parallel'] = dict(cfg.get('parallel') or {})
     if enabled:
@@ -3941,6 +3944,8 @@ def parallel_runtime_settings(cfg: dict, enabled: bool = False, max_parallel: in
         runtime_cfg['parallel']['maxWorkers'] = int(max_parallel)
     if workers:
         runtime_cfg['parallel']['workers'] = [{'agent': item, 'count': 1} for item in workers.split(',') if item.strip()]
+    if worker_timeout > 0:
+        runtime_cfg['parallel']['workerTimeoutSecs'] = int(worker_timeout)
     return resolve_worker_pool(runtime_cfg, override_workers=workers, override_max=max_parallel)
 
 
@@ -4075,26 +4080,34 @@ def run_parallel_coder_loop(
             }
         )
     write_parallel_json(task_queue_path(project_root), _parallel_state_payload(loop, task_rows, workers, stage='queued'))
-    # BUG #3: initialise worker state as 'idle' (will be updated to 'running' on start).
     write_parallel_json(workers_state_path(project_root), {'loop': int(loop), 'workers': workers, 'updatedAt': ts()})
 
-    # BUG #3 fix: callback sets worker to 'running' and writes state before each task starts.
-    workers_live: list[dict] = [dict(w) for w in workers]
+    # Worker-Status-Tracking: track per task-slot, not per worker-id.
+    # Same worker-id may be assigned to multiple tasks (round-robin), so we keep
+    # a dict keyed by task-id so status is never overwritten for a running task.
+    task_worker_status: dict[str, dict] = {}
+    import threading as _threading
+    _status_lock = _threading.Lock()
 
     def _on_worker_start(task: dict, worker: dict) -> None:
         task_id = str(task.get('id') or '')
-        for w in workers_live:
-            if w.get('id') == worker.get('id'):
-                w['status'] = 'running'
-                w['taskId'] = task_id
-        write_parallel_json(
-            workers_state_path(project_root),
-            {'loop': int(loop), 'workers': workers_live, 'updatedAt': ts()},
-        )
+        entry = {
+            'taskId': task_id,
+            'workerId': str(worker.get('id') or ''),
+            'agent': str(worker.get('agent') or ''),
+            'status': 'running',
+        }
+        with _status_lock:
+            task_worker_status[task_id] = entry
+            write_parallel_json(
+                workers_state_path(project_root),
+                {'loop': int(loop), 'tasks': list(task_worker_status.values()), 'updatedAt': ts()},
+            )
 
     def _runner(task: dict, worker: dict, workspace: Path) -> dict:
         return _run_parallel_worker_task(cfg, plan, loop, task, worker, workspace, open_items, warmup_profiles, dispatch_json=dispatch_json)
 
+    worker_timeout = int(parallel_settings.get('workerTimeoutSecs') or 600)
     results = run_parallel_tasks(
         tasks=tasks,
         workers=workers,
@@ -4103,7 +4116,10 @@ def run_parallel_coder_loop(
         project_root=project_root,
         run_worker=_runner,
         on_worker_start=_on_worker_start,
+        worker_timeout=worker_timeout,
     )
+    # Prune old run directories after each parallel loop.
+    cleanup_parallel_runs(project_root, keep=int(parallel_settings.get('keepRuns') or 5))
     conflicts = detect_parallel_conflicts(results)
     conflict_map = {str(item.get('taskId') or ''): list(item.get('paths') or []) for item in conflicts}
     aggregated_changes: list[str] = []
@@ -4127,7 +4143,8 @@ def run_parallel_coder_loop(
                 list(result.get('deletedFiles') or []),
             )
             result['appliedChanges'] = applied
-            aggregated_changes.extend(applied)
+            # skipped_missing entries are audit-trail only; exclude from the boss/verifier change list.
+            aggregated_changes.extend([e for e in applied if not e.startswith('skipped_missing')])
             aggregated_tests.extend([str(item) for item in (coder_json.get('tests') or []) if str(item).strip()])
             merged_tasks.append(result)
         detail = {
@@ -5164,6 +5181,7 @@ def run(
     parallel: bool = False,
     max_parallel: int = 0,
     workers: str = '',
+    worker_timeout: int = 0,
     auto_recover: bool = True,
     start_loop: int = 1,
     resume_stage: str = 'dispatch',
@@ -5196,7 +5214,7 @@ def run(
             save_cfg(cfg)
 
     roles = cfg['roles']
-    parallel_settings = parallel_runtime_settings(cfg, enabled=parallel, max_parallel=max_parallel, workers=workers)
+    parallel_settings = parallel_runtime_settings(cfg, enabled=parallel, max_parallel=max_parallel, workers=workers, worker_timeout=worker_timeout)
     reconcile_runtime_state(cfg, repair=True)
     clear_pause_request(project_root)
     run_meta = prepare_run_workspace(project_root, roles, max_loops, initial_loop_state=seed_loop_state)
@@ -6128,6 +6146,7 @@ def main() -> None:
             parallel=a.parallel,
             max_parallel=a.max_parallel,
             workers=a.workers,
+            worker_timeout=getattr(a, 'worker_timeout', 0),
         ); return
     if a.cmd == 'code':
         run(
@@ -6140,6 +6159,7 @@ def main() -> None:
             parallel=a.parallel,
             max_parallel=a.max_parallel,
             workers=a.workers,
+            worker_timeout=getattr(a, 'worker_timeout', 0),
         ); return
     if a.cmd == 'recover':
         recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return

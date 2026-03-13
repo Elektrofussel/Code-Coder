@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0
+- **Workspace-Cleanup:** `cleanup_parallel_runs(project_root, keep=N)` löscht alte `.coder/parallel/runs/`-Verzeichnisse automatisch nach jedem Parallel-Loop; konfigurierbar via `parallel.keepRuns` (Default: 5)
+- **Konfigurierbarer Worker-Timeout:** `parallel.workerTimeoutSecs` in Config und `--worker-timeout` CLI-Flag; `normalize_parallel_config` setzt sinnvollen Default (600s); `resolve_worker_pool` exponiert den Wert im Settings-Dict
+- **`skipped_missing`-Filter:** Übersprungene Deletionen landen nicht mehr in `coder_json['changes']` und stören Boss/Verifier-Prompts nicht; sie bleiben im `appliedChanges`-Audit-Trail des jeweiligen Task-Artifacts
+- **Worker-Status-Tracking:** `coder_workers.json` wird jetzt per **Task-ID** indexiert (nicht per Worker-ID) sodass Round-Robin-Zuweisung (coder-1 → task-1 + task-3) keine Status-Überschreibung mehr verursacht; Format: `{tasks: [{taskId, workerId, agent, status}]}`
+- Test-Suite von 203 → 215 Tests (12 neue Tests für Cleanup, Timeout-Config, skipped_missing-Filter, Worker-Status-Tracking)
+
 ## v1.2.0
 - **BUG #1 (critical):** Workspace-Kollision bei mehr Tasks als Workers behoben — Workspaces werden nun nach Task-ID benannt statt nach Worker-ID, sodass Round-Robin-Zuweisung nie einen aktiven Workspace überschreibt
 - **BUG #2 (critical):** Boss-Kontext (goal, notes, constraints) wird jetzt vollständig an Worker-Tasks weitergegeben — zuvor erhielten Worker-Prompts kein `dispatch_json` als Basis

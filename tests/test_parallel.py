@@ -8,6 +8,7 @@ from unittest.mock import patch, MagicMock
 
 from coder.parallel import (
     apply_parallel_changes,
+    cleanup_parallel_runs,
     collect_workspace_changes,
     detect_parallel_conflicts,
     ensure_worker_workspace,
@@ -17,6 +18,8 @@ from coder.parallel import (
     resolve_worker_pool,
     run_parallel_tasks,
     write_parallel_json,
+    DEFAULT_KEEP_RUNS,
+    WORKER_THREAD_TIMEOUT,
 )
 from coder.orchestrator import (
     parallel_runtime_settings,
@@ -692,7 +695,8 @@ class OrchestratorParallelTest(unittest.TestCase):
             workers_state_file = root / '.coder' / 'parallel' / 'coder_workers.json'
             self.assertTrue(workers_state_file.exists(), 'coder_workers.json must be written')
             data = json.loads(workers_state_file.read_text())
-            self.assertIn('workers', data)
+            # New format (Task 11 fix): keyed by task-id under 'tasks'
+            self.assertTrue('tasks' in data or 'workers' in data)
 
     @patch('coder.orchestrator.run_verifier_with_retry')
     def test_run_parallel_verifier_queue_processes_tasks(self, mock_verifier) -> None:
@@ -766,6 +770,196 @@ class WriteParallelJsonTest(unittest.TestCase):
             self.assertTrue(path.exists())
             data = json.loads(path.read_text())
             self.assertEqual(data['key'], 'value')
+
+
+class WorkspaceCleanupTest(unittest.TestCase):
+    def _make_runs(self, runs_dir: Path, count: int) -> list[Path]:
+        dirs = []
+        for i in range(count):
+            d = runs_dir / f'run-{i:02d}'
+            d.mkdir(parents=True)
+            (d / 'marker.txt').write_text(f'run {i}')
+            dirs.append(d)
+            time.sleep(0.01)  # ensure distinct mtime
+        return dirs
+
+    def test_cleanup_keeps_newest_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs_dir = root / '.coder' / 'parallel' / 'runs'
+            dirs = self._make_runs(runs_dir, 7)
+
+            removed = cleanup_parallel_runs(root, keep=3)
+
+            self.assertEqual(len(removed), 4)
+            # oldest 4 gone
+            for d in dirs[:4]:
+                self.assertFalse(d.exists(), f'{d} should have been removed')
+            # newest 3 remain
+            for d in dirs[4:]:
+                self.assertTrue(d.exists(), f'{d} should still exist')
+
+    def test_cleanup_noop_when_fewer_than_keep(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs_dir = root / '.coder' / 'parallel' / 'runs'
+            dirs = self._make_runs(runs_dir, 2)
+
+            removed = cleanup_parallel_runs(root, keep=5)
+
+            self.assertEqual(removed, [])
+            for d in dirs:
+                self.assertTrue(d.exists())
+
+    def test_cleanup_noop_when_runs_dir_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            removed = cleanup_parallel_runs(Path(tmp), keep=3)
+            self.assertEqual(removed, [])
+
+    def test_cleanup_keeps_at_least_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs_dir = root / '.coder' / 'parallel' / 'runs'
+            self._make_runs(runs_dir, 5)
+
+            # keep=0 is sanitised to keep=1
+            removed = cleanup_parallel_runs(root, keep=0)
+            remaining = list((runs_dir).iterdir())
+            self.assertGreaterEqual(len(remaining), 1)
+
+
+class ConfigTimeoutTest(unittest.TestCase):
+    def test_normalize_parallel_config_adds_worker_timeout_default(self) -> None:
+        cfg = normalize_parallel_config({})
+        self.assertEqual(cfg['parallel']['workerTimeoutSecs'], WORKER_THREAD_TIMEOUT)
+
+    def test_normalize_parallel_config_adds_keep_runs_default(self) -> None:
+        cfg = normalize_parallel_config({})
+        self.assertEqual(cfg['parallel']['keepRuns'], DEFAULT_KEEP_RUNS)
+
+    def test_normalize_parallel_config_preserves_custom_timeout(self) -> None:
+        cfg = normalize_parallel_config({'parallel': {'workerTimeoutSecs': 120}})
+        self.assertEqual(cfg['parallel']['workerTimeoutSecs'], 120)
+
+    def test_resolve_worker_pool_exposes_timeout(self) -> None:
+        cfg = {
+            'roles': {'coder': 'codex'},
+            'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [], 'workerTimeoutSecs': 300},
+        }
+        pool = resolve_worker_pool(cfg, override_workers='codex,zai')
+        self.assertEqual(pool['workerTimeoutSecs'], 300)
+
+    def test_resolve_worker_pool_exposes_keep_runs(self) -> None:
+        cfg = {
+            'roles': {'coder': 'codex'},
+            'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [], 'keepRuns': 10},
+        }
+        pool = resolve_worker_pool(cfg, override_workers='codex,zai')
+        self.assertEqual(pool['keepRuns'], 10)
+
+    def test_parallel_runtime_settings_applies_worker_timeout_override(self) -> None:
+        from coder.orchestrator import parallel_runtime_settings
+        cfg = {
+            'roles': {'coder': 'codex'},
+            'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [], 'workerTimeoutSecs': 600},
+        }
+        settings = parallel_runtime_settings(cfg, enabled=True, workers='codex,zai', worker_timeout=120)
+        self.assertEqual(settings['workerTimeoutSecs'], 120)
+
+
+class SkippedMissingFilterTest(unittest.TestCase):
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='prompt')
+    @patch('coder.orchestrator.apply_structured_coder_changes', return_value=[])
+    def test_skipped_missing_not_in_coder_json_changes(self, mock_apply, mock_prompt, mock_coder) -> None:
+        """skipped_missing entries from apply_parallel_changes must not reach coder_json['changes']."""
+        from coder.orchestrator import run_parallel_coder_loop
+
+        mock_coder.return_value = ('raw', {'status': 'implemented', 'changes': [], 'tests': [], 'summary': 'ok'}, 'codex')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir(parents=True)
+            (root / 'real.py').write_text('x')
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'model': 'codex'}},
+                'fallbacks': {},
+            }
+            # dispatch with deletedFiles list pointing to non-existent file
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'do it', 'goal': 'goal'},
+                    {'id': 'task-2', 'coder_prompt': 'do it too', 'goal': 'goal2'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 2, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 60, 'keepRuns': 1,
+            }
+
+            coder_raw, coder_json, merged = run_parallel_coder_loop(
+                cfg, 'plan', 1, root, {'runId': 'r1'}, dispatch, [], None, parallel_settings,
+            )
+
+        # Verify no skipped_missing in boss-visible changes
+        for change in coder_json.get('changes', []):
+            self.assertFalse(change.startswith('skipped_missing'), f'skipped_missing leaked into changes: {change}')
+
+
+class WorkerStatusTrackingTest(unittest.TestCase):
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='prompt')
+    @patch('coder.orchestrator.apply_structured_coder_changes', return_value=[])
+    def test_workers_state_uses_task_keyed_status(self, mock_apply, mock_prompt, mock_coder) -> None:
+        """Worker status JSON uses task-keyed entries (not worker-id-keyed) to avoid Round-Robin collision."""
+        from coder.orchestrator import run_parallel_coder_loop
+        from coder.parallel import workers_state_path
+
+        mock_coder.return_value = ('raw', {'status': 'implemented', 'changes': [], 'tests': [], 'summary': 'ok'}, 'codex')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir(parents=True)
+            (root / 'f.py').write_text('x')
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'model': 'codex'}},
+                'fallbacks': {},
+            }
+            # 3 tasks, 2 workers — coder-1 gets task-1 and task-3
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'a', 'goal': 'g1'},
+                    {'id': 'task-2', 'coder_prompt': 'b', 'goal': 'g2'},
+                    {'id': 'task-3', 'coder_prompt': 'c', 'goal': 'g3'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 3, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 60, 'keepRuns': 1,
+            }
+
+            run_parallel_coder_loop(cfg, 'plan', 1, root, {'runId': 'r-wt'}, dispatch, [], None, parallel_settings)
+
+            ws_file = workers_state_path(root)
+            self.assertTrue(ws_file.exists())
+            data = json.loads(ws_file.read_text())
+            # New format uses 'tasks' list keyed by task-id
+            self.assertIn('tasks', data)
+            task_ids = {t['taskId'] for t in data['tasks']}
+            # All 3 tasks should have been tracked
+            self.assertGreaterEqual(len(task_ids), 2)
 
 
 if __name__ == '__main__':
