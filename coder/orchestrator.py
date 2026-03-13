@@ -4100,9 +4100,18 @@ def run_parallel_coder_loop(
         }
         with _status_lock:
             task_worker_status[task_id] = entry
+            workers_view = [
+                {
+                    'id': e.get('workerId'),
+                    'agent': e.get('agent'),
+                    'status': e.get('status'),
+                    'taskId': e.get('taskId'),
+                }
+                for e in task_worker_status.values()
+            ]
             write_parallel_json(
                 workers_state_path(project_root),
-                {'loop': int(loop), 'tasks': list(task_worker_status.values()), 'updatedAt': ts()},
+                {'loop': int(loop), 'tasks': list(task_worker_status.values()), 'workers': workers_view, 'updatedAt': ts()},
             )
 
     def _runner(task: dict, worker: dict, workspace: Path) -> dict:
