@@ -1442,6 +1442,19 @@ def run_init_wizard() -> None:
     project_file = ask('Pfad zur Projektdatei', default_project)
     no_agents = ask_yes_no('Init ohne Agenten ausführen?', False)
     live = ask_yes_no('Boss Live-Session nach init öffnen?', False)
+
+    # Parallel mode configuration
+    agents = cfg.get('agents', {})
+    roles = cfg.get('roles', {})
+    if agents and roles and ask_yes_no('Parallel-Coder Einstellungen jetzt konfigurieren?', False):
+        parallel_cfg = _prompt_parallel_settings(cfg.get('parallel', {}), agents, roles)
+        parallel_cfg = normalize_parallel_config({'parallel': parallel_cfg}).get('parallel', {})
+        cfg_update = dict(cfg)
+        cfg_update['parallel'] = parallel_cfg
+        save_cfg(cfg_update)
+        print(f"Parallel-Modus: {'aktiviert' if parallel_cfg.get('enabled') else 'deaktiviert'} "
+              f"(max {parallel_cfg.get('maxWorkers', 1)} Worker)")
+
     from .orchestrator import init_project
     init_project(project_file, no_agents=no_agents, live=live)
 

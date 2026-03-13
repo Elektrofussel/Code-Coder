@@ -3499,6 +3499,7 @@ def build_boss_dispatch_prompt(
     parallel_plan: dict | None = None,
     ultra_compact: bool = False,
     minimal: bool = False,
+    verifier_backlog_count: int = 0,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
@@ -3578,9 +3579,14 @@ def build_boss_dispatch_prompt(
             '{"loop":1,"status":"dispatch|done|blocked","summary":"...","goal":"...",'
             '"coder_prompt":"...","verifier_focus":["..."],"done_when":["..."],"notes":"..."}'
         )
+        backlog_note = (
+            f"VERIFIER-BACKLOG: {verifier_backlog_count} Tasks ausstehend — dispatch bevorzugt weniger Tasks. "
+            if parallel_enabled and verifier_backlog_count > 0 else ""
+        )
         parallel_note = (
             f"PARALLEL: bis zu {int(parallel_plan.get('maxWorkers') or 1)} coding_tasks; nur klar getrennte Aufgaben; "
             "bei Unsicherheit nur EIN coder_prompt.\n\n"
+            f"{backlog_note}"
             if parallel_enabled else ""
         )
         ref_repo_line = f"REFERENZ-REPO:\n{ref_repo_section}\n\n" if ref_repo_section else ""
@@ -3637,7 +3643,13 @@ def build_boss_dispatch_prompt(
             "- Zerlege nur wirklich unabhaengige Arbeitspakete.\n"
             "- Vermeide parallele Aufgaben mit demselben Zielpfad.\n"
             "- Halte coding_tasks extrem kompakt und fokussiert.\n"
-            "- Wenn keine sinnvolle Parallelisierung moeglich ist, liefere nur das normale einzelne coder_prompt.\n\n"
+            "- Wenn keine sinnvolle Parallelisierung moeglich ist, liefere nur das normale einzelne coder_prompt.\n"
+            + (
+                f"- VERIFIER-BACKLOG: {verifier_backlog_count} Task(s) stehen noch zur Prüfung aus. "
+                "Dispatche in diesem Loop bevorzugt nur EINE Aufgabe.\n"
+                if verifier_backlog_count > 0 else ""
+            )
+            + "\n"
             if parallel_enabled else ""
         )
         + ("- Halte deinen Output und das Arbeitspaket bewusst kompakt.\n\n" if compact_boss else "")
@@ -3980,6 +3992,36 @@ def parallel_runtime_snapshot(project_root: Path, cfg: dict) -> dict:
         'taskQueue': list((task_queue or {}).get('tasks') or []),
         'verifierQueue': list((verifier_queue or {}).get('tasks') or []),
     }
+
+
+def _verifier_backlog_count(project_root: Path) -> int:
+    """Return the number of pending/needs_fix verifier tasks from the last loop."""
+    vq_path = verifier_queue_path(project_root)
+    if not vq_path.exists():
+        return 0
+    try:
+        data = json.loads(vq_path.read_text(encoding='utf-8'))
+        tasks = list(data.get('tasks') or [])
+        return sum(1 for t in tasks if str(t.get('status') or '') not in ('accepted', 'cancelled'))
+    except Exception:
+        return 0
+
+
+def _throttled_parallel_settings(parallel_settings: dict, backlog: int) -> dict:
+    """Return a copy of parallel_settings with maxWorkers reduced when backlog is high."""
+    threshold = int(parallel_settings.get('verifierBacklogThreshold') or 2)
+    if backlog <= 0 or backlog < threshold:
+        return parallel_settings
+    # Reduce by half (min 1) when backlog reaches threshold; fully serial above 2×threshold
+    current_max = int(parallel_settings.get('maxWorkers') or 1)
+    if backlog >= threshold * 2:
+        effective_max = 1
+    else:
+        effective_max = max(1, current_max // 2)
+    throttled = dict(parallel_settings)
+    throttled['maxWorkers'] = effective_max
+    throttled['workers'] = list(parallel_settings.get('workers') or [])[:effective_max]
+    return throttled
 
 
 def _parallel_task_dispatch(dispatch_json: dict, task: dict) -> dict:
@@ -4405,6 +4447,7 @@ def build_boss_review_prompt(
     protocol_recent: str,
     open_items: list[str],
     ultra_compact: bool = False,
+    parallel_blocked_tasks: list[dict] | None = None,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
@@ -4445,6 +4488,15 @@ def build_boss_review_prompt(
         "- Alte Protokoll- oder JSON-Claims gelten nicht als erbracht, wenn die entsprechenden Produktdateien aktuell fehlen.\n"
         "- Beurteile done/continue/blocked deshalb nach dem physischen Referenz-Repo plus Verifier-Review, nicht nach Historienbehauptungen.\n\n"
     )
+    blocked_section = ''
+    if parallel_blocked_tasks:
+        lines = ['PARALLEL-KONFLIKTE — diese Tasks wurden NICHT angewendet und muessen im naechsten Loop neu dispatcht werden:']
+        for bt in parallel_blocked_tasks:
+            task_id = str(bt.get('taskId') or '?')
+            reason = str(bt.get('summary') or bt.get('notes') or 'Dateikonflikt')
+            files = ', '.join(str(f) for f in (bt.get('changedFiles') or [])[:5])
+            lines.append(f"  - {task_id}: {reason}" + (f" | Dateien: {files}" if files else ''))
+        blocked_section = '\n'.join(lines) + '\n\n'
     return (
         f"# LOOP {loop} - BOSS REVIEW ({boss_name})\n\n"
         f"Du bist der Boss-Agent {roles['boss']} ({boss_name}).\n"
@@ -4458,6 +4510,7 @@ def build_boss_review_prompt(
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
         + (repo_truth_note if ref_repo_section else "")
         + append_only_note
+        + blocked_section
         + "FORMATREGELN:\n"
         "- Antworte mit einem einzelnen JSON-Objekt und ohne Markdown-Codeblöcke.\n"
         "- Keine Prosa vor oder nach dem JSON.\n\n"
@@ -5315,6 +5368,12 @@ def run(
             loop_resume_stage = loop_resume_stage_map.get(i, 'dispatch')
             loop_cached_artifacts = dict(loop_cached_artifacts_map.get(i) or {})
             open_items = loop_state.get('pending_items', []) or []
+            vq_backlog = _verifier_backlog_count(project_root)
+            effective_parallel_settings = _throttled_parallel_settings(parallel_settings, vq_backlog)
+            if vq_backlog > 0 and effective_parallel_settings.get('maxWorkers', 1) < parallel_settings.get('maxWorkers', 1):
+                append_protocol(project_root, 'system', f'parallel-throttle-{i}',
+                    f'Verifier-Backlog {vq_backlog} >= Schwelle {parallel_settings.get("verifierBacklogThreshold", 2)}: '
+                    f'maxWorkers temporär auf {effective_parallel_settings["maxWorkers"]} reduziert.')
             dispatch_prompt = build_boss_dispatch_prompt(
                 plan,
                 i,
@@ -5323,7 +5382,8 @@ def run(
                 protocol_excerpt(project_root),
                 open_items,
                 warmup_profiles=warmup_profiles,
-                parallel_plan=parallel_settings,
+                parallel_plan=effective_parallel_settings,
+                verifier_backlog_count=vq_backlog,
             )
             dispatch_prompts = [
                 dispatch_prompt,
@@ -5335,8 +5395,9 @@ def run(
                     protocol_excerpt(project_root),
                     open_items,
                     warmup_profiles=warmup_profiles,
-                    parallel_plan=parallel_settings,
+                    parallel_plan=effective_parallel_settings,
                     ultra_compact=True,
+                    verifier_backlog_count=vq_backlog,
                 ),
                 build_boss_dispatch_prompt(
                     plan,
@@ -5346,8 +5407,9 @@ def run(
                     protocol_excerpt(project_root),
                     open_items,
                     warmup_profiles=warmup_profiles,
-                    parallel_plan=parallel_settings,
+                    parallel_plan=effective_parallel_settings,
                     minimal=True,
+                    verifier_backlog_count=vq_backlog,
                 ),
             ]
             write_handoff(
@@ -5456,7 +5518,7 @@ def run(
                         dispatch_json,
                         open_items,
                         warmup_profiles,
-                        parallel_settings,
+                        effective_parallel_settings,
                     )
                     coder_used = 'parallel'
                 else:
@@ -5568,6 +5630,11 @@ def run(
             if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='review', loop=i):
                 return
 
+            # Extract blocked parallel tasks (conflicts) so boss can re-dispatch them
+            _parallel_blocked = [
+                t for t in ((coder_json or {}).get('parallelTasks') or [])
+                if str(t.get('status') or '').lower() == 'blocked'
+            ] if parallel_mode else []
             review_prompt = build_boss_review_prompt(
                 plan,
                 i,
@@ -5578,6 +5645,7 @@ def run(
                 verifier_raw,
                 protocol_excerpt(project_root),
                 open_items,
+                parallel_blocked_tasks=_parallel_blocked or None,
             )
             review_prompts = [
                 review_prompt,
@@ -5592,6 +5660,7 @@ def run(
                     protocol_excerpt(project_root),
                     open_items,
                     ultra_compact=True,
+                    parallel_blocked_tasks=_parallel_blocked or None,
                 ),
             ]
             review_raw, review_json = run_boss_stage_with_policy(

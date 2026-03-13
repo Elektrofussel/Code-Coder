@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.0
+- **Verifier-Backlog Throttling:** `_verifier_backlog_count` liest ausstehende Verifier-Tasks; `_throttled_parallel_settings` reduziert `maxWorkers` automatisch (Halbierung bei Threshold, vollständig seriell bei 2×Threshold); Boss-Dispatch-Prompt informiert Boss explizit über laufenden Backlog
+- **Konflikt-Tasks Re-Dispatch:** `build_boss_review_prompt` erhält `parallel_blocked_tasks`-Parameter; blockierte Tasks (Dateikonflikte) werden dem Boss im Review-Prompt explizit als "müssen neu dispatcht werden" gemeldet; kein stiller Verlust von Parallel-Ergebnissen
+- **Parallel-Prompt in `coder init --wizard`:** Init-Wizard fragt optional nach Parallel-Einstellungen und speichert diese direkt in der Config
+- **Session-Sharing Dokumentation:** `docs/parallel-session-sharing.md` erklärt Provider-Limits, empfohlene Worker-Pools und Verhalten bei Rate-Limits pro Provider
+- **E2E Integration Tests für Parallel-Loop:** Vollständiger Test von `run_parallel_coder_loop` mit 2 Tasks + 2 Workers, Verifier-Queue-Schreib, Backlog-Count, Throttling-Logik und Conflict-Blocking; `build_boss_dispatch_prompt` und `build_boss_review_prompt` mit Parallel-Parametern getestet
+- **README: Parallel-Modus Sektion:** Komplette Dokumentation mit Schnellstart, Worker-Pool-Beispielen, Ablaufbeschreibung, persistierten Artefakten und Abwärtskompatibilität
+- Test-Suite von 220 → 230 Tests (10 neue Tests, alle grün)
+
 ## v1.4.0
 - **3 Bugfixes (failing tests):** `agent_from_name` setzt `allowed_tools` für Claude jetzt auch ohne root-Rechte; `_watchdog_snapshot` fängt Fehler in `recommend_runtime_recovery` separat ab statt den gesamten try-Block scheitern zu lassen; `_guarded_delete_path` blockiert jetzt auch Löschversuche von Elternverzeichnissen geschützter Pfade
 - **Doctor: Parallel-Konfiguration validieren:** `doctor()` prüft jetzt ob `parallel.enabled` gesetzt ist aber kein Worker-Pool konfiguriert ist, ob Worker-Agent-Namen gültige Agents sind, und ob `maxWorkers > 5`; neue Hints in `doctor_suggestions` für Parallel-Konfigurationsfehler

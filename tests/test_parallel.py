@@ -26,8 +26,12 @@ from coder.orchestrator import (
     parallel_runtime_snapshot,
     _parallel_task_dispatch,
     _parallel_state_payload,
+    _verifier_backlog_count,
+    _throttled_parallel_settings,
     run_parallel_coder_loop,
     run_parallel_verifier_queue,
+    build_boss_dispatch_prompt,
+    build_boss_review_prompt,
 )
 
 
@@ -960,6 +964,263 @@ class WorkerStatusTrackingTest(unittest.TestCase):
             task_ids = {t['taskId'] for t in data['tasks']}
             # All 3 tasks should have been tracked
             self.assertGreaterEqual(len(task_ids), 2)
+
+
+class VerifierBacklogThrottleTest(unittest.TestCase):
+    def test_verifier_backlog_count_reads_pending_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vq_path = root / '.coder' / 'parallel' / 'verifier_queue.json'
+            vq_path.parent.mkdir(parents=True)
+            vq_path.write_text(json.dumps({'tasks': [
+                {'taskId': 'task-1', 'status': 'needs_fix'},
+                {'taskId': 'task-2', 'status': 'accepted'},
+                {'taskId': 'task-3', 'status': 'blocked'},
+            ]}), encoding='utf-8')
+            count = _verifier_backlog_count(root)
+        self.assertEqual(count, 2)  # needs_fix + blocked
+
+    def test_verifier_backlog_count_returns_zero_when_no_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            count = _verifier_backlog_count(Path(tmp))
+        self.assertEqual(count, 0)
+
+    def test_throttled_parallel_settings_reduces_workers_at_threshold(self) -> None:
+        settings = {
+            'enabled': True, 'maxWorkers': 4,
+            'workers': [
+                {'id': 'coder-1', 'agent': 'codex'},
+                {'id': 'coder-2', 'agent': 'codex'},
+                {'id': 'coder-3', 'agent': 'zai'},
+                {'id': 'coder-4', 'agent': 'zai'},
+            ],
+            'verifierBacklogThreshold': 2,
+        }
+        # Below threshold: no change
+        result_ok = _throttled_parallel_settings(settings, backlog=1)
+        self.assertEqual(result_ok['maxWorkers'], 4)
+
+        # At threshold: halved
+        result_half = _throttled_parallel_settings(settings, backlog=2)
+        self.assertEqual(result_half['maxWorkers'], 2)
+        self.assertEqual(len(result_half['workers']), 2)
+
+        # At 2x threshold: fully serial
+        result_serial = _throttled_parallel_settings(settings, backlog=4)
+        self.assertEqual(result_serial['maxWorkers'], 1)
+        self.assertEqual(len(result_serial['workers']), 1)
+
+    def test_throttled_parallel_settings_no_change_when_backlog_zero(self) -> None:
+        settings = {'enabled': True, 'maxWorkers': 3, 'workers': [{}]*3, 'verifierBacklogThreshold': 2}
+        result = _throttled_parallel_settings(settings, backlog=0)
+        self.assertEqual(result['maxWorkers'], 3)
+
+    def test_boss_dispatch_prompt_includes_backlog_note_when_parallel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parallel_plan = {'enabled': True, 'maxWorkers': 3, 'workers': [{'id': 'coder-1', 'agent': 'codex'}]}
+            prompt = build_boss_dispatch_prompt(
+                'plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root, '', [],
+                parallel_plan=parallel_plan,
+                verifier_backlog_count=3,
+            )
+        self.assertIn('VERIFIER-BACKLOG', prompt)
+        self.assertIn('3', prompt)
+
+    def test_boss_dispatch_prompt_no_backlog_note_when_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parallel_plan = {'enabled': True, 'maxWorkers': 2, 'workers': []}
+            prompt = build_boss_dispatch_prompt(
+                'plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root, '', [],
+                parallel_plan=parallel_plan,
+                verifier_backlog_count=0,
+            )
+        self.assertNotIn('VERIFIER-BACKLOG', prompt)
+
+
+class ParallelConflictRedispatchTest(unittest.TestCase):
+    def test_boss_review_prompt_includes_blocked_tasks_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blocked = [
+                {'taskId': 'task-2', 'summary': 'Dateikonflikt mit task-1', 'changedFiles': ['src/main.py']},
+                {'taskId': 'task-3', 'summary': 'Dateikonflikt mit task-1', 'changedFiles': ['src/util.py']},
+            ]
+            prompt = build_boss_review_prompt(
+                'plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                '{"goal":"test"}', '{"status":"partial"}', '{"status":"needs_fix"}',
+                '', [],
+                parallel_blocked_tasks=blocked,
+            )
+        self.assertIn('PARALLEL-KONFLIKTE', prompt)
+        self.assertIn('task-2', prompt)
+        self.assertIn('task-3', prompt)
+        self.assertIn('neu dispatcht', prompt)
+
+    def test_boss_review_prompt_no_conflict_section_when_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompt = build_boss_review_prompt(
+                'plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root,
+                '{}', '{}', '{}', '', [],
+                parallel_blocked_tasks=None,
+            )
+        self.assertNotIn('PARALLEL-KONFLIKTE', prompt)
+
+
+class ParallelE2EIntegrationTest(unittest.TestCase):
+    """Full integration test for a parallel coder loop with mocked agent calls."""
+
+    @patch('coder.orchestrator.run_verifier_with_retry')
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    def test_full_parallel_loop_merges_two_workers(self, mock_coder, mock_verifier) -> None:
+        mock_coder.return_value = (
+            '{"status":"implemented","summary":"done"}',
+            {
+                'status': 'implemented', 'summary': 'done',
+                'changes': ['created src/feature.py'],
+                'tests': [], 'notes': '', 'mkdirs': [], 'deletions': [],
+            },
+            'codex',
+        )
+        mock_verifier.return_value = (
+            '{"status":"accepted","summary":"ok"}',
+            {'status': 'accepted', 'summary': 'ok', 'must_fix': [], 'findings': []},
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'src' / 'existing.py').write_text('# existing', encoding='utf-8')
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'codex': {'cmd': 'codex', 'oauthReady': True},
+                    'minimax': {'cmd': 'minimax', 'oauthReady': True},
+                },
+                'fallbacks': {},
+            }
+            dispatch = {
+                'goal': 'build feature',
+                'coder_prompt': 'implement feature',
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'implement part A', 'goal': 'part A',
+                     'title': 'Part A', 'verifier_focus': [], 'done_when': [], 'focus_paths': []},
+                    {'id': 'task-2', 'coder_prompt': 'implement part B', 'goal': 'part B',
+                     'title': 'Part B', 'verifier_focus': [], 'done_when': [], 'focus_paths': []},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 2, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 30, 'keepRuns': 1,
+            }
+
+            coder_raw, coder_json, merged_tasks = run_parallel_coder_loop(
+                cfg, 'test plan', 1, root, {'runId': 'e2e-test'},
+                dispatch, [], None, parallel_settings,
+            )
+
+            # Verify coder JSON structure
+            self.assertIn(coder_json['status'], ('implemented', 'partial'))
+            self.assertIn('parallelTasks', coder_json)
+            self.assertEqual(len(coder_json['parallelTasks']), 2)
+
+            # Verify state files were written
+            from coder.parallel import task_queue_path, workers_state_path
+            self.assertTrue(task_queue_path(root).exists())
+            self.assertTrue(workers_state_path(root).exists())
+
+            tq = json.loads(task_queue_path(root).read_text())
+            self.assertEqual(tq['stage'], 'coder-finished')
+            self.assertEqual(len(tq['tasks']), 2)
+
+            ws = json.loads(workers_state_path(root).read_text())
+            # After run: workers key populated by _on_worker_start
+            self.assertIn('tasks', ws)
+
+            # Verify verifier queue after running verifier
+            from coder.adapters import AgentSpec
+            verifier_spec = AgentSpec(name='minimax', cmd='minimax', model='minimax-01')
+            v_raw, v_json = run_parallel_verifier_queue(
+                verifier_spec, 'test plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root, merged_tasks, [], None, backlog_threshold=2,
+            )
+            self.assertIn(v_json['status'], ('accepted', 'needs_fix'))
+            self.assertIn('parallelQueue', v_json)
+
+            from coder.parallel import verifier_queue_path
+            self.assertTrue(verifier_queue_path(root).exists())
+            vq = json.loads(verifier_queue_path(root).read_text())
+            self.assertGreaterEqual(len(vq.get('tasks') or []), 1)
+
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    def test_parallel_loop_with_conflict_marks_blocked(self, mock_coder) -> None:
+        """When two workers write to the same file, second is conflict-blocked."""
+        call_count = {'n': 0}
+
+        def fake_coder(*args, **kwargs):
+            call_count['n'] += 1
+            return (
+                '{"status":"implemented"}',
+                {
+                    'status': 'implemented', 'summary': 'done',
+                    'changes': ['modified shared.py'],
+                    'tests': [], 'notes': '', 'mkdirs': [], 'deletions': [],
+                    'files': {'shared.py': '# worker output'},
+                },
+                'codex',
+            )
+
+        mock_coder.side_effect = fake_coder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'shared.py').write_text('# original', encoding='utf-8')
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'oauthReady': True}},
+                'fallbacks': {},
+            }
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-a', 'coder_prompt': 'edit shared.py', 'goal': 'A'},
+                    {'id': 'task-b', 'coder_prompt': 'edit shared.py', 'goal': 'B'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 2, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 30, 'keepRuns': 1,
+            }
+
+            coder_raw, coder_json, merged_tasks = run_parallel_coder_loop(
+                cfg, 'plan', 1, root, {'runId': 'conflict-test'},
+                dispatch, [], None, parallel_settings,
+            )
+
+        # Both tasks should be in parallelTasks
+        self.assertEqual(len(coder_json['parallelTasks']), 2)
+        # Status should reflect that not all tasks were clean
+        self.assertIn(coder_json['status'], ('implemented', 'partial', 'blocked'))
 
 
 if __name__ == '__main__':

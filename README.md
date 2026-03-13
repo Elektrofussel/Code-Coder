@@ -628,6 +628,91 @@ bash scripts/e2e_suite.sh
 
 ---
 
+## Parallel-Modus
+
+Code-Coder kann mehrere Coder-Worker gleichzeitig ausführen. Der Boss zerlegt den Plan in unabhängige Tasks,
+weist diese parallelen Workern zu, und der Verifier prüft alle Ergebnisse geordnet.
+
+### Schnellstart
+
+```bash
+# 2 parallele Codex-Worker
+coder code --parallel --max-parallel 2
+
+# Gemischter Pool: 2x Codex + 1x z.ai
+coder code --parallel --max-parallel 3 --workers 2xcodex,zai
+
+# Via TUI: `w` → Worker-Dialog
+```
+
+### Konfiguration speichern
+
+```bash
+# Dauerhaft in Config hinterlegen
+coder config --wizard        # → Abschnitt "Parallel-Coder Pool"
+
+# Oder beim Projektstart
+coder init --wizard           # → fragt optional nach Parallel-Einstellungen
+```
+
+### Worker-Pool Beispiele
+
+| Beispiel                | Beschreibung                                      |
+|-------------------------|---------------------------------------------------|
+| `1x codex`              | Standard Single-Modus (Default)                   |
+| `2x codex`              | Zwei parallele Codex-Worker                       |
+| `2xcodex,zai`           | Mix: zwei Codex + ein z.ai                        |
+| `3xcodex,2xzai`         | Maximaler Pool (5 Worker)                         |
+
+### Wie es funktioniert
+
+1. **Boss Dispatch:** Der Boss erzeugt ein `coding_tasks`-Array mit unabhängigen Arbeitspaketen
+2. **Parallele Coder:** Jeder Worker arbeitet in einem isolierten Workspace (`.coder/parallel/runs/`)
+3. **Merge:** Alle Worker-Ergebnisse werden nach dem Abschluss zusammengeführt
+4. **Konflikt-Erkennung:** Wenn zwei Worker dieselbe Datei ändern, gewinnt der erste; der zweite Task wird dem Boss als `blocked` gemeldet und im nächsten Loop neu dispatcht
+5. **Verifier-Queue:** Der Verifier prüft alle Task-Ergebnisse nacheinander
+6. **Verifier-Backlog-Throttling:** Wenn zu viele Verifier-Aufgaben ausstehen, reduziert das System automatisch die Worker-Anzahl im nächsten Loop
+
+### Persistierte Artefakte
+
+```
+.coder/parallel/
+├── task_queue.json          # Tasks mit Status (queued/running/coder-finished)
+├── verifier_queue.json      # Verifier-Queue mit Ergebnis pro Task
+├── coder_workers.json       # Worker-Status mit aktueller Task-Zuweisung
+├── coder_task_<loop>_<id>.json    # Coder-Ergebnis pro Task
+├── verifier_task_<loop>_<id>.json # Verifier-Ergebnis pro Task
+└── runs/<run-id>/loop-<n>/<task-id>/workspace/  # Isolierter Worker-Workspace
+```
+
+### Session-Sharing
+
+Ein eingerichteter Login (z.B. `codex login`) gilt für alle parallelen Worker desselben Providers.
+Keine Mehrfach-Anmeldung nötig.
+
+Empfehlungen nach Provider:
+- **Codex:** max 2–3 parallele Worker (Rate-Limits)
+- **z.ai:** bis zu 3 Worker (API-Key-basiert, stabil)
+- **Claude:** bevorzugt als Boss, nicht als paralleler Coder
+- **MiniMax:** immer als Verifier (sequenziell)
+
+→ Details: [`docs/parallel-session-sharing.md`](docs/parallel-session-sharing.md)
+
+### TUI-Anzeige
+
+Im Parallel-Modus zeigt die TUI:
+- Jeden Worker mit Agent, Status (`running`/`idle`/`blocked`) und aktuellem Task
+- Task-Queue (offen vs. gesamt)
+- Verifier-Queue (gelb bei Backlog > Threshold)
+
+### Abwärtskompatibilität
+
+- Kein `--parallel` Flag → Single-Coder-Betrieb wie bisher
+- Bestehende Configs funktionieren ohne Änderung
+- Der Boss kann auch im Parallel-Modus entscheiden, nur einen Task zu dispatchen
+
+---
+
 ## Protokollierung (append-only)
 
 Jedes Projekt führt:
