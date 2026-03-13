@@ -50,6 +50,7 @@ write_managed_block() {
 
 need_cmd git
 need_cmd python3
+need_cmd curl
 
 $SUDO mkdir -p "$(dirname "$INSTALL_DIR")"
 
@@ -71,6 +72,14 @@ if [ "${EUID}" -eq 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
   export APT_LISTCHANGES_FRONTEND=none
   (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich bash-completion) >/dev/null 2>&1 || true
+fi
+
+# Install or update Claude Code
+echo "[coder-installer] Installing/updating Claude Code..."
+if curl -fsSL https://claude.ai/install.sh | bash; then
+  echo "[coder-installer] Claude Code installed/updated successfully."
+else
+  echo "[coder-installer] WARNING: Claude Code install failed (continuing anyway)."
 fi
 $SUDO ln -sf "$INSTALL_DIR/coder.sh" "$BIN_LINK"
 
