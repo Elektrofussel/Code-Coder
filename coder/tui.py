@@ -317,7 +317,10 @@ def _watchdog_snapshot(project_root: Path) -> dict:
     try:
         from .orchestrator import supervisor_snapshot, recommend_runtime_recovery
         sup = supervisor_snapshot(project_root, cfg=load_cfg(), persist=True)
-        recommendation = recommend_runtime_recovery(project_root, cfg=load_cfg())
+        try:
+            recommendation = recommend_runtime_recovery(project_root, cfg=load_cfg())
+        except Exception:
+            recommendation = {}
         return {
             'active': list(sup.get('activeActors') or []),
             'starting': list(sup.get('startingActors') or []),
@@ -710,9 +713,25 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
     txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
     if parallel.get('enabled'):
-        txt.append(f"Parallel: {len(parallel.get('workers') or [])} Worker\n")
-        txt.append(f"Task-Queue: {len(parallel.get('taskQueue') or [])}\n")
-        txt.append(f"Verifier-Queue: {len(parallel.get('verifierQueue') or [])}\n")
+        workers_list = parallel.get('workers') or []
+        task_queue = parallel.get('taskQueue') or []
+        verifier_queue = parallel.get('verifierQueue') or []
+        txt.append(f"Parallel: {len(workers_list)} Worker aktiv\n", style='bold')
+        for w in workers_list:
+            wid = str(w.get('id') or w.get('workerId') or '?')
+            agent = str(w.get('agent') or '-')
+            status = str(w.get('status') or 'idle')
+            task_id = str(w.get('taskId') or '')
+            status_style = 'green' if status == 'running' else ('red' if status in ('blocked', 'stuck') else 'yellow' if status == 'recovering' else 'dim')
+            line = f"  {wid} ({agent}): {status}"
+            if task_id:
+                line += f" [{task_id}]"
+            txt.append(line + '\n', style=status_style)
+        pending_tasks = [t for t in task_queue if str(t.get('stage') or t.get('status') or '') not in ('accepted', 'merged', 'cancelled')]
+        txt.append(f"Task-Queue: {len(pending_tasks)} offen / {len(task_queue)} gesamt\n")
+        backlog_count = len(verifier_queue)
+        vq_style = 'yellow' if backlog_count > 2 else 'dim'
+        txt.append(f"Verifier-Queue: {backlog_count}\n", style=vq_style if backlog_count > 0 else 'dim')
     txt.append(f"Watchdog aktiv: {', '.join(watchdog['active']) if watchdog['active'] else '-'}\n")
     if watchdog.get('starting'):
         txt.append(f"Watchdog startet: {', '.join(watchdog['starting'])}\n", style='yellow')
@@ -1011,7 +1030,12 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     if fallback != '-':
         t.add_row('Fallback', str(fallback))
     if parallel.get('enabled'):
-        t.add_row('Parallel', f"{len(parallel.get('workers') or [])} Worker")
+        workers_list = parallel.get('workers') or []
+        vq_count = len(parallel.get('verifierQueue') or [])
+        worker_summary = ', '.join(f"{w.get('id','?')}={w.get('agent','-')}:{w.get('status','idle')}" for w in workers_list)
+        t.add_row('Parallel', f"{len(workers_list)} Worker | VQ:{vq_count}")
+        if worker_summary:
+            t.add_row('Workers', worker_summary)
     t.add_row('Support', f"{support.get('label', '-')} ({support.get('status', '-')})")
     if state.get('runId'):
         t.add_row('Run', str(state.get('runId')))

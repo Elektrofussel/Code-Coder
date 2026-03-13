@@ -414,5 +414,78 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('Artifacts', rendered)
 
 
+class ParallelTuiTest(unittest.TestCase):
+    def test_meta_table_shows_worker_summary_when_parallel_enabled(self) -> None:
+        import tempfile, io
+        from rich.console import Console
+
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {'claude': {}, 'codex': {}, 'minimax': {}},
+        }
+        parallel_snapshot = {
+            'enabled': True,
+            'maxWorkers': 2,
+            'workers': [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'running'},
+                {'id': 'coder-2', 'agent': 'zai', 'status': 'idle'},
+            ],
+            'taskQueue': [{'id': 'task-1', 'stage': 'running'}],
+            'verifierQueue': [{'id': 'vtask-1'}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('coder.tui.load_cfg', return_value=cfg):
+                with patch('coder.tui._meta_table.__module__', create=True):
+                    from coder.orchestrator import runtime_support_profile
+                    with patch('coder.orchestrator.runtime_support_profile', return_value={'label': 'Stable', 'status': 'ok'}):
+                        with patch('coder.orchestrator.parallel_runtime_snapshot', return_value=parallel_snapshot):
+                            t = _meta_table(cfg, root, {'status': 'running'})
+            console = Console(record=True, width=120, file=io.StringIO())
+            console.print(t)
+            rendered = console.export_text()
+        self.assertIn('Parallel', rendered)
+        self.assertIn('2 Worker', rendered)
+
+    def test_project_status_panel_shows_per_worker_status(self) -> None:
+        import tempfile, io
+        from rich.console import Console
+        from coder.tui import _project_status_panel
+
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {'claude': {}, 'codex': {}, 'minimax': {}},
+        }
+        parallel_snapshot = {
+            'enabled': True,
+            'maxWorkers': 2,
+            'workers': [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'running', 'taskId': 'task-1'},
+                {'id': 'coder-2', 'agent': 'zai', 'status': 'blocked', 'taskId': 'task-2'},
+            ],
+            'taskQueue': [{'id': 'task-1'}, {'id': 'task-2'}],
+            'verifierQueue': [{'id': 'vtask-1'}, {'id': 'vtask-2'}, {'id': 'vtask-3'}],
+        }
+        state = {'status': 'running'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch('coder.tui.load_cfg', return_value=cfg):
+                with patch('coder.orchestrator.runtime_support_profile', return_value={'label': 'Stable', 'status': 'ok'}):
+                    with patch('coder.orchestrator.parallel_runtime_snapshot', return_value=parallel_snapshot):
+                        with patch('coder.orchestrator.supervisor_snapshot', return_value={
+                            'activeActors': [], 'startingActors': [], 'slowActors': [], 'stuckActors': [],
+                            'recoveringActors': [], 'degradedActors': [], 'actors': {}, 'watchdog': {},
+                            'recovery': {}, 'pause': {'requested': False},
+                        }):
+                            panel = _project_status_panel(root, cfg, state)
+            console = Console(record=True, width=120, file=io.StringIO())
+            console.print(panel)
+            rendered = console.export_text()
+        self.assertIn('coder-1', rendered)
+        self.assertIn('coder-2', rendered)
+        # verifier queue >= 2: should show backlog
+        self.assertIn('Verifier-Queue', rendered)
+
+
 if __name__ == '__main__':
     unittest.main()

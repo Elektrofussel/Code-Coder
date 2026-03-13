@@ -26,6 +26,7 @@ from .parallel import (
     cleanup_parallel_runs,
     detect_parallel_conflicts,
     normalize_dispatch_tasks,
+    normalize_parallel_config,
     parallel_dir,
     resolve_worker_pool,
     run_parallel_tasks,
@@ -460,7 +461,7 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
     setting_sources = a.get('settingSources', '')
     if agent_name == 'claude' and os.geteuid() == 0 and not yolo_flags and not permission_mode:
         permission_mode = 'acceptEdits'
-    if agent_name == 'claude' and os.geteuid() == 0 and not allowed_tools:
+    if agent_name == 'claude' and not allowed_tools:
         allowed_tools = default_claude_allowed_tools()
     if agent_name == 'claude' and os.geteuid() == 0 and not setting_sources:
         setting_sources = 'user'
@@ -5735,16 +5736,19 @@ def status() -> None:
                     ('reason', str(recommendation.get('reason') or '-')),
                 ],
             )
-        print_kv(
-            'Parallel',
-            [
-                ('enabled', str(parallel.get('enabled') or False)),
-                ('maxWorkers', str(parallel.get('maxWorkers') or 1)),
-                ('workers', ', '.join(f"{item.get('id')}={item.get('agent')}" for item in (parallel.get('workers') or [])) or '-'),
-                ('taskQueue', str(len(parallel.get('taskQueue') or []))),
-                ('verifierQueue', str(len(parallel.get('verifierQueue') or []))),
-            ],
-        )
+        parallel_items: list[tuple[str, str]] = [
+            ('enabled', str(parallel.get('enabled') or False)),
+            ('maxWorkers', str(parallel.get('maxWorkers') or 1)),
+        ]
+        for w in parallel.get('workers') or []:
+            wid = str(w.get('id') or w.get('workerId') or '?')
+            wstatus = str(w.get('status') or 'idle')
+            wagent = str(w.get('agent') or '-')
+            wtask = str(w.get('taskId') or '-')
+            parallel_items.append((wid, f"{wagent} | {wstatus} | task={wtask}"))
+        parallel_items.append(('taskQueue', str(len(parallel.get('taskQueue') or []))))
+        parallel_items.append(('verifierQueue', str(len(parallel.get('verifierQueue') or []))))
+        print_kv('Parallel', parallel_items)
 
 
 def logs(lines: int = 80) -> None:
@@ -5854,6 +5858,11 @@ def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
             hints.append('Supervisor-Empfehlung ausführen: `coder recover` oder direkt in der TUI `E` für Auto-Recovery nutzen.')
         elif issue.startswith('config missing'):
             hints.append('Grundsetup ausführen: `coder setup --wizard`.')
+        elif issue.startswith('parallel.worker.') and issue.endswith('not in agents'):
+            agent = issue.split('.')[2].split(' ')[0]
+            hints.append(f'Parallel-Worker `{agent}` ist kein eingerichteter Agent: `coder config --wizard` und Worker-Pool anpassen oder Agent einrichten.')
+        elif issue == 'parallel.enabled but no workers configured':
+            hints.append('Parallelbetrieb aktiviert aber kein Worker-Pool definiert: `coder config --wizard` und Parallel-Coder-Pool konfigurieren.')
 
     deduped: list[str] = []
     for hint in hints:
@@ -5936,6 +5945,32 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             print(f'provider.{name}: {"OK" if ok else "FAIL"} | {detail}')
             if not ok:
                 issues.append(f'provider.{name} {detail}')
+
+    # Parallel config validation
+    parallel_cfg = normalize_parallel_config(cfg).get('parallel', {})
+    parallel_enabled = bool(parallel_cfg.get('enabled'))
+    parallel_max = int(parallel_cfg.get('maxWorkers') or 1)
+    parallel_workers_cfg = list(parallel_cfg.get('workers') or [])
+    print(f"parallel.enabled: {parallel_enabled}")
+    print(f"parallel.maxWorkers: {parallel_max}")
+    parallel_agent_names: list[str] = []
+    for item in parallel_workers_cfg:
+        if isinstance(item, dict):
+            aname = str(item.get('agent') or '').strip().lower()
+        else:
+            aname = str(item).strip().lower()
+        if aname:
+            parallel_agent_names.append(aname)
+    if parallel_agent_names:
+        print(f"parallel.workers: {', '.join(parallel_agent_names)}")
+    if parallel_enabled:
+        if not parallel_agent_names:
+            warnings.append('parallel.enabled but no workers configured')
+        for aname in parallel_agent_names:
+            if aname not in agents:
+                issues.append(f'parallel.worker.{aname} not in agents')
+        if parallel_max > 5:
+            warnings.append(f'parallel.maxWorkers={parallel_max} exceeds recommended maximum of 5')
 
     pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")

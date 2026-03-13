@@ -1886,6 +1886,20 @@ line 2",
         self.assertEqual(secrets_text, 'TOKEN=abc\n')
 
 
+class DoctorParallelValidationTest(TestCase):
+    def test_doctor_suggestions_parallel_worker_not_in_agents(self) -> None:
+        hints = doctor_suggestions(['parallel.worker.zai not in agents'], {})
+        self.assertTrue(any('zai' in h for h in hints))
+
+    def test_doctor_suggestions_parallel_enabled_no_workers(self) -> None:
+        hints = doctor_suggestions(['parallel.enabled but no workers configured'], {})
+        self.assertTrue(any('Parallelbetrieb' in h for h in hints))
+
+    def test_doctor_suggestions_parallel_unknown_issue_falls_through(self) -> None:
+        hints = doctor_suggestions(['parallel.worker.codex not in agents'], {})
+        self.assertTrue(any('codex' in h for h in hints))
+
+
 if __name__ == '__main__':
     import unittest
 

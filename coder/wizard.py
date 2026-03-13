@@ -1347,6 +1347,14 @@ def _guarded_delete_path(path: Path | None, label: str, repo_root: Path, extra_p
     if resolved in protected:
         print(f'{label} wird nicht gelöscht: geschützter Pfad {resolved}')
         return False
+    # Block deletion of ancestor directories of protected paths (e.g. repo root parent)
+    for p in protected:
+        try:
+            p.relative_to(resolved)
+            print(f'{label} wird nicht gelöscht: Elternpfad eines geschützten Verzeichnisses {resolved}')
+            return False
+        except ValueError:
+            pass
     if not resolved.exists():
         return False
     shutil.rmtree(resolved, ignore_errors=True)

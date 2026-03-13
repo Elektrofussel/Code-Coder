@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.0
+- **3 Bugfixes (failing tests):** `agent_from_name` setzt `allowed_tools` für Claude jetzt auch ohne root-Rechte; `_watchdog_snapshot` fängt Fehler in `recommend_runtime_recovery` separat ab statt den gesamten try-Block scheitern zu lassen; `_guarded_delete_path` blockiert jetzt auch Löschversuche von Elternverzeichnissen geschützter Pfade
+- **Doctor: Parallel-Konfiguration validieren:** `doctor()` prüft jetzt ob `parallel.enabled` gesetzt ist aber kein Worker-Pool konfiguriert ist, ob Worker-Agent-Namen gültige Agents sind, und ob `maxWorkers > 5`; neue Hints in `doctor_suggestions` für Parallel-Konfigurationsfehler
+- **TUI: Per-Worker Status-Panel:** `_project_status_panel` zeigt jetzt jeden Worker mit Status (running/blocked/idle) und Task-ID einzeln an; Verifier-Queue wird gelb hervorgehoben wenn Backlog > 2; `_meta_table` zeigt Worker-Zusammenfassung und VQ-Count
+- **Status: Per-Worker Details:** `coder status` zeigt jetzt für jeden parallelen Worker Agent, Status und aktuellen Task einzeln an
+- **5 neue Tests:** Doctor-Hints für Parallel-Worker-Konfigurationsfehler, TUI per-Worker Panel in `_meta_table` und `_project_status_panel`
+- Test-Suite von 215 → 220 Tests (alle grün)
+
 ## v1.3.0
 - **Workspace-Cleanup:** `cleanup_parallel_runs(project_root, keep=N)` löscht alte `.coder/parallel/runs/`-Verzeichnisse automatisch nach jedem Parallel-Loop; konfigurierbar via `parallel.keepRuns` (Default: 5)
 - **Konfigurierbarer Worker-Timeout:** `parallel.workerTimeoutSecs` in Config und `--worker-timeout` CLI-Flag; `normalize_parallel_config` setzt sinnvollen Default (600s); `resolve_worker_pool` exponiert den Wert im Settings-Dict
