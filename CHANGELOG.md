@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.13.0
+- **TUI Tastenbelegung:** Neue [K] Taste fuer Konzept-Chat; uebersichtliche Help-Anzeige mit allen Tastenkuerzeln; kompakterer Footer mit Tastenbelegung; Tasten: g=setup, i=init, c=config, u=update, n=uninstall, K=concept, w=code, W=warmup, R=warmup-refresh, B/F=benchmark, P=pause, E/e=recover/resume, y=retry, l=restart-loop, a=attach, b=boss-start, x=stop, d=doctor, s=status, G=git, t=theme, v=view, p/Tab=page, q=quit
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.12.0
 - **Konzept-Plugin:** `coder concept` Kommando startet interaktiven Konzept-Chat mit dem Boss; TUI-Unterstuetzung via `concept` Palette-Kommando; Boss fragt Projektname, Ziel, Technologie-Stack, existierende Repos, Anforderungen, Tests, potenzielle Probleme; am Ende kann Projekt.md erstellt werden; optional kann das Projekt direkt umgesetzt werden
 - Test-Suite von 242 Tests (unveraendert, alle gruen)

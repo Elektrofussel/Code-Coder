@@ -1021,23 +1021,12 @@ def _help_panel() -> Panel:
     txt.append('- Seite 3: 1 Dateien 2 Diff/History 3 Artefakte 0 all\n')
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
-    txt.append('- g setup  i init  w code-run  B benchmark quick  F benchmark full\n')
-    txt.append('- W startet den ersten Code-Lauf mit Warm-up-Cache\n')
-    txt.append('- R startet einen Code-Lauf mit Warm-up-Refresh\n')
-    txt.append('- P fordert eine kontrollierte Pause am nächsten sicheren Stage-Übergang an\n')
-    txt.append('- E startet die vom Supervisor empfohlene Recovery-Aktion automatisch\n')
-    txt.append('- e resume  y retry actor  l restart loop\n')
-    txt.append('- c config  u update  n uninstall\n')
-    txt.append('- w startet den kompletten Boss->Coder->Verifier-Lauf im Hintergrund\n')
-    txt.append('- W startet zuerst den Boss-Agent-Warm-up und danach den Run\n')
-    txt.append('- R erzwingt einen frischen Warm-up-Handshake fuer alle aktiven Agenten\n')
-    txt.append('- e setzt vom letzten sicheren Punkt fort\n')
-    txt.append('- y startet gezielt Boss, Coder oder Verifier eines Loops erneut\n')
-    txt.append('- l startet den gewaehlten Loop komplett neu ab Boss-Dispatch\n')
-    txt.append('- b startet nur die Boss-tmux-Session, ohne Code-Loop\n')
-    txt.append('- x stoppt den aktuellen Code-Lauf und die Boss-Session hart\n')
-    txt.append('- a attach  b boss start  x stop run/boss\n')
+    txt.append('- g setup  i init  c config  u update  n uninstall\n')
+    txt.append('- w code-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
+    txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
+    txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
     txt.append('- d doctor  s status  G git menu\n')
+    txt.append('- q quit  r refresh  h help  t theme  v human/raw\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
@@ -1047,8 +1036,8 @@ def _help_panel() -> Panel:
 
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
-    line.append('[g]setup [i]init [w]code [B]bench [F]full-bench [c]config [u]update [n]uninstall [G]git', style='bold')
-    line.append('\n[W]warmup-run [R]warmup-refresh [P]pause [E]auto-recover [e]resume [y]retry [l]restart-loop [p/tab]page [k/j/[/]/f]live-scroll [/ m M]search [a]attach [b]boss-start [x]stop-run [d]doctor [s]status [t]theme [v]view [:]palette [q]quit', style='dim')
+    line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git', style='bold')
+    line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 
@@ -2287,6 +2276,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _run_bg(boss_cmd, cwd=_repo_root())
                     last_action='boss start'; last_rc=0 if rc is None else rc
                     toast_msg = 'Boss session start requested'; toast_ts = time.time()
+                elif ch == 'K':
+                    status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'concept'], cwd=_repo_root())
+                    last_action='concept chat'; last_rc=0 if rc is None else rc
+                    toast_msg = 'Concept chat started'; toast_ts = time.time()
                 elif ch == 'x':
                     rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'stop'], cwd=_repo_root())
                     status_msg = out.splitlines()[-1] if out.strip() else 'stop requested'
