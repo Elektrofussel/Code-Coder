@@ -1,7 +1,7 @@
 # Changelog
 
 ## v1.15.1
-- **Parallel Structured Changes Fix:** `apply_structured_coder_changes` unterstützt jetzt `is_workspace` Parameter um absolute Pfade von API-basierten Codern (MiniMax, z.ai) korrekt in Worker-Workspaces aufzulösen; `_resolve_for_workspace` Hilfsfunktion konvertiert absolute Pfade wie `/root/e2e-parallel-test/mathlib.py` zu workspace-relativen Pfaden; Bug behoben wo Dateien nicht im Worker-Workspace erstellt wurden
+- **Parallel Structured Changes Fix:** `apply_structured_coder_changes` unterstützt jetzt `is_workspace` und `real_project_root` Parameter um absolute Pfade von API-basierten Codern (MiniMax, z.ai) korrekt in Worker-Workspaces aufzulösen; `_resolve_for_workspace` Hilfsfunktion konvertiert absolute Pfade wie `/root/e2e-parallel-test/mathlib.py` zu workspace-relativen Pfaden; `project_root` Parameter zu `_run_parallel_worker_task` hinzugefuegt; Bug behoben wo Dateien nicht im Worker-Workspace erstellt wurden
 - Test-Suite von 242 Tests (unveraendert, alle gruen)
 
 ## v1.15.0
