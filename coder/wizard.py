@@ -645,6 +645,7 @@ def configure_minimax_provider(persist: bool = True) -> dict:
         'providerConfigured': ok,
         'providerBaseUrl': base,
         'providerKeySource': str(secrets),
+        'providerEnvKey': 'MINIMAX_API_KEY',
         'authProbeLast': 'configured' if ok else 'missing minimax api key',
     }
     if persist:
