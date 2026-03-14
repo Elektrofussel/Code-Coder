@@ -62,21 +62,34 @@ def normalize_parallel_config(cfg: dict) -> dict:
 
 
 def parse_worker_spec(value: str) -> list[str]:
+    """Parse worker specification like '3xcodex,zai' into agent names.
+
+    Security: Only allows alphanumeric, underscore and hyphen in agent names.
+    Path traversal and shell injection attempts are filtered out.
+    """
     items: list[str] = []
+    # Valid agent name pattern: alphanumeric, underscore, hyphen only
+    valid_agent_pattern = re.compile(r'^[a-z0-9_-]+$')
     for raw in (value or '').split(','):
         token = raw.strip().lower()
         if not token:
             continue
+        # Match count prefix like "3xcodex"
         match = re.match(r'^(\d+)x([a-z0-9_-]+)$', token)
         if match:
             left, right = match.groups()
+            # Validate agent name is safe
+            if not valid_agent_pattern.match(right):
+                continue
             try:
                 count = max(1, min(5, int(left)))
             except Exception:
                 count = 1
             items.extend([right.strip()] * count)
         else:
-            items.append(token)
+            # Direct agent name - validate it's safe
+            if valid_agent_pattern.match(token):
+                items.append(token)
     return [item for item in items if item]
 
 

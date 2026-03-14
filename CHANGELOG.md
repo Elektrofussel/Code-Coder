@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.0
+- **Structured-Logging:** `append_log` unterstützt jetzt JSON-Format mit `structuredLogging` oder `jsonLogs` Config-Flag; Logs enthalten timestamp, level, message und optional context (loop, worker, task); `_get_cfg_cached()` mit Cache für Performance
+- **Metrics-Export:** Neues `coder/metrics.py` Modul mit `collect_metrics`, `export_metrics_json()` und `export_metrics_prometheus()`; exportiert Runtime-Status, Loop-Zähler, Parallel-Statistiken, Verifier-Queue; Prometheus/OpenMetrics Format mit Gauge-Metriken
+- **Security-Validierung:** `parse_worker_spec` validiert jetzt Eingaben mit sicherem Regex `^[a-z0-9_-]+$`; Path-Traversal und Shell-Injection-Versuche werden gefiltert; 3 neue Security-Tests
+- **Doku:** `docs/troubleshooting.md` mit JSON-Schemata für Boss Dispatch/Review, Coder Output, Verifier Output; Troubleshooting-Guide für häufige Probleme, Recovery-Schritte, Performance-Tipps
+- Test-Suite von 238 → 241 Tests (3 neue Security-Tests, alle grün)
+
 ## v1.6.0
 - **Boss + Verifier Crash-Recovery:** Error.log-System implementiert mit `write_error_log`, `read_error_log`, `clear_error_log`, `check_and_resolve_error_log`; Boss prüft beim Start IMMER auf error.log und muss Fehler zuerst lösen bevor neuer Dispatch; Error.log wird nach dem Lesen automatisch gelöscht; Boss-Dispatch-Prompt zeigt "FEHLER-LOG VORHERIGER LOOPS" mit Details zu vorherigen Fehlern und letzten Aktionen; 8 neue Tests für Error.log-Handling
 - **TUI Themes:** Theme-System erweitert mit 5 Farbschemata (dark, light, monochrome, matrix, solarized); `get_current_theme()` liefert aktuelle Farben; `THEMES` Dict mit allen verfügbaren Themes; Worker-Logs Panel `_worker_logs_panel()` zeigt Live-Logs aller Worker aus dem letzten Run

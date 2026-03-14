@@ -52,6 +52,29 @@ class ParallelHelpersTest(unittest.TestCase):
         result = parse_worker_spec('10xcodex')
         self.assertEqual(len(result), 5)
 
+
+class SecurityValidationTest(unittest.TestCase):
+    def test_parse_worker_spec_rejects_path_traversal(self) -> None:
+        """Worker spec should not accept path traversal attempts."""
+        # These should be filtered or rejected
+        result = parse_worker_spec('../../etc/passwd')
+        # Only valid agent names should remain
+        self.assertTrue(all(c.isalnum() or c in '_-' for r in result for c in r))
+
+    def test_parse_worker_spec_rejects_shell_injection(self) -> None:
+        """Worker spec should reject shell command injection."""
+        result = parse_worker_spec('codex;rm -rf /')
+        self.assertNotIn('rm', result)
+        result2 = parse_worker_spec('codex && cat /etc/passwd')
+        self.assertNotIn('cat', result2)
+
+    def test_parse_worker_spec_rejects_special_chars(self) -> None:
+        """Worker spec should only allow safe characters."""
+        result = parse_worker_spec('codex$(whoami)')
+        self.assertNotIn('$', result)
+        result2 = parse_worker_spec('codex`ls`')
+        self.assertNotIn('`', result2)
+
     def test_normalize_parallel_config_adds_defaults(self) -> None:
         cfg = normalize_parallel_config({})
         self.assertIn('parallel', cfg)

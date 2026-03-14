@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+from datetime import datetime
 from pathlib import Path
 
 from .provider_matrix import (
@@ -117,12 +118,56 @@ def save_cfg(cfg: dict) -> None:
     ensure()
     data, _ = _migrate_cfg(cfg if isinstance(cfg, dict) else {})
     CFG.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+    invalidate_cfg_cache()
 
 
-def append_log(line: str) -> None:
+_CFG_CACHE: dict | None = None
+
+
+def _get_cfg_cached() -> dict:
+    """Get config with caching to avoid repeated file reads."""
+    global _CFG_CACHE
+    if _CFG_CACHE is None:
+        try:
+            _CFG_CACHE = load_cfg()
+        except Exception:
+            _CFG_CACHE = {}
+    return _CFG_CACHE
+
+
+def invalidate_cfg_cache() -> None:
+    """Invalidate the config cache to force a reload."""
+    global _CFG_CACHE
+    _CFG_CACHE = None
+
+
+def append_log(line: str, level: str = 'INFO', **context) -> None:
+    """Append a log line to the main log file.
+
+    Args:
+        line: The log message
+        level: Log level (DEBUG, INFO, WARNING, ERROR)
+        **context: Additional structured fields to include in JSON mode
+    """
     ensure()
-    with LOG.open('a', encoding='utf-8') as f:
-        f.write(line.rstrip() + '\n')
+    # Check if structured JSON logging is enabled
+    cfg = _get_cfg_cached()
+
+    if cfg.get('structuredLogging') or cfg.get('jsonLogs'):
+        # Structured JSON log entry
+        entry = {
+            'timestamp': datetime.now().isoformat(timespec='milliseconds'),
+            'level': level,
+            'message': line.rstrip(),
+        }
+        if context:
+            entry['context'] = context
+        with LOG.open('a', encoding='utf-8') as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+    else:
+        # Legacy plain text format
+        with LOG.open('a', encoding='utf-8') as f:
+            f.write(line.rstrip() + '\n')
 
 
 def set_state(st: dict) -> None:
