@@ -48,6 +48,11 @@ from coder.orchestrator import (
     recommend_runtime_recovery,
     reconcile_runtime_state,
     resolve_runtime_recovery_action,
+    write_error_log,
+    read_error_log,
+    clear_error_log,
+    check_and_resolve_error_log,
+    error_log_path,
     render_warmup_record,
     run_verifier_with_retry,
     role_validation_error,
@@ -1898,6 +1903,84 @@ class DoctorParallelValidationTest(TestCase):
     def test_doctor_suggestions_parallel_unknown_issue_falls_through(self) -> None:
         hints = doctor_suggestions(['parallel.worker.codex not in agents'], {})
         self.assertTrue(any('codex' in h for h in hints))
+
+
+class ErrorLogHandlingTest(TestCase):
+    def test_write_error_log_creates_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_error_log(root, 'worker_crash', 'Worker coder-2 crashed', {'worker_id': 'coder-2', 'last_action': 'compiling src/main.py'})
+            log_file = error_log_path(root)
+            self.assertTrue(log_file.exists())
+            content = log_file.read_text()
+            self.assertIn('worker_crash', content)
+            self.assertIn('coder-2', content)
+
+    def test_read_error_log_parses_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_error_log(root, 'boss_timeout', 'Boss timed out', {'loop': 3})
+            write_error_log(root, 'worker_timeout', 'Worker timeout', {'worker_id': 'coder-1'})
+            entries = read_error_log(root)
+            self.assertEqual(len(entries), 2)
+            self.assertEqual(entries[0]['type'], 'boss_timeout')
+            self.assertEqual(entries[1]['type'], 'worker_timeout')
+
+    def test_read_error_log_returns_empty_when_no_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = read_error_log(Path(tmp))
+            self.assertEqual(entries, [])
+
+    def test_clear_error_log_removes_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_error_log(root, 'test', 'test error')
+            self.assertTrue(error_log_path(root).exists())
+            cleared = clear_error_log(root)
+            self.assertTrue(cleared)
+            self.assertFalse(error_log_path(root).exists())
+
+    def test_clear_error_log_returns_false_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cleared = clear_error_log(Path(tmp))
+            self.assertFalse(cleared)
+
+    def test_check_and_resolve_error_log_returns_and_clears(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_error_log(root, 'test', 'test error')
+            entries = check_and_resolve_error_log(root)
+            self.assertEqual(len(entries), 1)
+            # After check, file should be cleared
+            self.assertFalse(error_log_path(root).exists())
+            # Second call should return empty
+            entries2 = check_and_resolve_error_log(root)
+            self.assertEqual(entries2, [])
+
+    def test_boss_dispatch_prompt_includes_error_log_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_error_log(root, 'worker_crash', 'Worker crashed during compile', {'worker_id': 'coder-1', 'last_action': 'npm run build'})
+            prompt = build_boss_dispatch_prompt(
+                'plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root, '', [],
+                error_log_entries=read_error_log(root),
+            )
+            self.assertIn('FEHLER-LOG', prompt)
+            self.assertIn('worker_crash', prompt)
+            self.assertIn('coder-1', prompt)
+            self.assertIn('npm run build', prompt)
+
+    def test_boss_dispatch_prompt_no_error_section_when_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompt = build_boss_dispatch_prompt(
+                'plan', 1,
+                {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                root, '', [],
+            )
+            self.assertNotIn('FEHLER-LOG', prompt)
 
 
 if __name__ == '__main__':

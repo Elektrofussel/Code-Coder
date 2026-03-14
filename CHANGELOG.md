@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.6.0
+- **Boss + Verifier Crash-Recovery:** Error.log-System implementiert mit `write_error_log`, `read_error_log`, `clear_error_log`, `check_and_resolve_error_log`; Boss prüft beim Start IMMER auf error.log und muss Fehler zuerst lösen bevor neuer Dispatch; Error.log wird nach dem Lesen automatisch gelöscht; Boss-Dispatch-Prompt zeigt "FEHLER-LOG VORHERIGER LOOPS" mit Details zu vorherigen Fehlern und letzten Aktionen; 8 neue Tests für Error.log-Handling
+- **TUI Themes:** Theme-System erweitert mit 5 Farbschemata (dark, light, monochrome, matrix, solarized); `get_current_theme()` liefert aktuelle Farben; `THEMES` Dict mit allen verfügbaren Themes; Worker-Logs Panel `_worker_logs_panel()` zeigt Live-Logs aller Worker aus dem letzten Run
+- Test-Suite von 238 → 246 Tests (8 neue Tests für Error.log)
+
 ## v1.5.0
 - **Verifier-Backlog Throttling:** `_verifier_backlog_count` liest ausstehende Verifier-Tasks; `_throttled_parallel_settings` reduziert `maxWorkers` automatisch (Halbierung bei Threshold, vollständig seriell bei 2×Threshold); Boss-Dispatch-Prompt informiert Boss explizit über laufenden Backlog
 - **Konflikt-Tasks Re-Dispatch:** `build_boss_review_prompt` erhält `parallel_blocked_tasks`-Parameter; blockierte Tasks (Dateikonflikte) werden dem Boss im Review-Prompt explizit als "müssen neu dispatcht werden" gemeldet; kein stiller Verlust von Parallel-Ergebnissen

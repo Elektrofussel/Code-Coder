@@ -31,6 +31,77 @@ except Exception as e:
 UI_CFG = Path.home() / '.coder' / 'ui.json'
 SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 
+# Theme definitions for TUI color schemes
+THEMES = {
+    'dark': {
+        'name': 'Dark',
+        'primary': 'cyan',
+        'secondary': 'blue',
+        'success': 'green',
+        'warning': 'yellow',
+        'error': 'red',
+        'muted': 'dim',
+        'border': 'bright_black',
+        'background': '',
+    },
+    'light': {
+        'name': 'Light',
+        'primary': 'blue',
+        'secondary': 'cyan',
+        'success': 'green',
+        'warning': 'yellow',
+        'error': 'red',
+        'muted': 'white',
+        'border': 'bright_white',
+        'background': '',
+    },
+    'monochrome': {
+        'name': 'Monochrome',
+        'primary': 'white',
+        'secondary': 'white',
+        'success': 'white',
+        'warning': 'white',
+        'error': 'bright_white',
+        'muted': 'dim',
+        'border': 'bright_black',
+        'background': '',
+    },
+    'matrix': {
+        'name': 'Matrix',
+        'primary': 'green',
+        'secondary': 'green',
+        'success': 'green',
+        'warning': 'bright_green',
+        'error': 'bright_green',
+        'muted': 'dim green',
+        'border': 'green',
+        'background': '',
+    },
+    'solarized': {
+        'name': 'Solarized',
+        'primary': 'blue',
+        'secondary': 'cyan',
+        'success': 'green',
+        'warning': 'yellow',
+        'error': 'red',
+        'muted': 'bright_black',
+        'border': 'bright_black',
+        'background': '',
+    },
+}
+
+
+def get_current_theme() -> dict:
+    """Return the current theme colors based on UI config."""
+    cfg = _load_ui_cfg()
+    theme_name = cfg.get('theme', 'dark')
+    return THEMES.get(theme_name, THEMES['dark'])
+
+
+def get_theme_names() -> list[str]:
+    """Return list of available theme names."""
+    return list(THEMES.keys())
+
 
 def _load_ui_cfg() -> dict:
     try:
@@ -1006,6 +1077,78 @@ def _read_key(fd: int) -> str:
         return ''
     except InterruptedError:
         return ''
+
+
+def _worker_logs_panel(project_root: Path, worker_id: str = '', max_lines: int = 30) -> Panel | None:
+    """Panel showing live logs for a specific worker or all workers.
+
+    If worker_id is empty, shows logs from all active workers.
+    """
+    from .parallel import parallel_dir
+    pdir = parallel_dir(project_root)
+
+    # Find runs directory with latest run
+    runs_dir = pdir / 'runs'
+    if not runs_dir.exists():
+        return None
+
+    # Get most recent run
+    run_dirs = sorted(runs_dir.iterdir(), key=lambda d: d.stat().st_mtime if d.is_dir() else 0, reverse=True)
+    if not run_dirs:
+        return None
+
+    # Find latest loop
+    latest_loop_dir = None
+    for rd in run_dirs:
+        loop_dirs = sorted(rd.iterdir(), key=lambda d: d.stat().st_mtime if d.is_dir() else 0, reverse=True)
+        for ld in loop_dirs:
+            if ld.is_dir() and ld.name.startswith('loop-'):
+                latest_loop_dir = ld
+                break
+        if latest_loop_dir:
+            break
+
+    if not latest_loop_dir:
+        return None
+
+    # Collect logs from task workspaces
+    log_lines: list[tuple[str, str]] = []  # (worker_id, line)
+    for task_dir in latest_loop_dir.iterdir():
+        if not task_dir.is_dir():
+            continue
+        workspace = task_dir / 'workspace'
+        if not workspace.exists():
+            continue
+
+        # Look for worker log files in workspace/.coder
+        coder_dir = workspace / '.coder'
+        if not coder_dir.exists():
+            continue
+
+        wid = task_dir.name  # task-id is used as directory name
+
+        # Read coder_live.log if exists
+        live_log = coder_dir / 'coder_live.log'
+        if live_log.exists():
+            lines = live_log.read_text(encoding='utf-8', errors='ignore').splitlines()
+            for line in lines[-max_lines:]:
+                if line.strip():
+                    log_lines.append((wid, line))
+
+    if not log_lines:
+        return None
+
+    txt = Text()
+    txt.append(f"Worker Logs (Latest Run)\n", style='bold cyan')
+
+    theme = get_current_theme()
+    for wid, line in log_lines[-max_lines:]:
+        # Color by worker
+        color = theme.get('primary', 'cyan') if 'error' in line.lower() or 'fail' in line.lower() else theme.get('muted', 'dim')
+        txt.append(f"[{wid}] ", style=theme.get('secondary', 'blue'))
+        txt.append(line[:120] + '\n', style=color)
+
+    return Panel(txt, title=f"Worker Logs", border_style=theme.get('border', 'bright_black'))
 
 
 def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:

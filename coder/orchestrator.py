@@ -96,6 +96,65 @@ def log(msg: str) -> None:
     append_log(f"[{ts()}] {msg}")
 
 
+ERROR_LOG_FILE = 'error.log'
+
+
+def error_log_path(project_root: Path) -> Path:
+    """Return path to error.log in the project .coder directory."""
+    return project_root / '.coder' / ERROR_LOG_FILE
+
+
+def write_error_log(project_root: Path, error_type: str, message: str, context: dict | None = None) -> None:
+    """Write an error.log entry with timestamp, error type, message and context."""
+    log_path = error_log_path(project_root)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        'timestamp': ts(),
+        'type': error_type,
+        'message': message,
+        'context': context or {},
+    }
+    with open(log_path, 'a', encoding='utf-8') as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+
+
+def read_error_log(project_root: Path) -> list[dict]:
+    """Read all entries from error.log. Returns empty list if file doesn't exist."""
+    log_path = error_log_path(project_root)
+    if not log_path.exists():
+        return []
+    entries = []
+    try:
+        with open(log_path, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        entries.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        entries.append({'timestamp': ts(), 'type': 'parse_error', 'raw': line})
+    except Exception:
+        pass
+    return entries
+
+
+def clear_error_log(project_root: Path) -> bool:
+    """Delete error.log after reading. Returns True if file existed."""
+    log_path = error_log_path(project_root)
+    if log_path.exists():
+        log_path.unlink()
+        return True
+    return False
+
+
+def check_and_resolve_error_log(project_root: Path) -> list[dict]:
+    """Check for error.log on startup, return entries and clear the log."""
+    entries = read_error_log(project_root)
+    if entries:
+        clear_error_log(project_root)
+    return entries
+
+
 def bash_completion_script() -> str:
     commands = ' '.join(COMMAND_OPTIONS)
     lines = [
@@ -3500,11 +3559,27 @@ def build_boss_dispatch_prompt(
     ultra_compact: bool = False,
     minimal: bool = False,
     verifier_backlog_count: int = 0,
+    error_log_entries: list[dict] | None = None,
 ) -> str:
     boss_name = boss_identity(roles['boss'])
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
     parallel_plan = parallel_plan or {}
     parallel_enabled = bool(parallel_plan.get('enabled'))
+
+    # Error log recovery section - if there were previous errors, Boss MUST resolve them
+    error_recovery_section = ''
+    if error_log_entries:
+        lines = ['FEHLER-LOG VORHERIGER LOOPS — DU MUSST DIESE FEHLER ZUERST LÖSEN:']
+        for err in error_log_entries[-5:]:  # Last 5 errors max
+            err_type = str(err.get('type') or 'unknown')
+            err_msg = str(err.get('message') or '')
+            err_ctx = err.get('context') or {}
+            lines.append(f"  - {err_type}: {err_msg}")
+            if err_ctx.get('last_action'):
+                lines.append(f"    Letzte Aktion: {err_ctx['last_action']}")
+            if err_ctx.get('worker_id'):
+                lines.append(f"    Worker: {err_ctx['worker_id']}")
+        error_recovery_section = '\n'.join(lines) + '\n\n'
     schema = {
         "loop": step_index,
         "status": "dispatch|done|blocked",
@@ -3602,6 +3677,7 @@ def build_boss_dispatch_prompt(
             + f"PROTOKOLL-KERN:\n{protocol_section}\n\n"
             + f"WARMUP-HINWEISE:\n{warmup_section}\n\n"
             + ref_repo_line
+            + error_recovery_section
             + "JSON-REGELN:\n"
             "- kein Markdown\n"
             "- keine Prosa ausserhalb des JSON\n"
@@ -3659,7 +3735,8 @@ def build_boss_dispatch_prompt(
         + (f"REFERENZ-REPO FUER PRODUKTARBEIT:\n{ref_repo_section}\n\n" if ref_repo_section else "")
         + (repo_truth_note if ref_repo_section else "")
         + f"AGENT-HANDSHAKES:\n{warmup_section}\n\n"
-        "FORMATREGELN:\n"
+        + error_recovery_section
+        + "FORMATREGELN:\n"
         "- Ein einzelnes JSON-Objekt, sonst nichts.\n"
         "- Keine Markdown-Codeblöcke und keine Prosa außerhalb des JSON.\n\n"
         f"OFFENE PUNKTE AUS VORHERIGEN LOOPS:\n{pending_items_text(open_items)}\n\n"
@@ -5368,6 +5445,14 @@ def run(
             loop_resume_stage = loop_resume_stage_map.get(i, 'dispatch')
             loop_cached_artifacts = dict(loop_cached_artifacts_map.get(i) or {})
             open_items = loop_state.get('pending_items', []) or []
+
+            # CRITICAL: Check for error.log from previous crashes BEFORE dispatch
+            # Boss MUST resolve any previous errors before proceeding
+            error_log_entries = check_and_resolve_error_log(project_root)
+            if error_log_entries:
+                append_protocol(project_root, 'system', f'error-recovery-{i}',
+                    f'Fehler-Log gefunden mit {len(error_log_entries)} Einträgen. Boss wird zur Fehlerbehebung aufgefordert.')
+
             vq_backlog = _verifier_backlog_count(project_root)
             effective_parallel_settings = _throttled_parallel_settings(parallel_settings, vq_backlog)
             if vq_backlog > 0 and effective_parallel_settings.get('maxWorkers', 1) < parallel_settings.get('maxWorkers', 1):
@@ -5384,6 +5469,7 @@ def run(
                 warmup_profiles=warmup_profiles,
                 parallel_plan=effective_parallel_settings,
                 verifier_backlog_count=vq_backlog,
+                error_log_entries=error_log_entries if error_log_entries else None,
             )
             dispatch_prompts = [
                 dispatch_prompt,
@@ -5398,6 +5484,7 @@ def run(
                     parallel_plan=effective_parallel_settings,
                     ultra_compact=True,
                     verifier_backlog_count=vq_backlog,
+                    error_log_entries=error_log_entries if error_log_entries else None,
                 ),
                 build_boss_dispatch_prompt(
                     plan,
@@ -5410,6 +5497,7 @@ def run(
                     parallel_plan=effective_parallel_settings,
                     minimal=True,
                     verifier_backlog_count=vq_backlog,
+                    error_log_entries=error_log_entries if error_log_entries else None,
                 ),
             ]
             write_handoff(
