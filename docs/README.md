@@ -8,6 +8,7 @@ Die [README](../README.md) bleibt die Startseite des Repos, waehrend dieses Wiki
 Wenn du neu bist:
 - [Erste Schritte](manuals/GETTING_STARTED.md)
 - [Wizard-Kommandos](manuals/WIZARDS.md)
+- [Concept-Chat](manuals/CONCEPT.md) – Interaktive Projektplanung
 - [CLI-Referenz](reference/CLI.md)
 
 Wenn du den Alltag und Betrieb verstehen willst:
