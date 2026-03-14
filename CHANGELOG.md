@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.8.0
+- **Dry-Run Modus fuer Parallelmodus:** `--dry-run` CLI-Flag fuer `code` und `run` Befehle; TUI-Integration mit interaktivem Dry-Run-Prompt; Command-Palette Unterstuetzung (`code 2 parallel dry-run`); bei Dry-Run werden Datei-Aenderungen nicht tatsaechlich uebernommen, nur simuliert und als `[DRY-RUN] would create/would delete` in den Ergebnissen vermerkt; `coder_json` enthaelt `dryRun: true` Flag
+- Test-Suite von 241 → 242 Tests (1 neuer Test fuer Dry-Run-Parsing)
+
 ## v1.7.0
 - **Structured-Logging:** `append_log` unterstützt jetzt JSON-Format mit `structuredLogging` oder `jsonLogs` Config-Flag; Logs enthalten timestamp, level, message und optional context (loop, worker, task); `_get_cfg_cached()` mit Cache für Performance
 - **Metrics-Export:** Neues `coder/metrics.py` Modul mit `collect_metrics`, `export_metrics_json()` und `export_metrics_prometheus()`; exportiert Runtime-Status, Loop-Zähler, Parallel-Statistiken, Verifier-Queue; Prometheus/OpenMetrics Format mit Gauge-Metriken

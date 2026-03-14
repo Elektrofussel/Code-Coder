@@ -63,9 +63,9 @@ INLINE_AUTO_RECOVERY_LIMIT = 1
 COMMAND_OPTIONS: dict[str, list[str]] = {
     'setup': ['--wizard', '--no-strict', '-h', '--help'],
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
-    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '-h', '--help'],
-    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '-h', '--help'],
-    'recover': ['--max-loops', '--no-agents', '--no-live', '--dry-run', '-h', '--help'],
+    'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '--dry-run', '-h', '--help'],
+    'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '--dry-run', '-h', '--help'],
+    'recover': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'pause': ['--reason', '-h', '--help'],
     'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'retry': ['boss', 'coder', 'verifier', '--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
@@ -244,6 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_run.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
     s_run.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
     s_run.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
+    s_run.add_argument('--dry-run', action='store_true', help='Dry-Run: pruefe auf Konflikte ohne Aenderungen zu uebernehmen.')
 
     s_code = sub.add_parser(
         'code',
@@ -262,6 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_code.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
     s_code.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
     s_code.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
+    s_code.add_argument('--dry-run', action='store_true', help='Dry-Run: pruefe auf Konflikte ohne Aenderungen zu uebernehmen.')
 
     s_recover = sub.add_parser(
         'recover',
@@ -4184,6 +4186,7 @@ def run_parallel_coder_loop(
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None,
     parallel_settings: dict,
+    dry_run: bool = False,
 ) -> tuple[str, dict, list[dict]]:
     workers = list(parallel_settings.get('workers') or [])
     tasks = normalize_dispatch_tasks(dispatch_json, len(workers))
@@ -4265,15 +4268,23 @@ def run_parallel_coder_loop(
             coder_json['summary'] = detail
             coder_json['notes'] = detail
         elif str(coder_json.get('status') or '').lower() != 'blocked':
-            applied = apply_parallel_changes(
-                project_root,
-                Path(result.get('workspace') or project_root),
-                list(result.get('changedFiles') or []),
-                list(result.get('deletedFiles') or []),
-            )
-            result['appliedChanges'] = applied
-            # skipped_missing entries are audit-trail only; exclude from the boss/verifier change list.
-            aggregated_changes.extend([e for e in applied if not e.startswith('skipped_missing')])
+            # Dry-Run: skip actual file changes, just report what would be merged.
+            if dry_run:
+                changed = list(result.get('changedFiles') or [])
+                deleted = list(result.get('deletedFiles') or [])
+                applied = [f'[DRY-RUN] would create {rel}' for rel in changed] + [f'[DRY-RUN] would delete {rel}' for rel in deleted]
+                result['appliedChanges'] = applied
+                aggregated_changes.extend([f'[DRY-RUN] {rel}' for rel in changed])
+            else:
+                applied = apply_parallel_changes(
+                    project_root,
+                    Path(result.get('workspace') or project_root),
+                    list(result.get('changedFiles') or []),
+                    list(result.get('deletedFiles') or []),
+                )
+                result['appliedChanges'] = applied
+                # skipped_missing entries are audit-trail only; exclude from the boss/verifier change list.
+                aggregated_changes.extend([e for e in applied if not e.startswith('skipped_missing')])
             aggregated_tests.extend([str(item) for item in (coder_json.get('tests') or []) if str(item).strip()])
             merged_tasks.append(result)
         detail = {
@@ -4302,9 +4313,10 @@ def run_parallel_coder_loop(
         'status': overall_status,
         'changes': list(dict.fromkeys([item for item in aggregated_changes if item])),
         'tests': list(dict.fromkeys([item for item in aggregated_tests if item])),
-        'summary': f"Parallel-Loop mit {len(task_details)} Tasks und {len(merged_tasks)} gemergten Ergebnissen abgeschlossen.",
+        'summary': f"Parallel-Loop mit {len(task_details)} Tasks und {len(merged_tasks)} gemergten Ergebnissen abgeschlossen." + (" [DRY-RUN - keine Aenderungen uebernommen]" if dry_run else ""),
         'notes': '; '.join(summaries),
         'parallelTasks': task_details,
+        'dryRun': dry_run,
     }
     coder_raw = json.dumps(coder_json, ensure_ascii=False, indent=2)
     return coder_raw, coder_json, merged_tasks
@@ -5328,6 +5340,7 @@ def run(
     seed_loop_state: dict | None = None,
     cached_artifacts: dict | None = None,
     runtime_action_note: str = '',
+    dry_run: bool = False,
 ) -> None:
     cfg = load_cfg()
     if not cfg:
@@ -5607,6 +5620,7 @@ def run(
                         open_items,
                         warmup_profiles,
                         effective_parallel_settings,
+                        dry_run=dry_run,
                     )
                     coder_used = 'parallel'
                 else:
@@ -6348,6 +6362,7 @@ def main() -> None:
             max_parallel=a.max_parallel,
             workers=a.workers,
             worker_timeout=getattr(a, 'worker_timeout', 0),
+            dry_run=getattr(a, 'dry_run', False),
         ); return
     if a.cmd == 'code':
         run(
@@ -6361,6 +6376,7 @@ def main() -> None:
             max_parallel=a.max_parallel,
             workers=a.workers,
             worker_timeout=getattr(a, 'worker_timeout', 0),
+            dry_run=getattr(a, 'dry_run', False),
         ); return
     if a.cmd == 'recover':
         recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return

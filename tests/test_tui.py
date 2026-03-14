@@ -63,16 +63,20 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertEqual(_parse_palette_command('restart 2'), ('restart-loop', '2'))
 
     def test_parse_code_run_args_understands_warmup_modes(self) -> None:
-        self.assertEqual(_parse_code_run_args('2'), (2, 'off', False, 0, ''))
-        self.assertEqual(_parse_code_run_args('warmup 3'), (3, 'warmup', False, 0, ''))
-        self.assertEqual(_parse_code_run_args('warmup-refresh 1'), (1, 'refresh', False, 0, ''))
-        self.assertEqual(_parse_code_run_args('refresh 4'), (4, 'refresh', False, 0, ''))
+        self.assertEqual(_parse_code_run_args('2'), (2, 'off', False, 0, '', False))
+        self.assertEqual(_parse_code_run_args('warmup 3'), (3, 'warmup', False, 0, '', False))
+        self.assertEqual(_parse_code_run_args('warmup-refresh 1'), (1, 'refresh', False, 0, '', False))
+        self.assertEqual(_parse_code_run_args('refresh 4'), (4, 'refresh', False, 0, '', False))
 
     def test_parse_code_run_args_understands_parallel_options(self) -> None:
         self.assertEqual(
             _parse_code_run_args('2 parallel max-parallel=3 workers=codex,zai'),
-            (2, 'off', True, 3, 'codex,zai'),
+            (2, 'off', True, 3, 'codex,zai', False),
         )
+
+    def test_parse_code_run_args_understands_dry_run(self) -> None:
+        self.assertEqual(_parse_code_run_args('2 dry-run'), (2, 'off', False, 0, '', True))
+        self.assertEqual(_parse_code_run_args('2 parallel dryrun'), (2, 'off', True, 0, '', True))
 
     @patch('coder.tui._run_bg', return_value=('started', None))
     def test_start_code_run_uses_no_live_command(self, run_bg_mock) -> None:

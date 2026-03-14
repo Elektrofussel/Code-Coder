@@ -1515,6 +1515,7 @@ def _actions_panel() -> Panel:
     txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
     txt.append('git: setup / status / pull / commit / push / branch / history\n', style='dim')
     txt.append('parallel: per [w]/[W]/[R] Dialog oder `code ... parallel ...` via palette\n', style='dim')
+    txt.append('dry-run: `--dry-run` CLI-Flag oder `dry-run` in Palette hinzufuegen\n', style='dim')
     txt.append('benchmark: quick / full / json via palette', style='dim')
     return Panel(txt, title='Actions', border_style='bright_blue')
 
@@ -1543,12 +1544,13 @@ def _parallel_defaults() -> tuple[bool, int, str]:
     return enabled, max_parallel, workers
 
 
-def _parse_code_run_args(arg: str) -> tuple[int, str, bool, int, str]:
+def _parse_code_run_args(arg: str) -> tuple[int, str, bool, int, str, bool]:
     loops = 1
     warmup_mode = 'off'
     parallel_enabled = False
     max_parallel = 0
     workers = ''
+    dry_run = False
     for token in arg.split():
         low = token.lower()
         if low == 'warmup':
@@ -1560,6 +1562,9 @@ def _parse_code_run_args(arg: str) -> tuple[int, str, bool, int, str]:
         if low == 'parallel':
             parallel_enabled = True
             continue
+        if low == 'dry-run' or low == 'dryrun':
+            dry_run = True
+            continue
         if low.startswith('workers=') or low.startswith('pool='):
             workers = token.split('=', 1)[1].strip()
             parallel_enabled = True
@@ -1569,16 +1574,18 @@ def _parse_code_run_args(arg: str) -> tuple[int, str, bool, int, str]:
             parallel_enabled = True
             continue
         loops = int(token)
-    return loops, warmup_mode, parallel_enabled, max_parallel, workers
+    return loops, warmup_mode, parallel_enabled, max_parallel, workers, dry_run
 
 
-def _start_code_run(max_loops: int, warmup_mode: str = 'off', parallel_enabled: bool = False, max_parallel: int = 0, workers: str = '') -> tuple[str, int | None]:
+def _start_code_run(max_loops: int, warmup_mode: str = 'off', parallel_enabled: bool = False, max_parallel: int = 0, workers: str = '', dry_run: bool = False) -> tuple[str, int | None]:
     loops = max(1, max_loops)
     cmd = ['python3', '-m', 'coder.orchestrator', 'code', '--no-live', '--max-loops', str(loops)]
     if warmup_mode == 'warmup':
         cmd.append('--warmup')
     elif warmup_mode == 'refresh':
         cmd.append('--warmup-refresh')
+    if dry_run:
+        cmd.append('--dry-run')
     if parallel_enabled:
         cmd.append('--parallel')
         if max_parallel > 0:
@@ -1600,19 +1607,22 @@ def _start_benchmark(mode: str = 'quick') -> tuple[str, int | None]:
     return _run_bg(cmd, cwd=_repo_root())
 
 
-def _prompt_parallel_run(live, fd: int, old) -> tuple[bool, int, str]:
+def _prompt_parallel_run(live, fd: int, old) -> tuple[bool, int, str, bool]:
     default_enabled, default_max, default_workers = _parallel_defaults()
     raw = _prompt_line(live, fd, old, 'Parallelmodus [y/n]', 'y' if default_enabled else 'n').strip().lower()
     enabled = raw in ('y', 'yes', 'j', 'ja', '1', 'true')
     if not enabled:
-        return False, 0, ''
+        return False, 0, '', False
     workers = _prompt_line(live, fd, old, 'Worker Pool', default_workers or 'codex').strip().lower()
     raw_max = _prompt_line(live, fd, old, 'Max Parallel', str(default_max or 1)).strip()
     try:
         max_parallel = max(1, int(raw_max))
     except Exception:
         max_parallel = max(1, default_max or 1)
-    return True, max_parallel, workers
+    # Prompt for dry-run mode
+    raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
+    dry_run = raw_dry in ('y', 'yes', 'j', 'ja', '1', 'true')
+    return True, max_parallel, workers, dry_run
 
 
 def _start_resume_run(max_loops: int = 1) -> tuple[str, int | None]:
@@ -1889,10 +1899,10 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         return ('unknown git action', 1, {})
     if action == 'code':
         try:
-            loops, warmup_mode, parallel_enabled, max_parallel, workers = _parse_code_run_args(arg)
+            loops, warmup_mode, parallel_enabled, max_parallel, workers, dry_run = _parse_code_run_args(arg)
         except Exception:
             return ('invalid code arguments', 1, {})
-        m, rc = _start_code_run(loops, warmup_mode=warmup_mode, parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers)
+        m, rc = _start_code_run(loops, warmup_mode=warmup_mode, parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
         return (m, rc, {})
     if action == 'recover':
         try:
@@ -2167,10 +2177,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='code run'; last_rc=1
                         continue
-                    parallel_enabled, max_parallel, workers = _prompt_parallel_run(live, fd, old)
-                    status_msg, rc = _start_code_run(loops, parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers)
+                    parallel_enabled, max_parallel, workers, dry_run = _prompt_parallel_run(live, fd, old)
+                    status_msg, rc = _start_code_run(loops, parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
                     last_action='code run'; last_rc=0 if rc is None else rc
-                    toast_msg = f'Code run requested (loops={loops}, parallel={parallel_enabled})'; toast_ts = time.time()
+                    toast_msg = f'Code run requested (loops={loops}, parallel={parallel_enabled}, dry_run={dry_run})'; toast_ts = time.time()
                 elif ch == 'B':
                     status_msg, rc = _start_benchmark('quick')
                     last_action='benchmark quick'; last_rc=0 if rc is None else rc
@@ -2187,10 +2197,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='warmup run'; last_rc=1
                         continue
-                    parallel_enabled, max_parallel, workers = _prompt_parallel_run(live, fd, old)
-                    status_msg, rc = _start_code_run(loops, warmup_mode='warmup', parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers)
+                    parallel_enabled, max_parallel, workers, dry_run = _prompt_parallel_run(live, fd, old)
+                    status_msg, rc = _start_code_run(loops, warmup_mode='warmup', parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
                     last_action='warmup run'; last_rc=0 if rc is None else rc
-                    toast_msg = f'Warm-up run requested (loops={loops}, parallel={parallel_enabled})'; toast_ts = time.time()
+                    toast_msg = f'Warm-up run requested (loops={loops}, parallel={parallel_enabled}, dry_run={dry_run})'; toast_ts = time.time()
                 elif ch == 'R':
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Warm-up Refresh Run', '1')
                     try:
@@ -2199,10 +2209,10 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='warmup refresh run'; last_rc=1
                         continue
-                    parallel_enabled, max_parallel, workers = _prompt_parallel_run(live, fd, old)
-                    status_msg, rc = _start_code_run(loops, warmup_mode='refresh', parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers)
+                    parallel_enabled, max_parallel, workers, dry_run = _prompt_parallel_run(live, fd, old)
+                    status_msg, rc = _start_code_run(loops, warmup_mode='refresh', parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
                     last_action='warmup refresh run'; last_rc=0 if rc is None else rc
-                    toast_msg = f'Warm-up refresh run requested (loops={loops}, parallel={parallel_enabled})'; toast_ts = time.time()
+                    toast_msg = f'Warm-up refresh run requested (loops={loops}, parallel={parallel_enabled}, dry_run={dry_run})'; toast_ts = time.time()
                 elif ch == 'P':
                     reason = _prompt_line(live, fd, old, 'Pause-Grund (optional)', '')
                     status_msg, rc = _request_pause_run(reason)
