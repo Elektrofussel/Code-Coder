@@ -3917,20 +3917,40 @@ def build_api_coder_prompt(
     return ''.join(parts)
 
 
-def apply_structured_changes_to_workspace(workspace: Path, coder_json: dict | None) -> list[str]:
+def apply_structured_changes_to_workspace(workspace: Path, project_root: Path, coder_json: dict | None) -> list[str]:
     """Apply structured coder changes to a specific workspace (used for parallel worker workspaces)."""
     if not isinstance(coder_json, dict):
         return []
 
     applied: list[str] = []
-    skipped: list[str] = []
+
+    # Helper to convert absolute paths to workspace-relative paths
+    def to_workspace_path(raw_path: str) -> str:
+        raw = str(raw_path).strip()
+        if not raw:
+            return ''
+        # If it's an absolute path, try to make it relative to project_root
+        if Path(raw).is_absolute():
+            try:
+                p = Path(raw)
+                # Try to make it relative to workspace
+                if p.is_relative_to(workspace):
+                    return str(p.relative_to(workspace))
+                # Try to make it relative to project_root
+                if p.is_relative_to(project_root):
+                    return str(p.relative_to(project_root))
+            except ValueError:
+                pass
+        return raw
 
     # Handle mkdirs
     for raw_dir in coder_json.get('mkdirs') or []:
         try:
-            path = workspace / raw_dir
-            path.mkdir(parents=True, exist_ok=True)
-            applied.append(f'created {raw_dir}/')
+            rel_path = to_workspace_path(raw_dir)
+            if rel_path:
+                path = workspace / rel_path
+                path.mkdir(parents=True, exist_ok=True)
+                applied.append(f'created {rel_path}/')
         except Exception:
             pass
 
@@ -3939,7 +3959,10 @@ def apply_structured_changes_to_workspace(workspace: Path, coder_json: dict | No
         if not isinstance(item, dict):
             continue
         try:
-            rel_path = str(item.get('path') or '')
+            raw_path = str(item.get('path') or '')
+            if not raw_path:
+                continue
+            rel_path = to_workspace_path(raw_path)
             if not rel_path:
                 continue
             path = workspace / rel_path
@@ -3954,7 +3977,7 @@ def apply_structured_changes_to_workspace(workspace: Path, coder_json: dict | No
     # Handle file_deletes
     for raw_file in coder_json.get('file_deletes') or []:
         try:
-            rel_path = str(raw_file)
+            rel_path = to_workspace_path(raw_file)
             if not rel_path:
                 continue
             path = workspace / rel_path
@@ -4326,7 +4349,7 @@ def run_parallel_coder_loop(
             # Apply structured changes to worker workspace BEFORE collecting changes
             # This ensures file_writes from API-based coders are actually written to the workspace
             workspace = Path(result.get('workspace') or project_root)
-            structured_applied = apply_structured_changes_to_workspace(workspace, coder_json)
+            structured_applied = apply_structured_changes_to_workspace(workspace, project_root, coder_json)
             # Now collect changes (including the newly written files)
             if not dry_run:
                 # Re-collect workspace changes after applying structured changes
