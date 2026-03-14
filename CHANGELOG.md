@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.11.0
+- **Parallel Structured Changes Fix:** `apply_structured_changes_to_workspace()` wendet strukturierte JSON-Aenderungen (file_writes, file_deletes) im Worker-Workspace an, bevor Aenderungen gesammelt werden; behebt Problem wo API-basierte Coder (MiniMax, z.ai) keine Dateien im Workspace erstellt haben
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.10.0
 - **Erweiterte Agent-Rollen:** MiniMax kann jetzt als Coder und Verifier eingesetzt werden; z.ai kann jetzt als Coder und Verifier eingesetzt werden; Wizard zeigt beide Agenten fuer beide Rollen an
 - Test-Suite von 242 Tests (unveraendert, alle gruen)

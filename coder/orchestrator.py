@@ -24,6 +24,7 @@ from .provider_matrix import (
 from .parallel import (
     apply_parallel_changes,
     cleanup_parallel_runs,
+    collect_workspace_changes,
     detect_parallel_conflicts,
     detect_verifier_conflicts,
     normalize_dispatch_tasks,
@@ -3916,6 +3917,58 @@ def build_api_coder_prompt(
     return ''.join(parts)
 
 
+def apply_structured_changes_to_workspace(workspace: Path, coder_json: dict | None) -> list[str]:
+    """Apply structured coder changes to a specific workspace (used for parallel worker workspaces)."""
+    if not isinstance(coder_json, dict):
+        return []
+
+    applied: list[str] = []
+    skipped: list[str] = []
+
+    # Handle mkdirs
+    for raw_dir in coder_json.get('mkdirs') or []:
+        try:
+            path = workspace / raw_dir
+            path.mkdir(parents=True, exist_ok=True)
+            applied.append(f'created {raw_dir}/')
+        except Exception:
+            pass
+
+    # Handle file_writes
+    for item in coder_json.get('file_writes') or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            rel_path = str(item.get('path') or '')
+            if not rel_path:
+                continue
+            path = workspace / rel_path
+            content = str(item.get('content') or '')
+            existed = path.exists()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding='utf-8')
+            applied.append(f'{"modified" if existed else "created"} {rel_path}')
+        except Exception:
+            pass
+
+    # Handle file_deletes
+    for raw_file in coder_json.get('file_deletes') or []:
+        try:
+            rel_path = str(raw_file)
+            if not rel_path:
+                continue
+            path = workspace / rel_path
+            if path.exists() and path.is_file():
+                path.unlink()
+                applied.append(f'deleted {rel_path}')
+            else:
+                applied.append(f'skipped_missing {rel_path}')
+        except Exception:
+            pass
+
+    return applied
+
+
 def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) -> list[str]:
     if not isinstance(coder_json, dict):
         return []
@@ -4270,6 +4323,17 @@ def run_parallel_coder_loop(
             coder_json['summary'] = detail
             coder_json['notes'] = detail
         elif str(coder_json.get('status') or '').lower() != 'blocked':
+            # Apply structured changes to worker workspace BEFORE collecting changes
+            # This ensures file_writes from API-based coders are actually written to the workspace
+            workspace = Path(result.get('workspace') or project_root)
+            structured_applied = apply_structured_changes_to_workspace(workspace, coder_json)
+            # Now collect changes (including the newly written files)
+            if not dry_run:
+                # Re-collect workspace changes after applying structured changes
+                changes = collect_workspace_changes(project_root, workspace)
+                result['changedFiles'] = changes['changed']
+                result['deletedFiles'] = changes['deleted']
+
             # Dry-Run: skip actual file changes, just report what would be merged.
             if dry_run:
                 changed = list(result.get('changedFiles') or [])
