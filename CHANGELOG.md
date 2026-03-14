@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.12.0
+- **Konzept-Plugin:** `coder concept` Kommando startet interaktiven Konzept-Chat mit dem Boss; TUI-Unterstuetzung via `concept` Palette-Kommando; Boss fragt Projektname, Ziel, Technologie-Stack, existierende Repos, Anforderungen, Tests, potenzielle Probleme; am Ende kann Projekt.md erstellt werden; optional kann das Projekt direkt umgesetzt werden
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.11.0
 - **Parallel Structured Changes Fix:** `apply_structured_changes_to_workspace()` wendet strukturierte JSON-Aenderungen (file_writes, file_deletes) im Worker-Workspace an, bevor Aenderungen gesammelt werden; behebt Problem wo API-basierte Coder (MiniMax, z.ai) keine Dateien im Workspace erstellt haben
 - Test-Suite von 242 Tests (unveraendert, alle gruen)

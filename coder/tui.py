@@ -1820,7 +1820,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     if action == 'cancel':
         return ('palette cancelled', None, {})
     if action == 'help':
-        return ('commands: setup,init,code [loops|warmup|warmup-refresh|parallel|max-parallel=N|workers=a,b],benchmark [quick|full],pause [reason],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
+        return ('commands: setup,init,code [loops|warmup|warmup-refresh|parallel|max-parallel=N|workers=a,b],concept,benchmark [quick|full],pause [reason],recover [loops],resume [loops],retry boss|coder|verifier [loop],restart-loop [loop],warmup [loops],warmup-refresh [loops],config,update,uninstall,doctor,status,attach,boss,stop,git setup|status|pull|commit|push|branch|history,page summary|live|review,focus boss|coder|verifier|protocol|all,tail N,refresh S,theme dark|light,view human|raw', None, {})
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
@@ -1873,6 +1873,9 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
         return (*_run_interactive(live, fd, old, ['tmux', 'attach', '-t', 'coder-boss'], pause_after=False, title='Boss Attach'), {})
     if action == 'boss':
         m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'boss', '--no-attach'], cwd=_repo_root())
+        return (m, rc, {})
+    if action == 'concept':
+        m, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'concept'], cwd=_repo_root())
         return (m, rc, {})
     if action == 'stop':
         rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'stop'], cwd=_repo_root())

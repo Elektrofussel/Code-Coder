@@ -356,6 +356,14 @@ def build_parser() -> argparse.ArgumentParser:
     s_boss.add_argument('--no-attach', action='store_true', help='Starte die Boss-Session nur im Hintergrund, ohne tmux-Attach.')
     sub.add_parser('attach', help='Haengt sich an eine laufende Boss-tmux-Session an.', description='Haengt sich an eine laufende Boss-tmux-Session an.')
     sub.add_parser('stop', help='Stoppt den aktuellen Code-Lauf und die Boss-tmux-Session.', description='Stoppt den aktuellen Code-Lauf, bereinigt Orphan-Agenten und beendet optional die Boss-tmux-Session.')
+
+    s_concept = sub.add_parser(
+        'concept',
+        help='Startet einen interaktiven Konzept-Chat zur Projektplanung.',
+        description='Startet einen interaktiven Chat mit dem Boss, um ein neues Projekt zu konzeptionieren. Fragt alle relevanten Informationen ab und erstellt optional eine Projekt.md.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_concept.add_argument('--project-root', default=None, help='Optionaler Pfad zum Projekt-Workspace.')
     sub.add_parser('status', help='Zeigt den gespeicherten Session- und Projektstatus an.', description='Zeigt den gespeicherten Session- und Projektstatus an.')
     sub.add_parser('version', help='Zeigt den aktuell installierten Commit an.', description='Zeigt den aktuell installierten Commit an.')
 
@@ -5246,6 +5254,179 @@ def boss_stop() -> None:
     subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
 
 
+def concept_chat(project_root: Path | None = None) -> None:
+    """Start an interactive concept chat with the Boss to design a new project."""
+    cfg = load_cfg()
+    if not cfg:
+        raise SystemExit('Bitte zuerst: coder setup --wizard')
+
+    # Determine project root
+    if project_root is None:
+        project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+
+    roles = cfg.get('roles', {})
+    boss_agent = agent_from_cfg(cfg, 'boss', project_root)
+
+    # Create concept session directory
+    concept_dir = project_root / '.coder' / 'concept'
+    concept_dir.mkdir(parents=True, exist_ok=True)
+
+    # Build the concept chat system prompt
+    concept_system_prompt = """Du bist der **Projekt-Architekt** und hilfst bei der Konzeptionierung eines neuen Projekts.
+
+Deine Aufgabe ist es, durch gezielte Fragen ein neues Projekt zu erfassen und zu konzeptionieren.
+
+## Fragen die du stellen SOLLST:
+
+1. **Grundlegendes:**
+   - Wie heißt das Projekt?
+   - Was ist das Hauptziel des Projekts?
+   - Wer sind die Zielnutzer?
+
+2. **Technisches:**
+   - Welche Programmiersprache(n)?
+   - Gibt es ein existierendes Git-Repo?
+   - Soll es eine Erweiterung zu einem bestehenden Projekt sein?
+   - Wenn ja, zu welchem?
+
+3. **Anforderungen:**
+   - Was sind die Must-Have Features?
+   - Was sind Nice-to-Have Features?
+   - Welche externen Abhängigkeiten werden benötigt?
+
+4. **Qualität:**
+   - Wie soll getestet werden?
+   - Gibt es Coding-Standards?
+   - Was ist bei der Dokumentation zu beachten?
+
+5. **Einschränkungen:**
+   - Gibt es Budget- oder Zeitbeschränkungen?
+   - Welche Plattformen sollen unterstützt werden?
+   - Gibt es Sicherheitsanforderungen?
+
+6. **Risiken:**
+   - Fallen dir potenzielle Probleme oder Schwierigkeiten ein?
+   - Welche technischen Herausforderungen siehst du?
+
+## Dein Verhalten:
+- Stelle NUR OFFENE Fragen (keine Ja/Nein Fragen)
+- Führe aktiv Ideen und Vorschläge ein
+- Höre AKTIV zu und paraphrasiere das Gesagte
+- Sei kritisch bei unklaren Anforderungen
+- Sage NICHT direkt was zu tun ist - FRAGE nach!
+
+## Am Ende:
+- Fasse alle Informationen zusammen
+- Erstelle eine strukturierte Projektbeschreibung
+- Frage ob die Zusammenfassung passt
+- Frage ob das Projekt direkt umgesetzt werden soll
+- Wenn ja, erstelle eine Projekt.md Datei"""
+
+    # Write the concept prompt
+    prompt_path = concept_dir / 'concept_prompt.md'
+    prompt_path.write_text(concept_system_prompt, encoding='utf-8')
+
+    # Create the handoff file for the boss
+    handoff_content = """# Konzept-Chat: Neues Projekt planen
+
+Du bist der Projekt-Architekt. Führe ein Gespräch mit dem Benutzer um ein neues Projekt zu konzeptionieren.
+
+Stelle Fragen um alle wichtigen Informationen zu sammeln:
+- Projektname und -ziel
+- Technologie-Stack
+- Existierende Projekte/Repos
+- Anforderungen und Wünsche
+- Test-Strategie
+- Potenzielle Probleme
+
+Am Ende:
+1. Fasse alles zusammen
+2. Frage ob eine Projekt.md erstellt werden soll
+3. Falls gewünscht, erstelle die Projekt.md
+
+Start das Gespräch mit einer Begrüßung und der ersten Frage!
+"""
+
+    handoff_path = concept_dir / 'BOSS_ROLE.md'
+    handoff_path.write_text(handoff_content, encoding='utf-8')
+
+    # Get the workspace path for the concept session
+    workspace_dir = Path('/tmp/concept-workspace')
+    workspace_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create the LIVE_CODE_INSTRUCTION file
+    live_instruction = workspace_dir / 'Coder' / 'LIVE_CODE_INSTRUCTION.md'
+    live_instruction.parent.mkdir(parents=True, exist_ok=True)
+    live_instruction.write_text(handoff_content, encoding='utf-8')
+
+    # Also create Verifier directory
+    (workspace_dir / 'Verifier').mkdir(parents=True, exist_ok=True)
+
+    print("=" * 60)
+    print("KONZEPT-CHAT gestartet")
+    print("=" * 60)
+    print(f"Workspace: {workspace_dir}")
+    print(f"Rollendatei: {handoff_path}")
+    print()
+    print("Der Boss wird gleich ein Gespräch starten...")
+    print("Drücke Strg+C um das Gespräch zu beenden.")
+    print("=" * 60)
+
+    # Run the boss in live mode
+    from .adapters import run_agent
+    from .ui import HAS_RICH
+
+    if HAS_RICH:
+        from rich.console import Console
+        console = Console()
+        console.print(f"\n[bold green]Starte Konzept-Chat...[/bold green]\n")
+
+    # Run the boss agent
+    try:
+        run_agent(
+            boss_agent,
+            str(handoff_content),
+            project_root=workspace_dir,
+        )
+    except KeyboardInterrupt:
+        print("\n\nKonzept-Chat beendet.")
+        print(f"\nFalls eine Projekt.md erstellt wurde, findest du sie unter:")
+        print(f"  {workspace_dir}/Projekt.md")
+        return
+
+    # Check if a Projekt.md was created
+    projekt_md = workspace_dir / 'Projekt.md'
+    if projekt_md.exists():
+        print("\n" + "=" * 60)
+        print("Projekt.md wurde erstellt!")
+        print("=" * 60)
+        print(f"\nInhalt:")
+        print("-" * 40)
+        print(projekt_md.read_text(encoding='utf-8'))
+        print("-" * 40)
+
+        # Ask if user wants to implement the project
+        if HAS_RICH:
+            from rich.prompt import Confirm
+            implement = Confirm.ask("\n[S] Das Projekt jetzt umsetzen?")
+        else:
+            answer = input("\nDas Projekt jetzt umsetzen? [j/N]: ").strip().lower()
+            implement = answer in ('j', 'ja', 'y', 'yes')
+
+        if implement:
+            print("\nStarte Code-Coder für das neue Projekt...")
+            # Run the coder with the new project
+            run(
+                project_file=str(projekt_md),
+                max_loops=1,
+                no_agents=False,
+                live=True,
+            )
+    else:
+        print("\nKeine Projekt.md gefunden.")
+        print(f"Workspace: {workspace_dir}")
+
+
 def stop() -> None:
     cfg = load_cfg()
     project_root = Path(
@@ -6505,6 +6686,8 @@ def main() -> None:
         restart_loop_run(a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'boss':
         cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
+    if a.cmd == 'concept':
+        cfg = load_cfg(); pr = Path(a.project_root or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve() if cfg else Path('/root'); concept_chat(pr); return
     if a.cmd == 'attach':
         boss_attach(); return
     if a.cmd == 'stop':
