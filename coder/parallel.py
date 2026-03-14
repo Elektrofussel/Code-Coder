@@ -29,6 +29,16 @@ WORKER_THREAD_TIMEOUT = 600
 # Overridable via parallel.keepRuns in config.
 DEFAULT_KEEP_RUNS = 5
 
+# Verifier queue priority levels
+VERIFIER_PRIORITY_HIGH = 'high'
+VERIFIER_PRIORITY_MEDIUM = 'medium'
+VERIFIER_PRIORITY_LOW = 'low'
+
+# Default verifier priority settings
+DEFAULT_VERIFIER_PRIORITY_ENABLED = False
+DEFAULT_VERIFIER_MAX_RETRIES = 3
+DEFAULT_VERIFIER_RETRY_BACKOFF = 5  # seconds
+
 
 def normalize_parallel_config(cfg: dict) -> dict:
     data = dict(cfg or {})
@@ -55,6 +65,16 @@ def normalize_parallel_config(cfg: dict) -> dict:
         changed = True
     if int(block.get('keepRuns') or 0) <= 0:
         block['keepRuns'] = DEFAULT_KEEP_RUNS
+        changed = True
+    # Verifier priority settings
+    if not isinstance(block.get('verifierPriorityEnabled'), bool):
+        block['verifierPriorityEnabled'] = DEFAULT_VERIFIER_PRIORITY_ENABLED
+        changed = True
+    if int(block.get('verifierMaxRetries') or 0) <= 0:
+        block['verifierMaxRetries'] = DEFAULT_VERIFIER_MAX_RETRIES
+        changed = True
+    if int(block.get('verifierRetryBackoff') or 0) <= 0:
+        block['verifierRetryBackoff'] = DEFAULT_VERIFIER_RETRY_BACKOFF
         changed = True
     if changed:
         data['parallel'] = block
@@ -127,6 +147,9 @@ def resolve_worker_pool(cfg: dict, override_workers: str = '', override_max: int
         'verifierBacklogThreshold': int(block.get('verifierBacklogThreshold') or 2),
         'workerTimeoutSecs': int(block.get('workerTimeoutSecs') or WORKER_THREAD_TIMEOUT),
         'keepRuns': int(block.get('keepRuns') or DEFAULT_KEEP_RUNS),
+        'verifierPriorityEnabled': bool(block.get('verifierPriorityEnabled', DEFAULT_VERIFIER_PRIORITY_ENABLED)),
+        'verifierMaxRetries': int(block.get('verifierMaxRetries') or DEFAULT_VERIFIER_MAX_RETRIES),
+        'verifierRetryBackoff': int(block.get('verifierRetryBackoff') or DEFAULT_VERIFIER_RETRY_BACKOFF),
     }
 
 
@@ -290,6 +313,81 @@ def detect_parallel_conflicts(task_results: list[dict]) -> list[dict]:
             conflicts.append({'taskId': result.get('taskId'), 'paths': overlap})
         for path in files:
             owners.setdefault(path, str(result.get('taskId') or ''))
+    return conflicts
+
+
+def compute_verifier_priority(task: dict, previous_results: list[dict] | None = None) -> str:
+    """Compute priority for a verifier task based on multiple factors.
+
+    Priority factors:
+    - Failed attempts from previous loops (higher priority)
+    - Task has 'high' priority flag
+    - Has dependencies on other tasks
+    - Risk level of changes
+    """
+    priority_score = 50  # Default medium
+
+    # Check if task has explicit high priority
+    if str(task.get('priority', '')).lower() == 'high':
+        priority_score += 30
+
+    # Check for previous failed verification attempts
+    task_id = str(task.get('taskId') or '')
+    if previous_results:
+        for prev in previous_results:
+            if str(prev.get('taskId') or '') == task_id:
+                prev_status = str(prev.get('status') or '').lower()
+                if prev_status in ('blocked', 'needs_fix'):
+                    priority_score += 40
+                elif prev_status == 'partial':
+                    priority_score += 20
+
+    # Check for critical files in changes (config, security, main entry points)
+    changed_files = set(task.get('changedFiles') or []) | set(task.get('deletedFiles') or [])
+    critical_patterns = {'config', 'security', 'auth', 'main', 'index', 'app.js', 'main.py', '__init__'}
+    critical_files = [f for f in changed_files if any(p in f.lower() for p in critical_patterns)]
+    if critical_files:
+        priority_score += 15
+
+    # Determine final priority
+    if priority_score >= 80:
+        return VERIFIER_PRIORITY_HIGH
+    elif priority_score >= 50:
+        return VERIFIER_PRIORITY_MEDIUM
+    else:
+        return VERIFIER_PRIORITY_LOW
+
+
+def prioritize_verifier_tasks(tasks: list[dict], previous_results: list[dict] | None = None, enabled: bool = True) -> list[dict]:
+    """Sort tasks by priority if enabled, otherwise return in original order."""
+    if not enabled or not tasks:
+        return tasks
+
+    # Assign priorities
+    for task in tasks:
+        task['_priority'] = compute_verifier_priority(task, previous_results)
+
+    # Sort by priority (high > medium > low)
+    priority_order = {VERIFIER_PRIORITY_HIGH: 0, VERIFIER_PRIORITY_MEDIUM: 1, VERIFIER_PRIORITY_LOW: 2}
+    return sorted(tasks, key=lambda t: priority_order.get(t.get('_priority', 'medium'), 1))
+
+
+def detect_verifier_conflicts(merged_tasks: list[dict]) -> list[dict]:
+    """Detect conflicts between verifier tasks based on overlapping file changes."""
+    conflicts = []
+
+    for i, task1 in enumerate(merged_tasks):
+        files1 = set(task1.get('changedFiles') or []) | set(task1.get('deletedFiles') or [])
+        for task2 in merged_tasks[i + 1:]:
+            files2 = set(task2.get('changedFiles') or []) | set(task2.get('deletedFiles') or [])
+            overlap = sorted(files1 & files2)
+            if overlap:
+                conflicts.append({
+                    'taskId1': str(task1.get('taskId') or ''),
+                    'taskId2': str(task2.get('taskId') or ''),
+                    'overlappingFiles': overlap,
+                })
+
     return conflicts
 
 

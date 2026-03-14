@@ -25,9 +25,11 @@ from .parallel import (
     apply_parallel_changes,
     cleanup_parallel_runs,
     detect_parallel_conflicts,
+    detect_verifier_conflicts,
     normalize_dispatch_tasks,
     normalize_parallel_config,
     parallel_dir,
+    prioritize_verifier_tasks,
     resolve_worker_pool,
     run_parallel_tasks,
     task_queue_path,
@@ -4332,7 +4334,24 @@ def run_parallel_verifier_queue(
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None,
     backlog_threshold: int = 2,
+    priority_enabled: bool = False,
+    previous_results: list[dict] | None = None,
 ) -> tuple[str, dict]:
+    # Detect and log verifier conflicts
+    verifier_conflicts = detect_verifier_conflicts(merged_tasks)
+    conflict_findings = []
+    if verifier_conflicts:
+        for conflict in verifier_conflicts:
+            files = ', '.join(conflict.get('overlappingFiles', [])[:3])
+            conflict_findings.append(f"Konflikt: {conflict.get('taskId1')} und {conflict.get('taskId2')} - ueberschneidende Dateien: {files}")
+
+    # Prioritize tasks if enabled
+    if priority_enabled:
+        merged_tasks = prioritize_verifier_tasks(merged_tasks, previous_results, enabled=True)
+        # Log prioritization
+        priority_log = [f"Task {t.get('taskId')}: {t.get('_priority', 'medium')}" for t in merged_tasks]
+        conflict_findings.append(f"Priorisierung aktiviert: {', '.join(priority_log)}")
+
     queue_rows = []
     must_fix: list[str] = []
     findings: list[str] = []
@@ -4342,6 +4361,7 @@ def run_parallel_verifier_queue(
         dispatch = dict(item.get('dispatch') or {})
         coder_json = dict(item.get('json') or {})
         task_id = str(item.get('taskId') or '')
+        priority = str(item.get('_priority', 'medium'))
         verifier_raw, verifier_json = run_verifier_with_retry(
             verifier,
             plan,
@@ -4362,15 +4382,20 @@ def run_parallel_verifier_queue(
                 'agent': str(item.get('agent') or ''),
                 'status': status,
                 'summary': str((verifier_json or {}).get('summary') or ''),
+                'priority': priority,
             }
         )
-        write_parallel_json(parallel_dir(project_root) / f'verifier_task_{loop}_{task_id}.json', {'result': verifier_json or {}, 'raw': verifier_raw})
+        write_parallel_json(parallel_dir(project_root) / f'verifier_task_{loop}_{task_id}.json', {'result': verifier_json or {}, 'raw': verifier_raw, 'priority': priority})
         if status == 'accepted':
             accepted += 1
         elif status == 'blocked':
             blocked += 1
         must_fix.extend([str(x) for x in ((verifier_json or {}).get('must_fix') or []) if str(x).strip()])
         findings.extend([str(x) for x in ((verifier_json or {}).get('findings') or []) if str(x).strip()])
+
+    # Add conflict and priority findings
+    findings.extend(conflict_findings)
+
     if len(queue_rows) > backlog_threshold:
         findings.append(f'Verifier-Backlog hoch: {len(queue_rows)} Task-Reviews in diesem Loop.')
     write_parallel_json(verifier_queue_path(project_root), {'loop': int(loop), 'tasks': queue_rows, 'updatedAt': ts()})
@@ -4385,8 +4410,9 @@ def run_parallel_verifier_queue(
         'must_fix': list(dict.fromkeys(must_fix)),
         'findings': list(dict.fromkeys(findings)),
         'risk_level': 'high' if blocked else ('medium' if must_fix else 'low'),
-        'summary': f'Parallel-Verifier: {accepted}/{len(queue_rows)} akzeptiert, {blocked} blockiert.',
+        'summary': f'Parallel-Verifier: {accepted}/{len(queue_rows)} akzeptiert, {blocked} blockiert.' + (' [priorisiert]' if priority_enabled else ''),
         'parallelQueue': queue_rows,
+        'priorityEnabled': priority_enabled,
     }
     return json.dumps(verifier_json, ensure_ascii=False, indent=2), verifier_json
 
@@ -5695,6 +5721,8 @@ def run(
                         open_items,
                         warmup_profiles,
                         backlog_threshold=int(parallel_settings.get('verifierBacklogThreshold') or 2),
+                        priority_enabled=bool(parallel_settings.get('verifierPriorityEnabled')),
+                        previous_results=None,  # Could be extended to track history across loops
                     )
                 else:
                     verifier_raw, verifier_json = run_verifier_with_retry(

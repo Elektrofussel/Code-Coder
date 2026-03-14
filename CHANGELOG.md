@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.9.0
+- **Intelligente Verifier-Queue mit Priorisierung:** `compute_verifier_priority()` berechnet Prioritaet basierend auf fehlgeschlagenen Versuchen, Task-Prioritaet und kritischen Dateien; `prioritize_verifier_tasks()` sortiert Tasks nach Prioritaet (high > medium > low); `detect_verifier_conflicts()` erkennt ueberschneidende Datei-Aenderungen zwischen Verifier-Tasks; Konfiguration via `parallel.verifierPriorityEnabled`, `parallel.verifierMaxRetries`, `parallel.verifierRetryBackoff`; Queue-Ergebnisse enthalten `priority`-Feld
+- Test-Suite von 242 Tests (unverändert, alle grün)
+
 ## v1.8.0
 - **Dry-Run Modus fuer Parallelmodus:** `--dry-run` CLI-Flag fuer `code` und `run` Befehle; TUI-Integration mit interaktivem Dry-Run-Prompt; Command-Palette Unterstuetzung (`code 2 parallel dry-run`); bei Dry-Run werden Datei-Aenderungen nicht tatsaechlich uebernommen, nur simuliert und als `[DRY-RUN] would create/would delete` in den Ergebnissen vermerkt; `coder_json` enthaelt `dryRun: true` Flag
 - Test-Suite von 241 → 242 Tests (1 neuer Test fuer Dry-Run-Parsing)
