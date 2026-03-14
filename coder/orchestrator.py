@@ -5386,7 +5386,7 @@ Start das Gespräch mit einer Begrüßung und der ersten Frage!
         run_agent(
             boss_agent,
             str(handoff_content),
-            project_root=workspace_dir,
+            workdir=workspace_dir,
         )
     except KeyboardInterrupt:
         print("\n\nKonzept-Chat beendet.")
