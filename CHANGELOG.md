@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.14.0
+- **TUI Parallel Coder Taste:** Neue [O] Taste fuer Parallel Code Run mit interaktivem Worker-Dialog; aktualisierte Help und Footer mit allen Tastenkuerzeln
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.13.0
 - **TUI Tastenbelegung:** Neue [K] Taste fuer Konzept-Chat; uebersichtliche Help-Anzeige mit allen Tastenkuerzeln; kompakterer Footer mit Tastenbelegung; Tasten: g=setup, i=init, c=config, u=update, n=uninstall, K=concept, w=code, W=warmup, R=warmup-refresh, B/F=benchmark, P=pause, E/e=recover/resume, y=retry, l=restart-loop, a=attach, b=boss-start, x=stop, d=doctor, s=status, G=git, t=theme, v=view, p/Tab=page, q=quit
 - Test-Suite von 242 Tests (unveraendert, alle gruen)

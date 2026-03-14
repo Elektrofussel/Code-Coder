@@ -1022,7 +1022,7 @@ def _help_panel() -> Panel:
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
     txt.append('- g setup  i init  c config  u update  n uninstall\n')
-    txt.append('- w code-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
+    txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
     txt.append('- d doctor  s status  G git menu\n')
@@ -1036,7 +1036,7 @@ def _help_panel() -> Panel:
 
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
-    line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git', style='bold')
+    line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git', style='bold')
     line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
@@ -2177,6 +2177,23 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                     status_msg, rc = _start_benchmark('quick')
                     last_action='benchmark quick'; last_rc=0 if rc is None else rc
                     toast_msg = 'Benchmark quick requested'; toast_ts = time.time()
+                elif ch == 'O':
+                    # Parallel Code Run - quick start with defaults
+                    raw = _prompt_line(live, fd, old, 'Max loops', '1')
+                    try:
+                        loops = max(1, int(raw))
+                    except Exception:
+                        status_msg = 'ungueltige loop-Anzahl'
+                        last_action='parallel run'; last_rc=1
+                        continue
+                    parallel_enabled, max_parallel, workers, dry_run = _prompt_parallel_run(live, fd, old)
+                    if not parallel_enabled:
+                        status_msg = 'Parallel abgebrochen'
+                        last_action='parallel run'; last_rc=0
+                    else:
+                        status_msg, rc = _start_code_run(loops, parallel_enabled=True, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
+                        last_action='parallel run'; last_rc=0 if rc is None else rc
+                        toast_msg = f'Parallel run (loops={loops}, workers={workers})'; toast_ts = time.time()
                 elif ch == 'F':
                     status_msg, rc = _start_benchmark('full')
                     last_action='benchmark full'; last_rc=0 if rc is None else rc
