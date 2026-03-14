@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.10.0
+- **Erweiterte Agent-Rollen:** MiniMax kann jetzt als Coder und Verifier eingesetzt werden; z.ai kann jetzt als Coder und Verifier eingesetzt werden; Wizard zeigt beide Agenten fuer beide Rollen an
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.9.0
 - **Intelligente Verifier-Queue mit Priorisierung:** `compute_verifier_priority()` berechnet Prioritaet basierend auf fehlgeschlagenen Versuchen, Task-Prioritaet und kritischen Dateien; `prioritize_verifier_tasks()` sortiert Tasks nach Prioritaet (high > medium > low); `detect_verifier_conflicts()` erkennt ueberschneidende Datei-Aenderungen zwischen Verifier-Tasks; Konfiguration via `parallel.verifierPriorityEnabled`, `parallel.verifierMaxRetries`, `parallel.verifierRetryBackoff`; Queue-Ergebnisse enthalten `priority`-Feld
 - Test-Suite von 242 Tests (unverändert, alle grün)

@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git -C /home/claude/Code-Coder diff HEAD --stat)"
+    ]
+  }
+}
