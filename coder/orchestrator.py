@@ -4000,7 +4000,14 @@ def apply_structured_changes_to_workspace(workspace: Path, project_root: Path, c
     return applied
 
 
-def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) -> list[str]:
+def apply_structured_coder_changes(project_root: Path, coder_json: dict | None, is_workspace: bool = False) -> list[str]:
+    """Apply structured coder changes to project_root or worker workspace.
+
+    Args:
+        project_root: Target directory for changes (project root or worker workspace)
+        coder_json: Coder result JSON with file_writes, mkdirs, etc.
+        is_workspace: If True, also accept absolute paths and convert to workspace-relative
+    """
     if not isinstance(coder_json, dict):
         return []
 
@@ -4010,8 +4017,28 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
         coder_json.get(key) for key in ('mkdirs', 'file_writes', 'file_patches', 'file_appends', 'file_deletes')
     )
 
+    # Helper to convert absolute paths to workspace-relative when is_workspace=True
+    def _resolve_for_workspace(raw_path: str) -> tuple[Path | None, str]:
+        if not is_workspace:
+            return _resolve_allowed_change_path(project_root, raw_path)
+        # For workspace, handle absolute paths from API-based coders
+        path_str = str(raw_path).strip()
+        if not path_str:
+            return None, ''
+        p = Path(path_str)
+        if p.is_absolute():
+            try:
+                # Try to make it relative to project_root
+                if p.is_relative_to(project_root):
+                    rel = str(p.relative_to(project_root))
+                    return project_root / rel, rel
+            except ValueError:
+                pass
+        # Fall back to normal resolution
+        return _resolve_allowed_change_path(project_root, raw_path)
+
     for raw_dir in coder_json.get('mkdirs') or []:
-        path, rel = _resolve_allowed_change_path(project_root, str(raw_dir))
+        path, rel = _resolve_for_workspace(str(raw_dir))
         if not path:
             if rel:
                 skipped.append(rel)
@@ -4022,7 +4049,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     for item in coder_json.get('file_writes') or []:
         if not isinstance(item, dict):
             continue
-        path, rel = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
+        path, rel = _resolve_for_workspace(str(item.get('path') or ''))
         if not path:
             if item.get('path'):
                 skipped.append(str(item.get('path')))
@@ -4036,7 +4063,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     for item in coder_json.get('file_patches') or []:
         if not isinstance(item, dict):
             continue
-        path, rel = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
+        path, rel = _resolve_for_workspace(str(item.get('path') or ''))
         if not path:
             if item.get('path'):
                 skipped.append(str(item.get('path')))
@@ -4063,7 +4090,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
     for item in coder_json.get('file_appends') or []:
         if not isinstance(item, dict):
             continue
-        path, rel = _resolve_allowed_change_path(project_root, str(item.get('path') or ''))
+        path, rel = _resolve_for_workspace(str(item.get('path') or ''))
         if not path:
             if item.get('path'):
                 skipped.append(str(item.get('path')))
@@ -4079,7 +4106,7 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None) 
         applied.append(f'{"appended" if existed else "created"} {rel}')
 
     for raw_file in coder_json.get('file_deletes') or []:
-        path, rel = _resolve_allowed_change_path(project_root, str(raw_file))
+        path, rel = _resolve_for_workspace(str(raw_file))
         if not path:
             if rel:
                 skipped.append(rel)
@@ -4251,11 +4278,12 @@ def _run_parallel_worker_task(
     )
     if not isinstance(coder_json, dict):
         coder_json = build_coder_failure_result(loop, coder_raw)
-    apply_structured_coder_changes(workspace, coder_json)
+    apply_structured_coder_changes(workspace, coder_json, is_workspace=True)
     return {
         'taskId': str(task.get('id') or ''),
         'workerId': str(worker.get('id') or ''),
         'agent': str(coder_used or worker.get('agent') or ''),
+        'workspace': str(workspace),
         'raw': coder_raw,
         'json': coder_json,
         'dispatch': task_dispatch,

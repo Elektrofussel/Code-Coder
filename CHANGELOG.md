@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.15.1
+- **Parallel Structured Changes Fix:** `apply_structured_coder_changes` unterstützt jetzt `is_workspace` Parameter um absolute Pfade von API-basierten Codern (MiniMax, z.ai) korrekt in Worker-Workspaces aufzulösen; `_resolve_for_workspace` Hilfsfunktion konvertiert absolute Pfade wie `/root/e2e-parallel-test/mathlib.py` zu workspace-relativen Pfaden; Bug behoben wo Dateien nicht im Worker-Workspace erstellt wurden
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.15.0
 - **TUI erweiterte Tastenbelegung:** [z] Agent-Status, [Z] Dashboard, [V] Version; alle Hauptfunktionen als Tastenkuerzel verfuegbar
 - Test-Suite von 242 Tests (unveraendert, alle gruen)
