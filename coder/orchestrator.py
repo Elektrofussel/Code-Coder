@@ -4000,13 +4000,14 @@ def apply_structured_changes_to_workspace(workspace: Path, project_root: Path, c
     return applied
 
 
-def apply_structured_coder_changes(project_root: Path, coder_json: dict | None, is_workspace: bool = False) -> list[str]:
+def apply_structured_coder_changes(project_root: Path, coder_json: dict | None, is_workspace: bool = False, real_project_root: Path | None = None) -> list[str]:
     """Apply structured coder changes to project_root or worker workspace.
 
     Args:
         project_root: Target directory for changes (project root or worker workspace)
         coder_json: Coder result JSON with file_writes, mkdirs, etc.
-        is_workspace: If True, also accept absolute paths and convert to workspace-relative
+        is_workspace: If True, write to workspace instead of project_root
+        real_project_root: The actual project root (needed when is_workspace=True to resolve absolute paths)
     """
     if not isinstance(coder_json, dict):
         return []
@@ -4016,6 +4017,10 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None, 
     structured_requested = any(
         coder_json.get(key) for key in ('mkdirs', 'file_writes', 'file_patches', 'file_appends', 'file_deletes')
     )
+
+    # Determine the actual target and source paths
+    target_root = project_root  # Where files will be written
+    source_root = real_project_root if is_workspace else project_root  # What paths are relative to
 
     # Helper to convert absolute paths to workspace-relative when is_workspace=True
     def _resolve_for_workspace(raw_path: str) -> tuple[Path | None, str]:
@@ -4028,10 +4033,11 @@ def apply_structured_coder_changes(project_root: Path, coder_json: dict | None, 
         p = Path(path_str)
         if p.is_absolute():
             try:
-                # Try to make it relative to project_root
-                if p.is_relative_to(project_root):
-                    rel = str(p.relative_to(project_root))
-                    return project_root / rel, rel
+                # Try to make it relative to real_project_root
+                if source_root and p.is_relative_to(source_root):
+                    rel = str(p.relative_to(source_root))
+                    # Write to workspace (target_root), not project_root!
+                    return target_root / rel, rel
             except ValueError:
                 pass
         # Fall back to normal resolution
@@ -4251,6 +4257,7 @@ def _run_parallel_worker_task(
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None,
     dispatch_json: dict | None = None,
+    project_root: Path | None = None,
 ) -> dict:
     worker_cfg = json.loads(json.dumps(cfg))
     worker_cfg['roles']['coder'] = str(worker.get('agent') or cfg.get('roles', {}).get('coder') or '')
@@ -4278,7 +4285,7 @@ def _run_parallel_worker_task(
     )
     if not isinstance(coder_json, dict):
         coder_json = build_coder_failure_result(loop, coder_raw)
-    apply_structured_coder_changes(workspace, coder_json, is_workspace=True)
+    apply_structured_coder_changes(workspace, coder_json, is_workspace=True, real_project_root=project_root)
     return {
         'taskId': str(task.get('id') or ''),
         'workerId': str(worker.get('id') or ''),
@@ -4351,7 +4358,7 @@ def run_parallel_coder_loop(
             )
 
     def _runner(task: dict, worker: dict, workspace: Path) -> dict:
-        return _run_parallel_worker_task(cfg, plan, loop, task, worker, workspace, open_items, warmup_profiles, dispatch_json=dispatch_json)
+        return _run_parallel_worker_task(cfg, plan, loop, task, worker, workspace, open_items, warmup_profiles, dispatch_json=dispatch_json, project_root=project_root)
 
     worker_timeout = int(parallel_settings.get('workerTimeoutSecs') or 600)
     results = run_parallel_tasks(
