@@ -5241,21 +5241,8 @@ Start das Gespräch mit einer Begrüßung und der ersten Frage!
     print("Drücke Strg+C oder 'x' um das Gespräch zu beenden.")
     print("=" * 60)
 
-    # Concept chat always uses claude as boss (not configured agent)
-    # to ensure reliable interactive session
-    original_boss = cfg.get('roles', {}).get('boss')
-    cfg['roles'] = dict(cfg.get('roles', {}))
-    cfg['roles']['boss'] = 'claude'
-
-    try:
-        # Run the boss in live tmux mode (like open_boss_live)
-        open_boss_live(cfg, workspace_dir, mode='code', attach=True)
-    finally:
-        # Restore original boss setting
-        if original_boss:
-            cfg['roles']['boss'] = original_boss
-        elif 'boss' in cfg.get('roles', {}):
-            del cfg['roles']['boss']
+    # Run the boss in live tmux mode (like open_boss_live)
+    open_boss_live(cfg, workspace_dir, mode='code', attach=True)
 
 
 def stop() -> None:
