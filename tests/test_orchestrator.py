@@ -141,9 +141,11 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(support['label'], 'Stable Path')
 
     def test_role_validation_rejects_invalid_verifier(self) -> None:
-        roles = {'boss': 'claude', 'coder': 'codex', 'verifier': 'codex'}
-        agents = {'claude': {}, 'codex': {}}
-        self.assertEqual(role_validation_error(roles, agents), 'invalid role.verifier=codex')
+        # With free role choice, codex is now valid as verifier
+        # Test that completely unknown agent is rejected
+        roles = {'boss': 'claude', 'coder': 'claude', 'verifier': 'unknown_agent'}
+        agents = {'claude': {}}
+        self.assertEqual(role_validation_error(roles, agents), 'invalid role.verifier=unknown_agent')
 
     def test_validate_stage_payload_rejects_empty_dispatch(self) -> None:
         payload = normalize_stage_payload('dispatch', {'status': 'dispatch', 'summary': 'x'}, loop=2)

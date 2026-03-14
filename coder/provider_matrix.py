@@ -67,7 +67,7 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
         support_notes=('Stabiler Primär-Coder, Boss nur eingeschränkt empfohlen.',),
         can_orchestrate=True,
         can_generate_code=True,
-        can_review_code=False,
+        can_review_code=True,
         can_access_workspace=True,
         max_context_tokens=200000,
     ),
