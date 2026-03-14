@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.15.0
+- **TUI erweiterte Tastenbelegung:** [z] Agent-Status, [Z] Dashboard, [V] Version; alle Hauptfunktionen als Tastenkuerzel verfuegbar
+- Test-Suite von 242 Tests (unveraendert, alle gruen)
+
 ## v1.14.0
 - **TUI Parallel Coder Taste:** Neue [O] Taste fuer Parallel Code Run mit interaktivem Worker-Dialog; aktualisierte Help und Footer mit allen Tastenkuerzeln
 - Test-Suite von 242 Tests (unveraendert, alle gruen)

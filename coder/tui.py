@@ -1025,7 +1025,7 @@ def _help_panel() -> Panel:
     txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
-    txt.append('- d doctor  s status  G git menu\n')
+    txt.append('- d doctor  s status  G git menu  z agent-status  Z dashboard  V version\n')
     txt.append('- q quit  r refresh  h help  t theme  v human/raw\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
@@ -1036,7 +1036,7 @@ def _help_panel() -> Panel:
 
 def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
-    line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git', style='bold')
+    line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [Z]dash [V]ver', style='bold')
     line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
@@ -2311,6 +2311,18 @@ def run_tui(tail: int = 20, refresh: float = 1.0):
                 elif ch == 'G':
                     status_msg, rc = _git_menu(live, fd, old, _current_project_root())
                     last_action='git menu'; last_rc=rc
+                elif ch == 'z':
+                    raw = _prompt_line(live, fd, old, 'Agent [boss|coder|verifier]', 'all')
+                    if raw.strip():
+                        status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'agent-status', raw.strip()], cwd=_repo_root(), title=f'Agent Status: {raw}')
+                    last_action='agent-status'; last_rc=rc
+                elif ch == 'Z':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'dashboard'], cwd=_repo_root(), title='Dashboard')
+                    last_action='dashboard'; last_rc=rc
+                elif ch == 'V':
+                    rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'version'], cwd=_repo_root())
+                    status_msg = out.strip() if out.strip() else 'version check'
+                    last_action='version'; last_rc=rc
                 elif ch == ':':
                     cmd = _prompt_line(live, fd, old, 'Palette', '')
                     if cmd:
