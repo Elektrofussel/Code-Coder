@@ -5264,9 +5264,6 @@ def concept_chat(project_root: Path | None = None) -> None:
     if project_root is None:
         project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
-    roles = cfg.get('roles', {})
-    boss_agent = agent_from_cfg(cfg, 'boss', project_root)
-
     # Create concept session directory
     concept_dir = project_root / '.coder' / 'concept'
     concept_dir.mkdir(parents=True, exist_ok=True)
@@ -5322,10 +5319,6 @@ Deine Aufgabe ist es, durch gezielte Fragen ein neues Projekt zu erfassen und zu
 - Frage ob das Projekt direkt umgesetzt werden soll
 - Wenn ja, erstelle eine Projekt.md Datei"""
 
-    # Write the concept prompt
-    prompt_path = concept_dir / 'concept_prompt.md'
-    prompt_path.write_text(concept_system_prompt, encoding='utf-8')
-
     # Create the handoff file for the boss
     handoff_content = """# Konzept-Chat: Neues Projekt planen
 
@@ -5350,17 +5343,15 @@ Start das Gespräch mit einer Begrüßung und der ersten Frage!
     handoff_path = concept_dir / 'BOSS_ROLE.md'
     handoff_path.write_text(handoff_content, encoding='utf-8')
 
-    # Get the workspace path for the concept session
-    workspace_dir = Path('/tmp/concept-workspace')
+    # Create workspace directories
+    workspace_dir = concept_dir / 'workspace'
     workspace_dir.mkdir(parents=True, exist_ok=True)
+    (workspace_dir / 'Coder').mkdir(parents=True, exist_ok=True)
+    (workspace_dir / 'Verifier').mkdir(parents=True, exist_ok=True)
 
     # Create the LIVE_CODE_INSTRUCTION file
     live_instruction = workspace_dir / 'Coder' / 'LIVE_CODE_INSTRUCTION.md'
-    live_instruction.parent.mkdir(parents=True, exist_ok=True)
     live_instruction.write_text(handoff_content, encoding='utf-8')
-
-    # Also create Verifier directory
-    (workspace_dir / 'Verifier').mkdir(parents=True, exist_ok=True)
 
     print("=" * 60)
     print("KONZEPT-CHAT gestartet")
@@ -5368,63 +5359,12 @@ Start das Gespräch mit einer Begrüßung und der ersten Frage!
     print(f"Workspace: {workspace_dir}")
     print(f"Rollendatei: {handoff_path}")
     print()
-    print("Der Boss wird gleich ein Gespräch starten...")
-    print("Drücke Strg+C um das Gespräch zu beenden.")
+    print("Der Boss wird gleich ein interaktives Gespräch starten...")
+    print("Drücke Strg+C oder 'x' um das Gespräch zu beenden.")
     print("=" * 60)
 
-    # Run the boss in live mode
-    from .adapters import run_agent
-    from .ui import HAS_RICH
-
-    if HAS_RICH:
-        from rich.console import Console
-        console = Console()
-        console.print(f"\n[bold green]Starte Konzept-Chat...[/bold green]\n")
-
-    # Run the boss agent
-    try:
-        run_agent(
-            boss_agent,
-            str(handoff_content),
-            workdir=workspace_dir,
-        )
-    except KeyboardInterrupt:
-        print("\n\nKonzept-Chat beendet.")
-        print(f"\nFalls eine Projekt.md erstellt wurde, findest du sie unter:")
-        print(f"  {workspace_dir}/Projekt.md")
-        return
-
-    # Check if a Projekt.md was created
-    projekt_md = workspace_dir / 'Projekt.md'
-    if projekt_md.exists():
-        print("\n" + "=" * 60)
-        print("Projekt.md wurde erstellt!")
-        print("=" * 60)
-        print(f"\nInhalt:")
-        print("-" * 40)
-        print(projekt_md.read_text(encoding='utf-8'))
-        print("-" * 40)
-
-        # Ask if user wants to implement the project
-        if HAS_RICH:
-            from rich.prompt import Confirm
-            implement = Confirm.ask("\n[S] Das Projekt jetzt umsetzen?")
-        else:
-            answer = input("\nDas Projekt jetzt umsetzen? [j/N]: ").strip().lower()
-            implement = answer in ('j', 'ja', 'y', 'yes')
-
-        if implement:
-            print("\nStarte Code-Coder für das neue Projekt...")
-            # Run the coder with the new project
-            run(
-                project_file=str(projekt_md),
-                max_loops=1,
-                no_agents=False,
-                live=True,
-            )
-    else:
-        print("\nKeine Projekt.md gefunden.")
-        print(f"Workspace: {workspace_dir}")
+    # Run the boss in live tmux mode (like open_boss_live)
+    open_boss_live(cfg, workspace_dir, mode='code', attach=True)
 
 
 def stop() -> None:
