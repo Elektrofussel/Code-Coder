@@ -11,8 +11,20 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from .provider_matrix import DEFAULT_CLAUDE_MODEL, agent_default_model
+
+
+@dataclass(frozen=True)
+class AgentCapabilities:
+    """What capabilities an agent has."""
+    has_workspace: bool          # Can modify files in a workdir
+    accepts_stdin: bool          # Can receive prompt via stdin
+    returns_structured: bool     # Returns JSON directly (API agents)
+    supports_output_file: bool   # Can write output to a file (codex -o)
+    needs_provider_env: bool     # Requires provider env vars
+    execution_mode: str          # 'cli_workspace' | 'api_structured_coder' | 'api_json_agent' | 'review_provider'
 
 
 @dataclass
@@ -142,7 +154,8 @@ def _load_env_file(path: str) -> dict[str, str]:
 def build_env(agent: AgentSpec) -> dict[str, str]:
     env = os.environ.copy()
     secrets = _load_env_file(agent.provider_key_source)
-    if agent.name == 'minimax':
+    # Check for minimax by name or profile (supports both agent.name and agent.profile)
+    if agent.name == 'minimax' or agent.profile == 'minimax':
         base_url = agent.provider_base_url or secrets.get('MINIMAX_BASE_URL', '')
         api_key = secrets.get('MINIMAX_API_KEY', '')
         model = agent.model or agent_default_model('minimax')
@@ -179,50 +192,68 @@ def _compact_error_text(exc: Exception, fallback_timeout: int = 0) -> str:
     return text
 
 
+def capabilities_for_agent(agent: AgentSpec) -> AgentCapabilities:
+    """Return AgentCapabilities based on agent's execution_mode, profile, or name."""
+    # First check explicit execution_mode
+    mode = agent.execution_mode
+
+    # If no execution_mode, try to infer from profile or name using catalog
+    if not mode:
+        from .provider_matrix import agent_execution_mode, AGENT_CATALOG
+        # Check profile first (e.g., profile='zai'), then name
+        lookup = agent.profile or agent.name
+        if lookup in AGENT_CATALOG:
+            mode = agent_execution_mode(lookup)
+
+    return AgentCapabilities(
+        has_workspace=(mode == 'cli_workspace'),
+        accepts_stdin=True,
+        returns_structured=(mode in ('api_structured_coder', 'api_json_agent')),
+        supports_output_file=(mode == 'cli_workspace'),
+        needs_provider_env=bool(agent.provider_env_key or agent.provider_base_url),
+        execution_mode=mode or 'cli_workspace',
+    )
+
+
 def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
+    """Unified agent execution - delegates based on execution_mode or agent name."""
     prompt = _sanitize_prompt(prompt)
+
+    # Backward compatibility: check agent name first for known agents
     if agent.name == 'zai':
         return run_zai_agent(agent, prompt, timeout)
-    if agent.execution_mode in ('api_structured_coder', 'api_json_agent'):
+
+    caps = capabilities_for_agent(agent)
+
+    # Dispatch based on execution mode
+    if caps.returns_structured:
+        # API-based agents (openrouter, kimi, grok, gemini, etc.)
         return run_openai_compatible_agent(agent, prompt, timeout)
+
     if agent.name == 'codex':
+        # Codex has special output file handling
         return run_codex_agent(agent, prompt, workdir, timeout)
 
+    # Default: CLI workspace agents (claude, minimax via claude CLI)
+    return _run_cli_agent(agent, prompt, workdir, timeout)
+
+
+def _run_cli_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
+    """Run a CLI-based agent (claude, minimax)."""
     prefix = build_cmd(agent)
     env = build_env(agent)
-    if agent.name in ('claude', 'minimax'):
-        variants = [
-            prefix + ['-p', prompt],
-            prefix + ['--print', prompt],
-        ]
-    elif agent.name in ('codex', 'zai'):
-        variants = [
-            prefix + ['exec', prompt],
-            prefix + [prompt],
-        ]
-    else:
-        variants = [
-            prefix + ['exec', prompt],
-            prefix + ['run', prompt],
-            prefix + ['-p', prompt],
-            prefix + [prompt],
-        ]
+    variants = [
+        prefix + ['-p', prompt],
+        prefix + ['--print', prompt],
+    ]
     last_err = None
     for cmd in variants:
         try:
             p = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=timeout, env=env)
             if p.returncode == 0 and (p.stdout.strip() or p.stderr.strip()):
                 return (p.stdout + '\n' + p.stderr).strip()
-            stdout = (p.stdout or '').strip()
-            stderr = (p.stderr or '').strip()
-            detail = stdout
-            if stdout and stderr:
-                detail = f'{stdout} | {stderr}'
-            elif stderr:
-                detail = stderr
-            if len(detail) > 400:
-                detail = detail[:400] + '...'
-            last_err = f"rc={p.returncode} {detail}".rstrip()
+            detail = (p.stdout or p.stderr or '')[:400].rstrip()
+            last_err = f"rc={p.returncode} {detail}"
         except subprocess.TimeoutExpired as e:
             last_err = _compact_error_text(e, timeout)
         except Exception as e:
@@ -490,12 +521,29 @@ def _openai_request(url: str, data: bytes, headers: dict[str, str], timeout: int
 def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 600) -> str:
     prompt = _sanitize_prompt(prompt)
     env = build_env(agent)
-    env_key = agent.provider_env_key or 'OPENAI_API_KEY'
+
+    # Look up provider_env_key from catalog if not explicitly set on agent
+    env_key = agent.provider_env_key
+    if not env_key:
+        from .provider_matrix import AGENT_CATALOG
+        lookup = agent.profile or agent.name
+        if lookup in AGENT_CATALOG:
+            env_key = AGENT_CATALOG[lookup].provider_env_key
+    env_key = env_key or 'OPENAI_API_KEY'
+
     api_key = env.get(env_key, '')
     if not api_key:
         raise RuntimeError(f'Agent {agent.name} failed: missing {env_key}')
 
+    # Look up base_url from catalog if not explicitly set
     base_url = (agent.provider_base_url or '').rstrip('/')
+    if not base_url:
+        from .provider_matrix import AGENT_CATALOG
+        lookup = agent.profile or agent.name
+        if lookup in AGENT_CATALOG:
+            base_url = AGENT_CATALOG[lookup].provider_base_url or ''
+    base_url = base_url.rstrip('/')
+
     if not base_url:
         raise RuntimeError(f'Agent {agent.name} failed: missing provider base url')
     url = f'{base_url}/chat/completions'

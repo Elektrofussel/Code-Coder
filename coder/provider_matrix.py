@@ -17,6 +17,11 @@ class AgentCatalogEntry:
     provider_base_url: str = ''
     provider_env_key: str = ''
     provider_profile: str = ''
+    can_orchestrate: bool = False
+    can_generate_code: bool = False
+    can_review_code: bool = False
+    can_access_workspace: bool = False
+    max_context_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,11 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
         execution_mode='cli_workspace',
         support_tier='stable',
         support_notes=('Primärer Boss für stabile Pfade.',),
+        can_orchestrate=True,
+        can_generate_code=True,
+        can_review_code=True,
+        can_access_workspace=True,
+        max_context_tokens=200000,
     ),
     'codex': AgentCatalogEntry(
         name='codex',
@@ -55,6 +65,11 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
         execution_mode='cli_workspace',
         support_tier='stable',
         support_notes=('Stabiler Primär-Coder, Boss nur eingeschränkt empfohlen.',),
+        can_orchestrate=False,
+        can_generate_code=True,
+        can_review_code=False,
+        can_access_workspace=True,
+        max_context_tokens=200000,
     ),
     'minimax': AgentCatalogEntry(
         name='minimax',
@@ -67,6 +82,11 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
         support_tier='stable',
         support_notes=('Stabiler Primär-Verifier über Claude-kompatiblen Providerpfad. Kann auch als Coder eingesetzt werden.',),
         provider_base_url='https://api.minimax.io/anthropic',
+        can_orchestrate=False,
+        can_generate_code=True,
+        can_review_code=True,
+        can_access_workspace=False,
+        max_context_tokens=128000,
     ),
     'zai': AgentCatalogEntry(
         name='zai',
@@ -81,6 +101,11 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
         provider_base_url='https://api.z.ai/api/coding/paas/v4',
         provider_env_key='ZAI_API_KEY',
         provider_profile='zai',
+        can_orchestrate=False,
+        can_generate_code=True,
+        can_review_code=True,
+        can_access_workspace=False,
+        max_context_tokens=128000,
     ),
     'openrouter': AgentCatalogEntry(
         name='openrouter',
@@ -94,45 +119,57 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
         support_notes=('Experimenteller OpenRouter-Pfad über OpenAI-kompatible API.',),
         provider_base_url='https://openrouter.ai/api/v1',
         provider_env_key='OPENROUTER_API_KEY',
+        can_generate_code=True,
+        can_review_code=True,
+        max_context_tokens=128000,
     ),
     'kimi': AgentCatalogEntry(
         name='kimi',
         default_cmd='python3',
-        default_model='',
-        selectable_models=EXPERIMENTAL_OPENAI_MODELS,
+        default_model='moonshot-v1-8k',
+        selectable_models=('moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'),
         auth_kind='openai_compatible_provider',
         role_capabilities=('coder', 'verifier'),
         execution_mode='api_json_agent',
-        support_tier='experimental',
-        support_notes=('Experimenteller Kimi-/Moonshot-Pfad über konfigurierbare OpenAI-kompatible API.',),
-        provider_base_url='',
+        support_tier='limited',
+        support_notes=('Kimi/Moonshot als Coder/Verifier ueber OpenAI-kompatible API.',),
+        provider_base_url='https://api.moonshot.cn/v1',
         provider_env_key='KIMI_API_KEY',
+        can_generate_code=True,
+        can_review_code=True,
+        max_context_tokens=128000,
     ),
     'grok': AgentCatalogEntry(
         name='grok',
         default_cmd='python3',
-        default_model='',
-        selectable_models=EXPERIMENTAL_OPENAI_MODELS,
+        default_model='grok-3',
+        selectable_models=('grok-3', 'grok-3-mini', 'grok-2'),
         auth_kind='openai_compatible_provider',
         role_capabilities=('coder', 'verifier'),
         execution_mode='api_json_agent',
-        support_tier='experimental',
-        support_notes=('Experimenteller Grok-/xAI-Pfad über konfigurierbare OpenAI-kompatible API.',),
-        provider_base_url='',
+        support_tier='limited',
+        support_notes=('Grok/xAI als Coder/Verifier ueber OpenAI-kompatible API.',),
+        provider_base_url='https://api.x.ai/v1',
         provider_env_key='XAI_API_KEY',
+        can_generate_code=True,
+        can_review_code=True,
+        max_context_tokens=131072,
     ),
     'gemini': AgentCatalogEntry(
         name='gemini',
         default_cmd='python3',
-        default_model='',
-        selectable_models=EXPERIMENTAL_OPENAI_MODELS,
+        default_model='gemini-2.5-flash',
+        selectable_models=('gemini-2.5-flash', 'gemini-2.5-pro'),
         auth_kind='openai_compatible_provider',
         role_capabilities=('coder', 'verifier'),
         execution_mode='api_json_agent',
-        support_tier='experimental',
-        support_notes=('Experimenteller Gemini-Pfad über konfigurierbare OpenAI-kompatible API.',),
-        provider_base_url='',
+        support_tier='limited',
+        support_notes=('Gemini als Coder/Verifier ueber OpenAI-kompatible API.',),
+        provider_base_url='https://generativelanguage.googleapis.com/v1beta/openai',
         provider_env_key='GEMINI_API_KEY',
+        can_generate_code=True,
+        can_review_code=True,
+        max_context_tokens=1000000,
     ),
 }
 
@@ -205,7 +242,54 @@ SUPPORT_MATRIX: tuple[SupportMatrixEntry, ...] = (
             'Claude als Verifier ist als Fallback/Experiment gedacht, nicht als Standardpfad.',
         ),
     ),
+    # Kimi as coder
+    SupportMatrixEntry(
+        boss='claude',
+        coder='kimi',
+        verifier='minimax',
+        fallbacks=('', 'codex', 'zai'),
+        status='limited',
+        label='Advanced Path',
+        notes=('Kimi/Moonshot als Coder ueber OpenAI-kompatible API.',),
+    ),
+    # Grok as coder
+    SupportMatrixEntry(
+        boss='claude',
+        coder='grok',
+        verifier='minimax',
+        fallbacks=('', 'codex', 'zai'),
+        status='limited',
+        label='Advanced Path',
+        notes=('Grok/xAI als Coder ueber OpenAI-kompatible API.',),
+    ),
+    # Gemini as coder
+    SupportMatrixEntry(
+        boss='claude',
+        coder='gemini',
+        verifier='minimax',
+        fallbacks=('', 'codex', 'zai'),
+        status='limited',
+        label='Advanced Path',
+        notes=('Gemini als Coder ueber OpenAI-kompatible API.',),
+    ),
+    # OpenRouter as coder
+    SupportMatrixEntry(
+        boss='claude',
+        coder='openrouter',
+        verifier='minimax',
+        fallbacks=('', 'codex', 'zai'),
+        status='limited',
+        label='Advanced Path',
+        notes=('OpenRouter als Coder ueber OpenAI-kompatible API.',),
+    ),
 )
+
+
+ROLE_REQUIREMENTS: dict[str, dict[str, bool]] = {
+    'boss': {'can_orchestrate': True},
+    'coder': {'can_generate_code': True},
+    'verifier': {'can_review_code': True},
+}
 
 
 def agent_entry(name: str) -> AgentCatalogEntry:
@@ -240,10 +324,35 @@ def agent_execution_mode(name: str) -> str:
     return agent_entry(name).execution_mode
 
 
+def agent_meets_role_requirements(name: str, role: str) -> bool:
+    """Check if an agent has the capabilities required by a role."""
+    if name not in AGENT_CATALOG:
+        return False
+    reqs = ROLE_REQUIREMENTS.get(role)
+    if not reqs:
+        return False
+    entry = agent_entry(name)
+    return all(getattr(entry, cap, False) == val for cap, val in reqs.items())
+
+
+def agent_capability_flags(name: str) -> dict[str, bool | int]:
+    """Returns dict of capability booleans for a given agent name."""
+    entry = agent_entry(name)
+    return {
+        'can_orchestrate': entry.can_orchestrate,
+        'can_generate_code': entry.can_generate_code,
+        'can_review_code': entry.can_review_code,
+        'can_access_workspace': entry.can_access_workspace,
+        'max_context_tokens': entry.max_context_tokens,
+    }
+
+
 def agents_for_role(names: list[str] | tuple[str, ...] | set[str], role: str) -> list[str]:
     candidates = []
     for name in names:
-        if name in AGENT_CATALOG and role in agent_capabilities(name):
+        if name not in AGENT_CATALOG:
+            continue
+        if agent_meets_role_requirements(name, role) or role in agent_capabilities(name):
             candidates.append(name)
     return candidates
 

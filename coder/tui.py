@@ -316,10 +316,32 @@ def _git_branch_lines(project_root: Path) -> list[str]:
     return lines or ['Keine Branches gefunden.']
 
 
-def _git_diff_lines(project_root: Path, limit: int = 80) -> list[str]:
+def _git_diff_lines(project_root: Path, limit: int = 80, mode: str = 'full') -> list[str]:
     if not _is_git_repo(project_root):
         return ['Kein Git-Repo im Projekt.']
-    sections: list[str] = []
+
+    if mode == 'full':
+        # Show actual unified diff content
+        sections: list[str] = []
+        for label, cmd in (
+            ('Unstaged Changes', ['git', 'diff', '--no-color', '-U3']),
+            ('Staged Changes', ['git', 'diff', '--cached', '--no-color', '-U3']),
+        ):
+            rc, out = _run_capture(cmd, cwd=project_root)
+            if rc == 0 and out.strip():
+                sections.append(f'--- {label} ---')
+                formatted = _format_diff_output(out, limit=max(10, limit // 2))
+                sections.extend(formatted)
+                sections.append('')
+        if sections:
+            return sections[:limit]
+        # Fall back to git show --stat if no diffs
+        rc, out = _run_capture(['git', 'show', '--stat', '--oneline', '--no-color', '-1'], cwd=project_root)
+        lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
+        return lines[:limit] or ['Kein Diff vorhanden.']
+
+    # stat mode (backward compatible)
+    sections = []
     for label, cmd in (
         ('Unstaged Diff', ['git', 'diff', '--stat', '--no-color']),
         ('Staged Diff', ['git', 'diff', '--cached', '--stat', '--no-color']),
@@ -349,21 +371,99 @@ def _artifact_lines(project_root: Path, limit: int = 14) -> list[str]:
     meta = _json_file(coder_dir / 'current_run.json') or {}
     if meta.get('runId'):
         rows.append(f"Current run: {meta['runId']}")
-    for path in paths[: max(0, limit - len(rows))]:
-        rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
+    # Show loop history timeline
+    history = _loop_history_lines(project_root, max_loops=3)
+    if history and history[0] != 'Keine Loop-Historie vorhanden.' and history[0] != 'Kein .coder-Verzeichnis vorhanden.':
+        rows.append('--- Loop Timeline ---')
+        rows.extend(history[:4])
+        rows.append('')
+    # Show artifact content summaries
+    artifact_types = {
+        'boss_dispatch': 'boss_dispatch',
+        'coder_loop': 'coder_loop',
+        'verifier_loop': 'verifier_loop',
+        'boss_review': 'boss_review',
+    }
+    artifact_pattern = re.compile(r'^(boss_dispatch|coder_loop|verifier_loop|boss_review)_(\d+)\.json$')
+    shown_artifacts: set[str] = set()
+    for path in paths[: max(0, (limit - len(rows)) * 2)]:
+        if len(rows) >= limit:
+            break
+        match = artifact_pattern.match(path.name)
+        if match:
+            artifact_type = match.group(1)
+            loop_num = match.group(2)
+            key = f'{artifact_type}_{loop_num}'
+            if key in shown_artifacts:
+                continue
+            shown_artifacts.add(key)
+            data = _json_file(path)
+            if data:
+                timestamp = datetime.fromtimestamp(path.stat().st_mtime).strftime('%H:%M:%S')
+                rows.append(f'{artifact_type} #{loop_num} ({timestamp}):')
+                summary_lines = _humanize_artifact(data, artifact_type)
+                for sline in summary_lines[:2]:
+                    rows.append(f'  {sline}')
+            else:
+                rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
+        else:
+            rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
     return rows or ['Keine Artefakte gefunden.']
 
 
 def _changed_file_lines(project_root: Path, limit: int = 12) -> list[str]:
-    loop, data = _latest_artifact_json(project_root, 'coder_loop')
-    if data and data.get('changes'):
-        rows = [f'Letzter Loop: {loop}']
-        rows.extend(f'- {_compact_text(str(item), 120)}' for item in data.get('changes', [])[:limit])
-        return rows
-    snap = _git_status_snapshot(project_root)
-    if snap['changes']:
-        return snap['changes'][:limit]
-    return ['Keine geaenderten Dateien erkannt.']
+    coder_dir = project_root / '.coder'
+    rows: list[str] = []
+    # Show last 3 loops of changes
+    if coder_dir.exists():
+        pattern = re.compile(r'^coder_loop_(\d+)\.json$')
+        loop_nums: list[int] = []
+        for path in coder_dir.iterdir():
+            match = pattern.match(path.name)
+            if match:
+                loop_nums.append(int(match.group(1)))
+        loop_nums.sort(reverse=True)
+        for loop_num in loop_nums[:3]:
+            data = _json_file(coder_dir / f'coder_loop_{loop_num}.json')
+            if not data or not data.get('changes'):
+                continue
+            changes = data.get('changes', [])
+            # Classify changes
+            created: list[str] = []
+            modified: list[str] = []
+            other: list[str] = []
+            for item in changes:
+                item_str = str(item)
+                low = item_str.lower()
+                if 'creat' in low or 'add' in low or 'new' in low:
+                    created.append(item_str.split('/')[-1].split('\\')[-1][:40])
+                elif 'modif' in low or 'updat' in low or 'chang' in low or 'edit' in low:
+                    modified.append(item_str.split('/')[-1].split('\\')[-1][:40])
+                else:
+                    other.append(item_str.split('/')[-1].split('\\')[-1][:40])
+            parts: list[str] = []
+            if created:
+                parts.append(f'created {", ".join(created[:3])}')
+            if modified:
+                parts.append(f'modified {", ".join(modified[:3])}')
+            if other:
+                parts.append(f'{", ".join(other[:3])}')
+            summary = ', '.join(parts) if parts else f'{len(changes)} Aenderungen'
+            rows.append(f'Loop {loop_num}: {_compact_text(summary, 100)}')
+            if len(rows) >= limit - 2:
+                break
+    # If no loop data, fall back to latest or git status
+    if not rows:
+        loop, data = _latest_artifact_json(project_root, 'coder_loop')
+        if data and data.get('changes'):
+            rows = [f'Letzter Loop: {loop}']
+            rows.extend(f'- {_compact_text(str(item), 120)}' for item in data.get('changes', [])[:limit])
+            return rows
+        snap = _git_status_snapshot(project_root)
+        if snap['changes']:
+            return snap['changes'][:limit]
+        return ['Keine geaenderten Dateien erkannt.']
+    return rows
 
 
 def _watchdog_file(project_root: Path) -> Path:
@@ -507,6 +607,190 @@ def _compact_text(value: str, limit: int = 220) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 3] + '...'
+
+
+WATCHDOG_EXPLANATIONS = {
+    'stuck': 'Agent antwortet nicht mehr. Auto-Recovery oder manuelles Retry empfohlen.',
+    'slow': 'Agent arbeitet langsamer als erwartet. Timeout koennte bald greifen.',
+    'recovering': 'Automatische Fehlerbehebung laeuft. Bitte warten.',
+    'degraded': 'Agent funktioniert eingeschraenkt. Pruefe Provider-Status.',
+    'starting': 'Agent startet gerade. Erste Antwort wird erwartet.',
+    'idle': 'Bereit fuer naechste Aufgabe.',
+    'running': 'Agent arbeitet aktiv.',
+}
+
+
+def _error_recommendations(state: dict, watchdog: dict) -> list[str]:
+    """Return action recommendations based on error state."""
+    recommendations: list[str] = []
+    status = str(state.get('status', '')).lower()
+    stuck = watchdog.get('stuck') or []
+    slow = watchdog.get('slow') or []
+    degraded = watchdog.get('degraded') or []
+    recovering = watchdog.get('recovering') or []
+
+    if stuck:
+        recommendations.append('timeout -> Worker-Timeout erhoehen (--worker-timeout) oder Provider wechseln')
+    if degraded:
+        recommendations.append('provider -> API-Key pruefen (coder doctor), Provider-Status pruefen')
+    if status == 'blocked':
+        recommendations.append('blocked -> Manuellen Retry starten (coder retry) oder Plan anpassen')
+    if recovering:
+        recommendations.append('recovering -> Automatische Fehlerbehebung laeuft. Bitte warten.')
+
+    # Check for parse errors in latest artifacts
+    for stem in ('coder_loop', 'verifier_loop', 'boss_review'):
+        try:
+            _, data = _latest_artifact_json(Path(state.get('projectRoot', '/tmp')), stem)
+            if data and 'parse' in str(data.get('error', '')).lower():
+                recommendations.append('parse -> Agent liefert kein JSON. Retry oder Modell wechseln')
+                break
+        except Exception:
+            pass
+
+    return recommendations
+
+
+def _context_help_text(page: str, state: dict, watchdog: dict) -> list[str]:
+    """Return context-sensitive help based on page and state."""
+    lines: list[str] = []
+    status = str(state.get('status', '')).lower()
+    stuck = watchdog.get('stuck') or []
+    degraded = watchdog.get('degraded') or []
+
+    # Show recovery actions prominently when blocked/stuck
+    if stuck or status == 'blocked':
+        lines.append('[!] Aktion erforderlich:')
+        if stuck:
+            lines.append('  [y] retry actor  [E] auto-recover  [l] restart loop')
+        if status == 'blocked':
+            lines.append('  [y] retry actor  [l] restart loop  [P] pause')
+        lines.append('')
+
+    if degraded:
+        lines.append('[!] Eingeschraenkter Betrieb:')
+        lines.append('  [d] doctor ausfuehren  [E] auto-recover')
+        lines.append('')
+
+    if page == 'summary':
+        lines.append('Projekt-Steuerung:')
+        lines.append('  [w] Code Run starten  [W] mit Warm-up  [O] Parallel Run')
+        lines.append('  [P] pausieren  [e] fortsetzen  [x] stoppen')
+        lines.append('Status-Erklaerung:')
+        lines.append('  idle=bereit  running=aktiv  blocked=Blocker  done=fertig')
+        lines.append('  recovering=Fehlerbehebung  paused=pausiert  warmup=Aufwaermen')
+    elif page == 'live':
+        lines.append('Live-Monitor Navigation:')
+        lines.append('  [k/j] aelter/neuer scrollen  [/] Suche  [m/M] Treffer')
+        lines.append('  [1-3] Fokus Boss/Coder/Verifier  [0] alle  [f] follow')
+    elif page == 'review':
+        lines.append('Review / Diff Navigation:')
+        lines.append('  [1] Dateien  [2] Diff/History  [3] Artefakte  [0] alle')
+        lines.append('Artefakt-Typen:')
+        lines.append('  dispatch=Boss-Auftrag  coder_loop=Implementierung')
+        lines.append('  verifier_loop=Pruefung  boss_review=Bewertung')
+
+    # Experimental path warning
+    try:
+        from .orchestrator import runtime_support_profile
+        cfg = load_cfg()
+        support = runtime_support_profile(cfg)
+        if support.get('status') == 'experimental':
+            lines.append('')
+            lines.append('[WARNUNG] Experimentelle Kombination aktiv!')
+            lines.append('  Diese Rollenkombination ist nicht offiziell unterstuetzt.')
+            lines.append('  Unerwartetes Verhalten moeglich.')
+    except Exception:
+        pass
+
+    return lines
+
+
+def _format_diff_output(raw_diff: str, limit: int = 80) -> list[str]:
+    """Format raw unified diff output for display."""
+    lines: list[str] = []
+    for raw_line in raw_diff.splitlines():
+        if len(lines) >= limit:
+            lines.append(f'... ({len(raw_diff.splitlines()) - limit} weitere Zeilen)')
+            break
+        # Truncate long lines
+        display = raw_line[:120] + ('...' if len(raw_line) > 120 else '')
+        lines.append(display)
+    return lines
+
+
+def _humanize_artifact(data: dict, artifact_type: str) -> list[str]:
+    """Convert JSON artifact data to human-readable list of strings."""
+    rows: list[str] = []
+    if artifact_type == 'boss_dispatch':
+        goal = _compact_text(str(data.get('goal', '-')), 100)
+        status = str(data.get('status', '-'))
+        rows.append(f'Goal: {goal}, Status: {status}')
+        if data.get('tasks'):
+            rows.append(f'Tasks: {len(data["tasks"])}')
+    elif artifact_type == 'coder_loop':
+        status = str(data.get('status', '-'))
+        changes = len(data.get('changes', []))
+        tests = len(data.get('tests', []))
+        rows.append(f'Status: {status}, Changes: {changes}, Tests: {tests}')
+        if data.get('summary'):
+            rows.append(f'  {_compact_text(str(data["summary"]), 100)}')
+    elif artifact_type == 'verifier_loop':
+        status = str(data.get('status', '-'))
+        risk = str(data.get('risk_level', '-'))
+        fixes = len(data.get('must_fix', []))
+        rows.append(f'Status: {status}, Risk: {risk}, Fixes: {fixes}')
+        if data.get('summary'):
+            rows.append(f'  {_compact_text(str(data["summary"]), 100)}')
+    elif artifact_type == 'boss_review':
+        decision = _compact_text(str(data.get('decision', '-')), 80)
+        status = str(data.get('status', '-'))
+        rows.append(f'Decision: {decision}, Status: {status}')
+        if data.get('next_goal'):
+            rows.append(f'  Next: {_compact_text(str(data["next_goal"]), 100)}')
+    else:
+        # Generic fallback
+        for key in ('status', 'summary', 'goal', 'decision'):
+            if data.get(key):
+                rows.append(f'{key}: {_compact_text(str(data[key]), 100)}')
+    return rows
+
+
+def _loop_history_lines(project_root: Path, max_loops: int = 5) -> list[str]:
+    """Show a timeline of what happened in each loop."""
+    coder_dir = project_root / '.coder'
+    if not coder_dir.exists():
+        return ['Kein .coder-Verzeichnis vorhanden.']
+    rows: list[str] = []
+    # Find all loop numbers
+    loop_numbers: set[int] = set()
+    pattern = re.compile(r'^(boss_dispatch|coder_loop|verifier_loop|boss_review)_(\d+)\.json$')
+    for path in coder_dir.iterdir():
+        match = pattern.match(path.name)
+        if match:
+            loop_numbers.add(int(match.group(2)))
+    if not loop_numbers:
+        return ['Keine Loop-Historie vorhanden.']
+    for loop_num in sorted(loop_numbers)[-max_loops:]:
+        steps: list[str] = []
+        dispatch = _json_file(coder_dir / f'boss_dispatch_{loop_num}.json')
+        if dispatch:
+            steps.append('Boss dispatched')
+        coder = _json_file(coder_dir / f'coder_loop_{loop_num}.json')
+        if coder:
+            coder_status = str(coder.get('status', ''))
+            steps.append(f'Coder {coder_status}' if coder_status else 'Coder implemented')
+        verifier = _json_file(coder_dir / f'verifier_loop_{loop_num}.json')
+        if verifier:
+            verifier_status = str(verifier.get('status', ''))
+            steps.append(f'Verifier {verifier_status}' if verifier_status else 'Verifier checked')
+        review = _json_file(coder_dir / f'boss_review_{loop_num}.json')
+        if review:
+            review_status = str(review.get('status', ''))
+            steps.append(f'Boss {review_status}' if review_status else 'Boss reviewed')
+        timeline = ' -> '.join(steps) if steps else 'keine Daten'
+        rows.append(f'Loop {loop_num}: {timeline}')
+    return rows
 
 
 def _short_list(title: str, items: list[str], limit: int = 4) -> list[str]:
@@ -778,7 +1062,22 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
     txt = Text()
     txt.append('Projektstatus\n', style='bold cyan')
     txt.append(f"State: {snap['state']}\n", style='green' if snap['state'] in ('done', 'idle') else ('red' if snap['state'] == 'blocked' else 'yellow'))
-    txt.append(f"Support: {support.get('label', '-')} ({support.get('status', '-')})\n", style='dim')
+    # Support tier with visual styling
+    support_status = support.get('status', '-')
+    support_label = support.get('label', '-')
+    if support_status in ('stable', 'ok'):
+        support_style = 'bold green'
+        tier_tag = '[STABLE]'
+    elif support_status in ('limited', 'advanced'):
+        support_style = 'bold yellow'
+        tier_tag = '[ADVANCED]'
+    elif support_status == 'experimental':
+        support_style = 'bold red'
+        tier_tag = '[EXPERIMENTAL]'
+    else:
+        support_style = 'dim'
+        tier_tag = ''
+    txt.append(f"Support: {support_label} ({support_status}) {tier_tag}\n", style=support_style)
     txt.append(f"Aktiv: {snap['activity']}\n")
     txt.append(f"Loop: {snap['loop'] or '-'}\n")
     txt.append(f"Rolle: {snap['active_role'] or '-'}\n")
@@ -833,6 +1132,17 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
         )
     if state.get('status') in ('resumeable', 'paused'):
         txt.append('Resume: letzter sichere Punkt verfügbar\n', style='bold yellow')
+    # Watchdog state explanations
+    for wd_state in ('stuck', 'slow', 'recovering', 'degraded', 'starting'):
+        actors_in_state = watchdog.get(wd_state) or []
+        if actors_in_state and wd_state in WATCHDOG_EXPLANATIONS:
+            txt.append(f"  {WATCHDOG_EXPLANATIONS[wd_state]}\n", style='dim italic')
+    # Error recommendations
+    error_recs = _error_recommendations(state, watchdog)
+    if error_recs:
+        txt.append('Empfehlungen:\n', style='bold yellow')
+        for rec in error_recs[:3]:
+            txt.append(f'  {rec}\n', style='yellow')
     if snap['goal']:
         txt.append(f"Ziel: {snap['goal']}\n", style='dim')
     if snap['decision']:
@@ -1038,6 +1348,20 @@ def _footer(status_msg: str, theme: str) -> Panel:
     line = Text()
     line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [Z]dash [V]ver', style='bold')
     line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
+    # Support tier indicator in footer
+    try:
+        from .orchestrator import runtime_support_profile
+        cfg = load_cfg()
+        support = runtime_support_profile(cfg)
+        support_status = support.get('status', '-')
+        if support_status in ('stable', 'ok'):
+            line.append('  [STABLE]', style='bold green')
+        elif support_status in ('limited', 'advanced'):
+            line.append('  [ADVANCED]', style='bold yellow')
+        elif support_status == 'experimental':
+            line.append('  [EXPERIMENTAL]', style='bold red')
+    except Exception:
+        pass
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
 

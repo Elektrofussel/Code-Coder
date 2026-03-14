@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.16.0
+- **M1.2 Hard JSON Schema Validation:** Neues `coder/schemas.py` Modul mit strukturierter Output-Validierung; `OutputVerdict` (ACCEPTED/NORMALIZED/REJECTED), `ErrorClass` (INVALID_OUTPUT, TIMEOUT, PROVIDER_ERROR, PARTIAL_SUCCESS, UNSAFE_RESULT, PARSE_FAILURE); zentrale Validierung für alle Rollen; Path-Traversal-Checks für Coder-Outputs; Integration in Orchestrator
+- **M1.3 Provider-Abstraktion:** `AgentCapabilities` Dataclass für saubere Capability-Trennung; `capabilities_for_agent()` bestimmt Dispatch basierend auf execution_mode statt Agent-Name; `build_env()` unterstützt minimax via name ODER profile; sauberere Trennung zwischen CLI- und API-Agenten
+- **M2.2 TUI Diff-View:** `_git_diff_lines()` mit mode='full' für echte Unified-Diff-Anzeige; `_format_diff_output()` für lesbare Diff-Formatierung; `_artifact_lines()` zeigt jetzt JSON-Inhaltssummen statt nur Dateinamen; `_humanize_artifact()` konvertiert JSON zu menschenlesbaren Text; `_loop_history_lines()` zeigt Timeline pro Loop; `_changed_file_lines()` zeigt letzte 3 Loops
+- **M2.3 Kontextsensitive Hilfe:** `WATCHDOG_EXPLANATIONS` Dict mit deutschen Erklärungen für alle Watchdog-States; `_error_recommendations()` gibt konkrete Handlungsempfehlungen basierend auf Fehlertyp; `_context_help_text()` zeigt kontextsensitive Hilfe basierend auf Seite und State; Support-Tier-Indikator ([STABLE]/[ADVANCED]/[EXPERIMENTAL]) im Footer
+- **Phase 4 Freie Rollenwahl:** `AgentCatalogEntry` hat jetzt `can_orchestrate`, `can_generate_code`, `can_review_code`, `can_access_workspace`, `max_context_tokens` Felder; `ROLE_REQUIREMENTS` Dict definiert was jede Rolle braucht; `agent_meets_role_requirements()` prüft Capabilities statt statische Listen; `agents_for_role()` nutzt jetzt Capability-basierte Validierung
+- **Phase 5 Neue Agenten:** Kimi, Grok, Gemini, OpenRouter sind jetzt als 'limited' (statt 'experimental') eingestuft; komplette `selectable_models` Tupel für alle neuen Agenten; `provider_base_url` und `provider_env_key` konfiguriert; SUPPORT_MATRIX erweitert um neue Kombinationen (claude+kimi+minimax, claude+grok+minimax, etc.)
+- Test-Suite von 241 Tests (alle bestanden)
+
 ## v1.15.1
 - **Parallel Structured Changes Fix:** `apply_structured_coder_changes` unterstützt jetzt `is_workspace` und `real_project_root` Parameter um absolute Pfade von API-basierten Codern (MiniMax, z.ai) korrekt in Worker-Workspaces aufzulösen; `_resolve_for_workspace` Hilfsfunktion konvertiert absolute Pfade wie `/root/e2e-parallel-test/mathlib.py` zu workspace-relativen Pfaden; `project_root` Parameter zu `_run_parallel_worker_task` hinzugefuegt; Bug behoben wo Dateien nicht im Worker-Workspace erstellt wurden
 - Test-Suite von 242 Tests (unveraendert, alle gruen)

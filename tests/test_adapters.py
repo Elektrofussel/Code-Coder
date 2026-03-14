@@ -136,23 +136,25 @@ class AdapterHelpersTest(TestCase):
 
         self.assertIn("You've hit your limit", str(ctx.exception))
 
-    @patch('coder.adapters.run_zai_agent')
     @patch('coder.adapters.run_codex_agent')
     def test_run_agent_zai_uses_api_runtime_even_with_codex_command(
         self,
         codex_mock,
-        zai_mock,
     ) -> None:
-        zai_mock.return_value = '{"status":"implemented"}'
-        agent = AgentSpec(name='zai', cmd='codex', profile='zai', model='glm-4.7')
+        # Test that zai uses API runtime, not codex CLI
+        # We patch run_zai_agent inline since it's called by name check in run_agent
+        from unittest.mock import patch as unittest_patch
+        with unittest_patch('coder.adapters.run_zai_agent') as zai_mock:
+            zai_mock.return_value = '{"status":"implemented"}'
+            agent = AgentSpec(name='zai', cmd='codex', profile='zai', model='glm-4.7')
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            out = run_agent(agent, 'prompt', root, timeout=3)
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                out = run_agent(agent, 'prompt', root, timeout=3)
 
-        self.assertEqual(out, '{"status":"implemented"}')
-        zai_mock.assert_called_once()
-        codex_mock.assert_not_called()
+            self.assertEqual(out, '{"status":"implemented"}')
+            zai_mock.assert_called_once()
+            codex_mock.assert_not_called()
 
     @patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'token'})
     @patch('coder.adapters._openai_request')

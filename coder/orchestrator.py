@@ -38,6 +38,15 @@ from .parallel import (
     workers_state_path,
     write_parallel_json,
 )
+from .schemas import (
+    validate_output as schemas_validate_output,
+    OutputVerdict,
+    ErrorClass,
+    _normalize_payload,
+    _validate_fields,
+    is_safe_payload,
+    classify_error,
+)
 from .release import APP_VERSION
 from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
@@ -3118,20 +3127,14 @@ def normalize_review_result(review_json: dict | None, verifier_json: dict | None
 
 
 def _failure_kind(detail: str, parsed: dict | None = None) -> str:
-    if parsed and str(parsed.get('status', '')).lower() == 'blocked':
-        return 'blocked'
-    low = str(detail or '').lower()
-    if 'timed out' in low or 'timeout' in low:
-        return 'timeout'
-    if 'kein parsebares json' in low or 'no parseable json' in low or 'parsebares json' in low:
-        return 'parse'
-    if 'http=' in low or 'unauthorized' in low or 'forbidden' in low or 'missing api key' in low:
-        return 'provider'
-    return 'unknown'
+    """Delegate to schemas.classify_error() for error classification."""
+    return classify_error(detail, parsed).value
 
 
 def boss_recovery_policy(stage: str, detail: str, attempt: int, max_attempts: int, parsed: dict | None = None) -> dict:
-    kind = _failure_kind(detail, parsed)
+    # Use ErrorClass from schemas for classification
+    error_class = classify_error(detail, parsed)
+    kind = error_class.value
     if attempt < max_attempts:
         action = 'retry'
         summary = f'Boss-{stage} wird erneut versucht ({attempt}/{max_attempts})'
@@ -3159,6 +3162,8 @@ def coder_recovery_policy(
     total_attempts: int,
     parsed: dict | None = None,
 ) -> dict:
+    # Use ErrorClass from schemas for classification
+    error_class = classify_error(detail, parsed)
     status = str((parsed or {}).get('status', '')).lower()
     if status in ('implemented', 'accepted', 'done', 'ok'):
         action = 'accept'
@@ -3175,7 +3180,7 @@ def coder_recovery_policy(
     return {
         'actor': agent_name,
         'stage': 'coder',
-        'kind': _failure_kind(detail, parsed),
+        'kind': error_class.value,
         'action': action,
         'summary': summary,
         'detail': str(detail or status or ''),
@@ -3184,6 +3189,8 @@ def coder_recovery_policy(
 
 
 def verifier_recovery_policy(detail: str, attempt: int, max_attempts: int, parsed: dict | None = None) -> dict:
+    # Use ErrorClass from schemas for classification
+    error_class = classify_error(detail, parsed)
     if parsed:
         return {
             'actor': 'verifier',
@@ -3203,7 +3210,7 @@ def verifier_recovery_policy(detail: str, attempt: int, max_attempts: int, parse
     return {
         'actor': 'verifier',
         'stage': 'verifier',
-        'kind': _failure_kind(detail, parsed),
+        'kind': error_class.value,
         'action': action,
         'summary': summary,
         'detail': str(detail or ''),
@@ -3339,186 +3346,17 @@ def _normalize_text_list(values: object) -> list[str]:
 
 
 def normalize_stage_payload(stage: str, payload: dict | None, loop: int = 0) -> dict | None:
+    """Normalize payload - now delegates to schemas module."""
     if not isinstance(payload, dict):
         return None
-    data = dict(payload)
-    if stage == 'init':
-        data['summary'] = _normalize_text_value(data.get('summary'))
-        data['project_name'] = _normalize_text_value(data.get('project_name'))
-        data['structure'] = _normalize_text_list(data.get('structure'))
-        plan_steps = []
-        for item in data.get('plan_steps') or []:
-            if isinstance(item, dict):
-                plan_steps.append(
-                    {
-                        'id': _normalize_text_value(item.get('id') or f'S{len(plan_steps) + 1}', f'S{len(plan_steps) + 1}'),
-                        'title': _normalize_text_value(item.get('title')),
-                        'goal': _normalize_text_value(item.get('goal')),
-                    }
-                )
-            else:
-                title = _normalize_text_value(item)
-                if title:
-                    plan_steps.append({'id': f'S{len(plan_steps) + 1}', 'title': title, 'goal': ''})
-        data['plan_steps'] = [item for item in plan_steps if item.get('title')]
-        data['init_commands'] = _normalize_text_list(data.get('init_commands'))
-        return data
-
-    if stage == 'dispatch':
-        data['loop'] = int(data.get('loop') or loop or 0)
-        status = _normalize_text_value(data.get('status')).lower()
-        if status == 'accepted':
-            status = 'done'
-        data['status'] = status
-        data['summary'] = _normalize_text_value(data.get('summary'))
-        data['goal'] = _normalize_text_value(data.get('goal'))
-        data['coder_prompt'] = _normalize_text_value(data.get('coder_prompt'))
-        data['verifier_focus'] = _normalize_text_list(data.get('verifier_focus'))
-        data['done_when'] = _normalize_text_list(data.get('done_when'))
-        data['notes'] = _normalize_text_value(data.get('notes'))
-        return data
-
-    if stage == 'coder':
-        data['loop'] = int(data.get('loop') or loop or 0)
-        status = _normalize_text_value(data.get('status')).lower()
-        if status == 'partial':
-            status = 'partial_success'
-        data['status'] = status
-        data['changes'] = _normalize_text_list(data.get('changes'))
-        data['tests'] = _normalize_text_list(data.get('tests'))
-        data['summary'] = _normalize_text_value(data.get('summary'))
-        data['notes'] = _normalize_text_value(data.get('notes'))
-        data['mkdirs'] = _normalize_text_list(data.get('mkdirs'))
-        file_writes = []
-        for item in data.get('file_writes') or []:
-            if not isinstance(item, dict):
-                continue
-            path = _normalize_text_value(item.get('path'))
-            if not path:
-                continue
-            file_writes.append({'path': path, 'content': str(item.get('content') or '')})
-        data['file_writes'] = file_writes
-        file_patches = []
-        for item in data.get('file_patches') or []:
-            if not isinstance(item, dict):
-                continue
-            path = _normalize_text_value(item.get('path'))
-            search = str(item.get('search') or '')
-            replace = str(item.get('replace') or '')
-            if not path or not search:
-                continue
-            file_patches.append({'path': path, 'search': search, 'replace': replace})
-        data['file_patches'] = file_patches
-        file_appends = []
-        for item in data.get('file_appends') or []:
-            if not isinstance(item, dict):
-                continue
-            path = _normalize_text_value(item.get('path'))
-            content = str(item.get('content') or '')
-            if not path or not content:
-                continue
-            file_appends.append({'path': path, 'content': content})
-        data['file_appends'] = file_appends
-        data['file_deletes'] = _normalize_text_list(data.get('file_deletes'))
-        return data
-
-    if stage == 'verifier':
-        data['loop'] = int(data.get('loop') or loop or 0)
-        data['status'] = _normalize_text_value(data.get('status')).lower()
-        data['must_fix'] = _normalize_text_list(data.get('must_fix'))
-        data['findings'] = _normalize_text_list(data.get('findings'))
-        data['risk_level'] = _normalize_text_value(data.get('risk_level'), 'medium').lower()
-        data['summary'] = _normalize_text_value(data.get('summary'))
-        return data
-
-    if stage == 'review':
-        data['loop'] = int(data.get('loop') or loop or 0)
-        data['status'] = _normalize_text_value(data.get('status')).lower()
-        decision = _normalize_text_value(data.get('decision'))
-        summary = _normalize_text_value(data.get('summary'))
-        data['summary'] = summary
-        data['decision'] = decision or summary
-        data['changes_required'] = _normalize_text_list(data.get('changes_required'))
-        data['next_goal'] = _normalize_text_value(data.get('next_goal'))
-        data['notes'] = _normalize_text_value(data.get('notes'))
-        return data
-    return data
+    return _normalize_payload(stage, payload, loop)
 
 
 def validate_stage_payload(stage: str, payload: dict | None) -> list[str]:
+    """Validate payload - now delegates to schemas module."""
     if not isinstance(payload, dict):
         return ['payload missing']
-    issues: list[str] = []
-    if stage == 'init':
-        if not payload.get('summary'):
-            issues.append('summary missing')
-        if not isinstance(payload.get('structure'), list):
-            issues.append('structure invalid')
-        if not isinstance(payload.get('plan_steps'), list):
-            issues.append('plan_steps invalid')
-        return issues
-
-    if stage == 'dispatch':
-        status = str(payload.get('status') or '').lower()
-        if status not in ('dispatch', 'done', 'blocked'):
-            issues.append(f'status invalid={status}')
-        if status == 'dispatch':
-            has_parallel_tasks = bool(payload.get('coding_tasks'))
-            if not payload.get('goal'):
-                issues.append('goal missing')
-            if not payload.get('coder_prompt') and not has_parallel_tasks:
-                issues.append('coder_prompt missing')
-            if not payload.get('done_when') and not has_parallel_tasks:
-                issues.append('done_when missing')
-        if not payload.get('summary'):
-            issues.append('summary missing')
-        return issues
-
-    if stage == 'coder':
-        status = str(payload.get('status') or '').lower()
-        if status not in ('implemented', 'partial_success', 'blocked'):
-            issues.append(f'status invalid={status}')
-        structured = bool(
-            payload.get('mkdirs')
-            or payload.get('file_writes')
-            or payload.get('file_patches')
-            or payload.get('file_appends')
-            or payload.get('file_deletes')
-        )
-        if status == 'implemented' and not (payload.get('changes') or structured or payload.get('tests')):
-            issues.append('implemented without changes')
-        for item in payload.get('file_writes') or []:
-            if not isinstance(item, dict) or not item.get('path'):
-                issues.append('file_writes invalid')
-                break
-        for item in payload.get('file_patches') or []:
-            if not isinstance(item, dict) or not item.get('path') or not item.get('search'):
-                issues.append('file_patches invalid')
-                break
-        for item in payload.get('file_appends') or []:
-            if not isinstance(item, dict) or not item.get('path') or not str(item.get('content') or ''):
-                issues.append('file_appends invalid')
-                break
-        return issues
-
-    if stage == 'verifier':
-        status = str(payload.get('status') or '').lower()
-        if status not in ('accepted', 'needs_fix', 'blocked'):
-            issues.append(f'status invalid={status}')
-        if str(payload.get('risk_level') or '').lower() not in ('low', 'medium', 'high'):
-            issues.append(f"risk_level invalid={payload.get('risk_level')}")
-        if not payload.get('summary'):
-            issues.append('summary missing')
-        return issues
-
-    if stage == 'review':
-        status = str(payload.get('status') or '').lower()
-        if status not in ('done', 'continue', 'blocked'):
-            issues.append(f'status invalid={status}')
-        if not payload.get('decision') and not payload.get('summary'):
-            issues.append('decision missing')
-        return issues
-    return issues
+    return _validate_fields(stage, payload)
 
 
 def build_boss_init_assignment(requirements: str, project_root: Path, roles: dict, req_file: Path, protocol_existing: str) -> str:
@@ -4865,6 +4703,11 @@ def run_coder_with_fallback(
             raw = run_agent(agent, agent_prompt, project_root, timeout=timeout)
             parsed = normalize_stage_payload('coder', extract_json(raw), loop=loop)
             validation = validate_stage_payload('coder', parsed)
+            # Add safety check for coder stage using schemas.is_safe_payload()
+            if not validation and parsed:
+                safety_issues = is_safe_payload('coder', parsed)
+                if safety_issues:
+                    validation = safety_issues
             if validation:
                 parsed = None
                 reason = 'ungueltiges coder-json: ' + ', '.join(validation[:4])
