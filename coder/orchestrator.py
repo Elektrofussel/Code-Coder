@@ -97,6 +97,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'tui': ['--tail', '--refresh', '-h', '--help'],
     'logs': ['-n', '-h', '--help'],
     'completion': ['bash', '-h', '--help'],
+    'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--audit', '-h', '--help'],
 }
 
 
@@ -457,6 +458,23 @@ def build_parser() -> argparse.ArgumentParser:
     s_control.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
     s_control.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
     s_control.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
+
+    # Admin subcommand (alias for control)
+    s_admin = sub.add_parser(
+        'admin',
+        help='AI Control Center Admin - Alias fuer control.',
+        description='Oeffnet das AI Control Center fuer zentrale AI-Ressourcenverwaltung.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_admin.add_argument('--dashboard', action='store_true', help='Zeige das Control Center Dashboard.')
+    s_admin.add_argument('--providers', action='store_true', help='Liste alle Provider.')
+    s_admin.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
+    s_admin.add_argument('--agents', action='store_true', help='Liste alle Agents.')
+    s_admin.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
+    s_admin.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
+    s_admin.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
+    s_admin.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
+    s_admin.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
 
     return parser
 
@@ -5472,6 +5490,15 @@ def run(
     runtime_action_note: str = '',
     dry_run: bool = False,
 ) -> None:
+    # Code-Coder 2.0: Control Center Setup-Pflicht
+    try:
+        from .control_center.registry import is_control_center_initialized
+        from .control_center.setup import check_and_run_setup
+        if not is_control_center_initialized():
+            check_and_run_setup()
+    except Exception:
+        pass
+
     cfg = load_cfg()
     if not cfg:
         raise SystemExit('Bitte zuerst: coder setup --wizard')
@@ -6554,6 +6581,17 @@ def main() -> None:
         run_tui(a.tail, a.refresh); return
     if a.cmd == 'logs':
         logs(a.n); return
+    if a.cmd == 'admin':
+        # Delegate to control
+        a.cmd = 'control'
+        if not hasattr(a, 'setup'): a.setup = False
+        if not hasattr(a, 'status'): a.status = False
+        if not hasattr(a, 'dashboard'): a.dashboard = True
+        if not hasattr(a, 'providers'): a.providers = False
+        if not hasattr(a, 'subscriptions'): a.subscriptions = False
+        if not hasattr(a, 'agents'): a.agents = False
+        if not hasattr(a, 'quota'): a.quota = False
+        if not hasattr(a, 'audit'): a.audit = False
     if a.cmd == 'control':
         from .control_center import (
             check_and_run_setup,

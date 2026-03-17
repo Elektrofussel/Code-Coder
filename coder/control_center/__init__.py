@@ -52,6 +52,7 @@ from .registry import (
 from .setup import (
     check_and_run_setup,
     get_setup_status,
+    run_interactive_setup_wizard,
     run_setup_wizard,
 )
 
@@ -93,6 +94,7 @@ __all__ = [
     "set_control_center_initialized",
     "get_control_center_config",
     "run_setup_wizard",
+    "run_interactive_setup_wizard",
     "check_and_run_setup",
     "get_setup_status",
 ]

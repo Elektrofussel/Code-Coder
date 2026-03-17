@@ -82,6 +82,8 @@ else
   echo "[coder-installer] WARNING: Claude Code install failed (continuing anyway)."
 fi
 $SUDO ln -sf "$INSTALL_DIR/coder.sh" "$BIN_LINK"
+$SUDO chmod +x "$INSTALL_DIR/coder-control.sh"
+$SUDO ln -sf "$INSTALL_DIR/coder-control.sh" "/usr/local/bin/code-coder-control"
 
 # smoke check
 if ! "$BIN_LINK" --help >/dev/null 2>&1; then

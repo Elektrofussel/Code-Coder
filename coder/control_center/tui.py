@@ -1,17 +1,48 @@
-"""AI Control Center - Terminal User Interface."""
+"""AI Control Center - Interactive Terminal User Interface."""
 from __future__ import annotations
 
 import sys
+import time
+from datetime import datetime
 from typing import Any
 
 try:
     from rich.console import Console
+    from rich.layout import Layout
+    from rich.live import Live
     from rich.panel import Panel
     from rich.table import Table
     from rich.text import Text
+    from rich.align import Align
+    from rich.columns import Columns
+    from rich import box
     RICH_AVAILABLE = True
 except ImportError:
     RICH_AVAILABLE = False
+
+
+PAGES = [
+    ("1", "Dashboard"),
+    ("2", "Provider"),
+    ("3", "Subscriptions"),
+    ("4", "Agents"),
+    ("5", "Quota"),
+    ("6", "Policies"),
+    ("7", "Audit Log"),
+]
+
+HELP_TEXT = """[bold cyan]AI Control Center 2.0 - Tastenkürzel[/bold cyan]
+
+[yellow]Navigation:[/yellow]
+  [cyan]1-7[/cyan]   Seite wechseln
+  [cyan]Tab/p[/cyan] Nächste Seite
+  [cyan]r[/cyan]     Aktualisieren
+
+[yellow]Aktionen:[/yellow]
+  [cyan]s[/cyan]     Setup-Wizard starten
+  [cyan]h/?[/cyan]   Hilfe ein-/ausblenden
+  [cyan]q[/cyan]     Beenden
+"""
 
 
 class ControlCenterTUI:
@@ -24,70 +55,61 @@ class ControlCenterTUI:
             self.console = None
 
     def print(self, message: str, style: str | None = None) -> None:
-        """Print a message."""
         if self.console:
             self.console.print(message, style=style)
         else:
             print(message)
 
     def print_header(self, title: str) -> None:
-        """Print a header."""
         if self.console:
             self.console.print(f"\n[bold cyan]{title}[/bold cyan]\n")
         else:
             print(f"\n=== {title} ===\n")
 
     def print_providers(self, providers: list) -> None:
-        """Print providers table."""
         if not providers:
-            self.print("No providers configured.")
+            self.print("Keine Provider konfiguriert.")
             return
-
         if RICH_AVAILABLE:
-            table = Table(title="AI Providers")
+            table = Table(title="AI Provider", box=box.ROUNDED)
             table.add_column("ID", style="cyan")
             table.add_column("Name", style="green")
-            table.add_column("Models", style="yellow")
+            table.add_column("Modelle", style="yellow")
             table.add_column("Integration", style="magenta")
             table.add_column("Status", style="white")
-
             for p in providers:
                 table.add_row(
                     p.id,
                     p.display_name,
                     ", ".join(p.model_families[:2]) + ("..." if len(p.model_families) > 2 else ""),
                     p.integration_class.value,
-                    "[green]Enabled[/green]" if p.enabled else "[red]Disabled[/red]",
+                    "[green]Aktiv[/green]" if p.enabled else "[red]Deaktiviert[/red]",
                 )
-
             self.console.print(table)
         else:
-            print("Providers:")
             for p in providers:
                 print(f"  - {p.id}: {p.display_name}")
 
     def print_subscriptions(self, subscriptions: list) -> None:
-        """Print subscriptions table."""
         if not subscriptions:
-            self.print("No subscriptions configured.")
+            self.print("Keine Subscriptions konfiguriert.")
             return
-
         if RICH_AVAILABLE:
-            table = Table(title="Subscriptions")
+            table = Table(title="Subscriptions", box=box.ROUNDED)
             table.add_column("Name", style="cyan")
             table.add_column("Provider", style="green")
-            table.add_column("State", style="yellow")
+            table.add_column("Zustand", style="yellow")
             table.add_column("Health", style="magenta")
-            table.add_column("Usage", style="white")
-
+            table.add_column("Nutzung", style="white")
             from .models import SubscriptionState
             for s in subscriptions:
                 state_color = {
                     SubscriptionState.ACTIVE: "green",
                     SubscriptionState.WARNING: "yellow",
                     SubscriptionState.QUOTA_EXHAUSTED: "red",
+                    SubscriptionState.AUTH_FAILED: "red",
+                    SubscriptionState.READY: "cyan",
                 }.get(s.state, "white")
-
                 table.add_row(
                     s.name,
                     s.provider_id,
@@ -95,36 +117,32 @@ class ControlCenterTUI:
                     s.health_status,
                     f"{s.current_usage.get('used', 0)} / {s.current_usage.get('limit', 'N/A')}",
                 )
-
             self.console.print(table)
         else:
-            print("Subscriptions:")
             for s in subscriptions:
                 print(f"  - {s.name}: {s.state.value} ({s.provider_id})")
 
     def print_agents(self, agents: list) -> None:
-        """Print agents table."""
         if not agents:
-            self.print("No agents configured.")
+            self.print("Keine Agenten konfiguriert.")
             return
-
         if RICH_AVAILABLE:
-            table = Table(title="Agents")
+            table = Table(title="Agenten", box=box.ROUNDED)
             table.add_column("Name", style="cyan")
-            table.add_column("Role", style="green")
+            table.add_column("Rolle", style="green")
             table.add_column("Provider", style="yellow")
-            table.add_column("Model", style="magenta")
-            table.add_column("State", style="white")
-            table.add_column("Priority", style="white")
-
+            table.add_column("Modell", style="magenta")
+            table.add_column("Zustand", style="white")
+            table.add_column("Priorität", style="white")
             from .models import AgentState
             for a in agents:
                 state_color = {
                     AgentState.ACTIVE: "green",
+                    AgentState.READY: "cyan",
                     AgentState.FALLBACK_ONLY: "yellow",
                     AgentState.DISABLED: "red",
+                    AgentState.SUSPENDED: "red",
                 }.get(a.state, "white")
-
                 table.add_row(
                     a.name,
                     a.role.value,
@@ -133,27 +151,22 @@ class ControlCenterTUI:
                     f"[{state_color}]{a.state.value}[/{state_color}]",
                     str(a.priority),
                 )
-
             self.console.print(table)
         else:
-            print("Agents:")
             for a in agents:
                 print(f"  - {a.name}: {a.role.value} ({a.state.value})")
 
     def print_quota_status(self, quotas: list) -> None:
-        """Print quota status."""
         if not quotas:
-            self.print("No quota data available.")
+            self.print("Keine Quota-Daten verfügbar.")
             return
-
         if RICH_AVAILABLE:
-            table = Table(title="Quota Status")
+            table = Table(title="Quota-Status", box=box.ROUNDED)
             table.add_column("Subscription", style="cyan")
-            table.add_column("Used", style="green")
-            table.add_column("Remaining", style="yellow")
+            table.add_column("Verbraucht", style="green")
+            table.add_column("Verbleibend", style="yellow")
             table.add_column("Status", style="magenta")
-            table.add_column("Next Reset", style="white")
-
+            table.add_column("Nächster Reset", style="white")
             from .quota import QuotaStatus, format_reset_time_berlin, get_next_reset_time
             for q in quotas:
                 status_color = {
@@ -161,7 +174,6 @@ class ControlCenterTUI:
                     QuotaStatus.WARNING: "yellow",
                     QuotaStatus.CRITICAL: "red",
                 }.get(q.status, "white")
-
                 table.add_row(
                     q.subscription_id[:20],
                     f"{q.current_usage:.1f}",
@@ -169,133 +181,448 @@ class ControlCenterTUI:
                     f"[{status_color}]{q.status.value}[/{status_color}]",
                     format_reset_time_berlin(get_next_reset_time(q)),
                 )
-
             self.console.print(table)
         else:
-            print("Quota Status:")
             for q in quotas:
                 print(f"  - {q.subscription_id}: {q.remaining}/{q.max_quota} ({q.status.value})")
 
     def print_audit_log(self, events: list, limit: int = 20) -> None:
-        """Print audit log."""
         if not events:
-            self.print("No audit events.")
+            self.print("Keine Audit-Ereignisse.")
             return
-
         events = events[-limit:]
-
         if RICH_AVAILABLE:
-            table = Table(title=f"Audit Log (last {limit})")
-            table.add_column("Time", style="cyan", no_wrap=True)
-            table.add_column("Event", style="green")
-            table.add_column("Entity", style="yellow")
-            table.add_column("Message", style="white")
-
+            table = Table(title=f"Audit Log (letzte {limit})", box=box.ROUNDED)
+            table.add_column("Zeit", style="cyan", no_wrap=True)
+            table.add_column("Ereignis", style="green")
+            table.add_column("Entität", style="yellow")
+            table.add_column("Meldung", style="white")
             for e in events:
                 table.add_row(
                     e.timestamp.strftime("%H:%M:%S"),
                     e.event_type.value,
                     f"{e.entity_type}:{e.entity_name}",
-                    e.message[:50],
+                    e.message[:60],
                 )
-
             self.console.print(table)
         else:
-            print(f"Audit Log (last {limit}):")
             for e in events:
                 print(f"  [{e.timestamp.strftime('%H:%M:%S')}] {e.event_type.value}: {e.message}")
 
     def print_dashboard(self, status: dict, providers: list, subscriptions: list, agents: list, quotas: list) -> None:
-        """Print control center dashboard."""
         if RICH_AVAILABLE:
-            # Header
-            self.console.print("\n[bold cyan]╔════════════════════════════════════════════════════════╗[/bold cyan]")
-            self.console.print("[bold cyan]║         AI Control Center - Dashboard               ║[/bold cyan]")
-            self.console.print("[bold cyan]╚════════════════════════════════════════════════════════╝[/bold cyan]\n")
-
-            # Status
-            status_text = "[green]✓ Initialized[/green]" if status.get("initialized") else "[red]✗ Not Initialized[/red]"
+            self.console.print("\n[bold cyan]╔════════════════════════════════════════════════╗[/bold cyan]")
+            self.console.print("[bold cyan]║      AI Control Center 2.0 - Dashboard        ║[/bold cyan]")
+            self.console.print("[bold cyan]╚════════════════════════════════════════════════╝[/bold cyan]\n")
+            status_text = "[green]✓ Initialisiert[/green]" if status.get("initialized") else "[red]✗ Nicht initialisiert[/red]"
             self.console.print(f"Status: {status_text}")
-            self.console.print(f"Providers: {len(providers)} | Subscriptions: {len(subscriptions)} | Agents: {len(agents)}\n")
-
-            # Quick status tables
+            self.console.print(f"Provider: {len(providers)} | Subscriptions: {len(subscriptions)} | Agenten: {len(agents)}\n")
             if agents:
                 self.print_agents(agents)
-
             if quotas:
                 self.print_quota_status(quotas)
         else:
-            print("=== AI Control Center Dashboard ===")
-            print(f"Initialized: {status.get('initialized')}")
-            print(f"Providers: {len(providers)}")
+            print("=== AI Control Center 2.0 Dashboard ===")
+            print(f"Initialisiert: {status.get('initialized')}")
+            print(f"Provider: {len(providers)}")
             print(f"Subscriptions: {len(subscriptions)}")
-            print(f"Agents: {len(agents)}")
+            print(f"Agenten: {len(agents)}")
 
     def show_help(self) -> None:
-        """Show help message."""
-        help_text = """
-[cyan]AI Control Center Commands:[/cyan]
-
-  providers      List all providers
-  subscriptions  List all subscriptions
-  agents         List all agents
-  quota          Show quota status
-  audit          Show audit log
-  dashboard      Show full dashboard
-
-  add provider   Add a new provider
-  add agent      Add a new agent
-
-  exit           Exit the Control Center
-"""
         if self.console:
-            self.console.print(Panel(help_text, title="Help"))
+            self.console.print(Panel(HELP_TEXT, title="Hilfe"))
         else:
-            print(help_text)
+            print(HELP_TEXT)
 
 
-def run_control_center_tui() -> None:
-    """Run the Control Center TUI."""
-    from .registry import (
-        AgentRegistry,
-        ProviderRegistry,
-        SubscriptionRegistry,
-    )
+def _load_data() -> dict:
+    """Load all data from registries."""
+    from .registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
     from .quota import get_quota_monitor
+    from .policy import AuditLogger, PolicyEngine
+    from .setup import get_setup_status
 
-    tui = ControlCenterTUI()
     provider_registry = ProviderRegistry()
     subscription_registry = SubscriptionRegistry()
     agent_registry = AgentRegistry()
     quota_monitor = get_quota_monitor()
+    audit_logger = AuditLogger()
+    policy_engine = PolicyEngine()
 
-    tui.print_header("AI Control Center")
+    return {
+        "status": get_setup_status(),
+        "providers": provider_registry.list_all(),
+        "subscriptions": subscription_registry.list_all(),
+        "agents": agent_registry.list_all(),
+        "quotas": quota_monitor.get_all_quotas(),
+        "policies": policy_engine.list_policies(),
+        "events": audit_logger.list_events(limit=50),
+    }
 
-    # Load default providers if none exist
-    if not provider_registry.list_all():
-        provider_registry.load_defaults()
 
-    # Show dashboard
-    status = {"initialized": True}  # Simplified
-    providers = provider_registry.list_all()
-    subscriptions = subscription_registry.list_all()
-    agents = agent_registry.list_all()
-    quotas = quota_monitor.get_all_quotas()
+def _make_header(current_page: int, show_help: bool) -> Panel:
+    """Create the header panel."""
+    page_names = [p[1] for p in PAGES]
+    tabs = []
+    for i, (key, name) in enumerate(PAGES):
+        if i == current_page:
+            tabs.append(f"[bold white on blue] {key}:{name} [/bold white on blue]")
+        else:
+            tabs.append(f"[dim] {key}:{name} [/dim]")
+    tabs_text = "  ".join(tabs)
+    title = Text("AI Control Center 2.0", style="bold cyan")
+    return Panel(
+        Align.center(Text.from_markup(f"[bold cyan]AI Control Center 2.0[/bold cyan]\n{tabs_text}")),
+        style="cyan",
+    )
 
-    tui.print_dashboard(status, providers, subscriptions, agents, quotas)
+
+def _make_footer(current_page: int) -> Panel:
+    keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
+    return Panel(Text.from_markup(keys), style="dim")
+
+
+def _make_dashboard_panel(data: dict) -> Panel:
+    """Create the dashboard overview panel."""
+    status = data["status"]
+    providers = data["providers"]
+    subscriptions = data["subscriptions"]
+    agents = data["agents"]
+    quotas = data["quotas"]
+
+    init_text = "[green]✓ Initialisiert[/green]" if status.get("initialized") else "[red]✗ Nicht initialisiert[/red]"
+
+    # Count states
+    active_agents = sum(1 for a in agents if a.state.value == "active")
+    ready_agents = sum(1 for a in agents if a.state.value == "ready")
+    from .models import SubscriptionState
+    active_subs = sum(1 for s in subscriptions if s.state == SubscriptionState.ACTIVE)
+    warning_subs = sum(1 for s in subscriptions if s.state == SubscriptionState.WARNING)
+    exhausted_subs = sum(1 for s in subscriptions if s.state == SubscriptionState.QUOTA_EXHAUSTED)
+
+    content = Text()
+    content.append(f"System:       ", style="dim")
+    content.append_text(Text.from_markup(init_text))
+    content.append(f"\n")
+    content.append(f"Provider:     {len(providers)}\n", style="white")
+    content.append(f"Subscriptions: {len(subscriptions)} gesamt", style="white")
+    if active_subs or warning_subs or exhausted_subs:
+        content.append(f"  ({active_subs} aktiv", style="green")
+        if warning_subs:
+            content.append(f", {warning_subs} Warnung", style="yellow")
+        if exhausted_subs:
+            content.append(f", {exhausted_subs} erschöpft", style="red")
+        content.append(")")
+    content.append(f"\nAgenten:      {len(agents)} gesamt", style="white")
+    if active_agents or ready_agents:
+        content.append(f"  ({active_agents} aktiv", style="green")
+        if ready_agents:
+            content.append(f", {ready_agents} bereit", style="cyan")
+        content.append(")")
+    content.append(f"\nQuota-Eintr.: {len(quotas)}\n", style="white")
+    content.append(f"\nAktualisiert: {datetime.now().strftime('%H:%M:%S')}", style="dim")
+
+    return Panel(content, title="[bold]Dashboard[/bold]", border_style="cyan")
+
+
+def _make_providers_panel(providers: list) -> Panel:
+    """Create providers table panel."""
+    if not providers:
+        return Panel("[dim]Keine Provider konfiguriert.[/dim]", title="[bold]Provider[/bold]", border_style="cyan")
+    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
+    table.add_column("ID", style="cyan", min_width=10)
+    table.add_column("Name", style="white", min_width=20)
+    table.add_column("Modelle", style="yellow")
+    table.add_column("Integration", style="magenta")
+    table.add_column("Status")
+    for p in providers:
+        ic = p.integration_class.value.replace("_", " ")
+        table.add_row(
+            p.id,
+            p.display_name,
+            ", ".join(p.model_families[:2]) + ("..." if len(p.model_families) > 2 else ""),
+            ic,
+            "[green]Aktiv[/green]" if p.enabled else "[red]Deaktiviert[/red]",
+        )
+    return Panel(table, title=f"[bold]Provider[/bold] ({len(providers)})", border_style="cyan")
+
+
+def _make_subscriptions_panel(subscriptions: list) -> Panel:
+    """Create subscriptions table panel."""
+    if not subscriptions:
+        return Panel("[dim]Keine Subscriptions konfiguriert.[/dim]", title="[bold]Subscriptions[/bold]", border_style="cyan")
+    from .models import SubscriptionState
+    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
+    table.add_column("Name", style="cyan")
+    table.add_column("Provider", style="white")
+    table.add_column("Zustand")
+    table.add_column("Health", style="white")
+    table.add_column("Letzte Sync", style="dim")
+    STATE_COLORS = {
+        SubscriptionState.ACTIVE: "green",
+        SubscriptionState.WARNING: "yellow",
+        SubscriptionState.QUOTA_EXHAUSTED: "red",
+        SubscriptionState.AUTH_FAILED: "red",
+        SubscriptionState.READY: "cyan",
+        SubscriptionState.CONFIGURED: "blue",
+        SubscriptionState.DISABLED: "red",
+        SubscriptionState.EXPIRED: "red",
+        SubscriptionState.RATE_LIMITED: "yellow",
+        SubscriptionState.DEGRADED: "yellow",
+    }
+    for s in subscriptions:
+        color = STATE_COLORS.get(s.state, "white")
+        last_sync = s.last_sync.strftime("%H:%M:%S") if s.last_sync else "Nie"
+        table.add_row(
+            s.name,
+            s.provider_id,
+            f"[{color}]{s.state.value}[/{color}]",
+            s.health_status,
+            last_sync,
+        )
+    return Panel(table, title=f"[bold]Subscriptions[/bold] ({len(subscriptions)})", border_style="cyan")
+
+
+def _make_agents_panel(agents: list) -> Panel:
+    """Create agents table panel."""
+    if not agents:
+        return Panel("[dim]Keine Agenten konfiguriert.[/dim]", title="[bold]Agenten[/bold]", border_style="cyan")
+    from .models import AgentState
+    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
+    table.add_column("Name", style="cyan")
+    table.add_column("Rolle", style="white")
+    table.add_column("Provider", style="white")
+    table.add_column("Modell", style="yellow")
+    table.add_column("Zustand")
+    table.add_column("Prio", style="dim")
+    STATE_COLORS = {
+        AgentState.ACTIVE: "green",
+        AgentState.READY: "cyan",
+        AgentState.DRAFT: "blue",
+        AgentState.FALLBACK_ONLY: "yellow",
+        AgentState.DEGRADED: "yellow",
+        AgentState.SUSPENDED: "red",
+        AgentState.DISABLED: "red",
+        AgentState.REMOVED: "red",
+    }
+    for a in agents:
+        color = STATE_COLORS.get(a.state, "white")
+        table.add_row(
+            a.name,
+            a.role.value,
+            a.preferred_provider_id or "-",
+            a.model or "-",
+            f"[{color}]{a.state.value}[/{color}]",
+            str(a.priority),
+        )
+    return Panel(table, title=f"[bold]Agenten[/bold] ({len(agents)})", border_style="cyan")
+
+
+def _make_quota_panel(quotas: list) -> Panel:
+    """Create quota status panel."""
+    if not quotas:
+        return Panel("[dim]Keine Quota-Daten verfügbar.[/dim]", title="[bold]Quota Monitor[/bold]", border_style="cyan")
+    from .quota import QuotaStatus, format_reset_time_berlin, get_next_reset_time
+    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
+    table.add_column("Subscription", style="cyan")
+    table.add_column("Verbraucht", style="white")
+    table.add_column("Verbleibend", style="white")
+    table.add_column("Status")
+    table.add_column("Nächster Reset", style="dim")
+    table.add_column("Quelle", style="dim")
+    STATUS_COLORS = {
+        QuotaStatus.OK: "green",
+        QuotaStatus.WARNING: "yellow",
+        QuotaStatus.CRITICAL: "red",
+        QuotaStatus.UNKNOWN: "white",
+    }
+    for q in quotas:
+        color = STATUS_COLORS.get(q.status, "white")
+        next_reset = format_reset_time_berlin(get_next_reset_time(q))
+        table.add_row(
+            q.subscription_id[:25],
+            f"{q.current_usage:.1f}",
+            f"{q.remaining:.1f}",
+            f"[{color}]{q.status.value}[/{color}]",
+            next_reset,
+            q.data_source,
+        )
+    return Panel(table, title="[bold]Quota Monitor[/bold]", border_style="cyan")
+
+
+def _make_policies_panel(policies: list) -> Panel:
+    """Create policies table panel."""
+    if not policies:
+        return Panel("[dim]Keine Policies konfiguriert.[/dim]", title="[bold]Policies[/bold]", border_style="cyan")
+    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
+    table.add_column("Name", style="cyan")
+    table.add_column("Trigger", style="yellow")
+    table.add_column("Aktion", style="magenta")
+    table.add_column("Status")
+    table.add_column("Priorität", style="dim")
+    for p in policies:
+        table.add_row(
+            p.name,
+            p.trigger.value,
+            p.action.value,
+            "[green]Aktiv[/green]" if p.enabled else "[red]Deaktiviert[/red]",
+            str(p.priority),
+        )
+    return Panel(table, title=f"[bold]Policies[/bold] ({len(policies)})", border_style="cyan")
+
+
+def _make_audit_panel(events: list) -> Panel:
+    """Create audit log panel."""
+    if not events:
+        return Panel("[dim]Keine Audit-Ereignisse.[/dim]", title="[bold]Audit Log[/bold]", border_style="cyan")
+    events = list(reversed(events[-50:]))
+    table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
+    table.add_column("Zeit", style="dim", no_wrap=True)
+    table.add_column("Ereignis", style="green")
+    table.add_column("Entität", style="yellow")
+    table.add_column("Meldung", style="white")
+    for e in events[:30]:
+        table.add_row(
+            e.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            e.event_type.value,
+            f"{e.entity_type}:{e.entity_name}" if e.entity_name else e.entity_type,
+            e.message[:70],
+        )
+    return Panel(table, title=f"[bold]Audit Log[/bold] (letzte {min(len(events), 30)})", border_style="cyan")
+
+
+def _make_layout(current_page: int, data: dict, show_help: bool) -> Layout:
+    """Build the full layout for a given page."""
+    layout = Layout()
+    layout.split_column(
+        Layout(name="header", size=5),
+        Layout(name="body"),
+        Layout(name="footer", size=3),
+    )
+
+    layout["header"].update(_make_header(current_page, show_help))
+    layout["footer"].update(_make_footer(current_page))
+
+    if show_help:
+        layout["body"].update(Panel(HELP_TEXT, title="[bold]Hilfe[/bold]", border_style="yellow"))
+        return layout
+
+    if current_page == 0:
+        layout["body"].update(_make_dashboard_panel(data))
+    elif current_page == 1:
+        layout["body"].update(_make_providers_panel(data["providers"]))
+    elif current_page == 2:
+        layout["body"].update(_make_subscriptions_panel(data["subscriptions"]))
+    elif current_page == 3:
+        layout["body"].update(_make_agents_panel(data["agents"]))
+    elif current_page == 4:
+        layout["body"].update(_make_quota_panel(data["quotas"]))
+    elif current_page == 5:
+        layout["body"].update(_make_policies_panel(data["policies"]))
+    elif current_page == 6:
+        layout["body"].update(_make_audit_panel(data["events"]))
+
+    return layout
+
+
+def run_control_center_tui() -> None:
+    """Run the interactive Control Center TUI."""
+    if not RICH_AVAILABLE:
+        # Fallback: static output
+        tui = ControlCenterTUI()
+        data = _load_data()
+        tui.print_dashboard(data["status"], data["providers"], data["subscriptions"], data["agents"], data["quotas"])
+        return
+
+    console = Console()
+
+    # Check if terminal supports interactive mode
+    if not sys.stdout.isatty():
+        data = _load_data()
+        tui = ControlCenterTUI()
+        tui.print_dashboard(data["status"], data["providers"], data["subscriptions"], data["agents"], data["quotas"])
+        return
+
+    try:
+        import tty
+        import termios
+        import select
+    except ImportError:
+        data = _load_data()
+        tui = ControlCenterTUI()
+        tui.print_dashboard(data["status"], data["providers"], data["subscriptions"], data["agents"], data["quotas"])
+        return
+
+    current_page = 0
+    show_help = False
+    data = _load_data()
+    last_refresh = time.time()
+    REFRESH_INTERVAL = 30  # auto-refresh every 30s
+
+    def get_key(fd: int) -> str:
+        """Read a single key press."""
+        ready = select.select([fd], [], [], 0.5)[0]
+        if not ready:
+            return ""
+        ch = sys.stdin.read(1)
+        return ch
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+
+    try:
+        tty.setraw(fd)
+        with Live(console=console, refresh_per_second=2, screen=True) as live:
+            while True:
+                # Auto-refresh
+                now = time.time()
+                if now - last_refresh > REFRESH_INTERVAL:
+                    data = _load_data()
+                    last_refresh = now
+
+                live.update(_make_layout(current_page, data, show_help))
+
+                key = get_key(fd)
+                if not key:
+                    continue
+
+                if key == "q" or key == "\x03":  # q or Ctrl+C
+                    break
+                elif key in "1234567":
+                    current_page = int(key) - 1
+                    show_help = False
+                elif key in ("\t", "p"):  # Tab or p
+                    current_page = (current_page + 1) % len(PAGES)
+                    show_help = False
+                elif key in ("h", "?"):
+                    show_help = not show_help
+                elif key == "r":
+                    data = _load_data()
+                    last_refresh = time.time()
+                elif key == "s":
+                    # Exit Live mode and run setup
+                    break
+
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+    # If 's' was pressed, run setup
+    if key == "s":
+        from .setup import run_interactive_setup_wizard
+        run_interactive_setup_wizard()
 
 
 def main() -> None:
     """Main entry point for Control Center TUI."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="AI Control Center")
-    parser.add_argument("--dashboard", action="store_true", help="Show dashboard")
-    parser.add_argument("--providers", action="store_true", help="List providers")
-    parser.add_argument("--subscriptions", action="store_true", help="List subscriptions")
-    parser.add_argument("--agents", action="store_true", help="List agents")
-    parser.add_argument("--quota", action="store_true", help="Show quota status")
-    parser.add_argument("--audit", action="store_true", help="Show audit log")
+    parser = argparse.ArgumentParser(description="AI Control Center 2.0")
+    parser.add_argument("--dashboard", action="store_true", help="Dashboard anzeigen")
+    parser.add_argument("--providers", action="store_true", help="Provider auflisten")
+    parser.add_argument("--subscriptions", action="store_true", help="Subscriptions auflisten")
+    parser.add_argument("--agents", action="store_true", help="Agenten auflisten")
+    parser.add_argument("--quota", action="store_true", help="Quota-Status anzeigen")
+    parser.add_argument("--audit", action="store_true", help="Audit-Log anzeigen")
     args = parser.parse_args()
 
     tui = ControlCenterTUI()
@@ -303,11 +630,7 @@ def main() -> None:
     if args.dashboard or not any([args.providers, args.subscriptions, args.agents, args.quota, args.audit]):
         run_control_center_tui()
     else:
-        from .registry import (
-            AgentRegistry,
-            ProviderRegistry,
-            SubscriptionRegistry,
-        )
+        from .registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
         from .quota import get_quota_monitor
         from .policy import AuditLogger
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.0.0
+- **Code-Coder 2.0 - AI Control Center:** Vollständige Einführung des AI Control Centers als zentrale Verwaltungs- und Überwachungsschicht für alle AI-Provider, Subscriptions und Agenten
+- **Getrennte TUI-Oberflächen:** Neue interaktive Control Center TUI (`code-coder-control` / `coder admin`) als dedizierte Admin-Oberfläche; klassische Code-Coder TUI bleibt als Arbeitsumgebung erhalten
+- **Setup-Pflicht:** Code-Coder 2.0 startet nicht ohne initialisiertes Control Center; automatischer Setup-Wizard beim ersten Start
+- **Provider-Registry:** Anthropic/Claude, OpenAI/ChatGPT, MiniMax, z.ai/GLM, Kimi, Gemini, Grok mit vollständigen Metadaten und Integrations-Klassen (fully/partially/managed)
+- **Subscription-Registry:** Zustandsmaschine mit 13 Zuständen (Unconfigured → Ready → Active → ...) für alle Nutzerzugänge mit Health-Monitoring
+- **Agent-Registry:** Vollständige Agenten-Profile mit Rolle, Priorität, Fallback-Kette, Budget-Verhalten, Fehlerstrategie und 8 Zuständen
+- **Quota- und Rate-Limit-Monitoring:** Adaptives Polling (aktiv: 20-30s, passiv: 2-5min, Warnung: 15s), Reset-Zeiten in Europe/Berlin
+- **Orchestrierungs-Engine:** Dynamische Routing-Entscheidungen basierend auf Quota-Status, Agent-Zustand und Policy-Regeln
+- **Policy-System:** Regelbasiertes Routing mit Triggern (Quota-Warnung, Auth-Fehler, Agent-Fehler) und Aktionen (Fallback, Pause, Switch)
+- **Audit-Historie:** Vollständige Ereignisprotokollierung aller relevanten Systemzustände (bis 1000 Ereignisse)
+- **Interaktiver Setup-Wizard:** Geführte Einrichtung von Provider, Subscription und Agent beim ersten Start mit Rich-TUI
+- **Interaktive Control Center TUI:** 7-seitige Rich-TUI mit Dashboard, Provider-, Subscription-, Agenten-, Quota-, Policy- und Audit-Ansicht; Tastaturnavigation
+- **`code-coder-control` / `coder admin`:** Neue dedizierte Befehle für die Control Center Verwaltung
+- Test-Suite: 242 Tests (alle grün)
+
 ## v1.16.0
 - **M1.2 Hard JSON Schema Validation:** Neues `coder/schemas.py` Modul mit strukturierter Output-Validierung; `OutputVerdict` (ACCEPTED/NORMALIZED/REJECTED), `ErrorClass` (INVALID_OUTPUT, TIMEOUT, PROVIDER_ERROR, PARTIAL_SUCCESS, UNSAFE_RESULT, PARSE_FAILURE); zentrale Validierung für alle Rollen; Path-Traversal-Checks für Coder-Outputs; Integration in Orchestrator
 - **M1.3 Provider-Abstraktion:** `AgentCapabilities` Dataclass für saubere Capability-Trennung; `capabilities_for_agent()` bestimmt Dispatch basierend auf execution_mode statt Agent-Name; `build_env()` unterstützt minimax via name ODER profile; sauberere Trennung zwischen CLI- und API-Agenten

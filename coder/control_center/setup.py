@@ -132,6 +132,114 @@ def run_setup_wizard(
     return result
 
 
+def run_interactive_setup_wizard() -> dict:
+    """Run an interactive setup wizard using Rich prompts.
+
+    Returns:
+        Setup result dictionary
+    """
+    try:
+        from rich.prompt import Prompt, Confirm
+        from rich.console import Console
+        from rich.panel import Panel
+        rich_available = True
+    except ImportError:
+        rich_available = False
+
+    if not rich_available:
+        return run_setup_wizard(interactive=False)
+
+    console = Console()
+
+    console.print(Panel(
+        "[bold cyan]Willkommen beim AI Control Center 2.0 Setup-Wizard![/bold cyan]\n\n"
+        "Dieser Wizard hilft dir, dein Control Center einzurichten.\n"
+        "Du wählst Provider, Subscription-Name und Agenten-Konfiguration.",
+        title="[bold]AI Control Center Setup[/bold]",
+        border_style="cyan",
+    ))
+
+    # Show provider choices
+    console.print("\n[bold yellow]Verfügbare Provider:[/bold yellow]")
+    from .models import DEFAULT_PROVIDERS
+    for i, p in enumerate(DEFAULT_PROVIDERS, 1):
+        console.print(f"  [cyan]{i}[/cyan]. {p.display_name} ({p.id})")
+
+    # Ask for provider selection
+    provider_choice = Prompt.ask(
+        "\nProvider auswählen (Nummer oder ID)",
+        default="1",
+    )
+
+    # Resolve provider ID
+    selected_provider_id = "anthropic"
+    try:
+        idx = int(provider_choice) - 1
+        if 0 <= idx < len(DEFAULT_PROVIDERS):
+            selected_provider_id = DEFAULT_PROVIDERS[idx].id
+        else:
+            selected_provider_id = provider_choice
+    except ValueError:
+        selected_provider_id = provider_choice
+
+    # Validate provider ID
+    valid_ids = [p.id for p in DEFAULT_PROVIDERS]
+    if selected_provider_id not in valid_ids:
+        console.print(f"[yellow]Unbekannter Provider '{selected_provider_id}', verwende 'anthropic'.[/yellow]")
+        selected_provider_id = "anthropic"
+
+    # Ask for subscription name
+    subscription_name = Prompt.ask("Subscription-Name", default="default")
+
+    # Ask for agent configuration
+    console.print("\n[bold yellow]Agenten-Konfiguration:[/bold yellow]")
+    agent_name = Prompt.ask("Agenten-Name", default="main")
+
+    console.print("Verfügbare Rollen: boss, coder, verifier, fallback")
+    agent_role = Prompt.ask("Agenten-Rolle", default="coder")
+
+    # Default model by provider
+    default_models = {
+        "anthropic": "claude-opus-4-6",
+        "openai": "gpt-4o",
+        "minimax": "MiniMax-M2",
+        "zai": "glm-4.5",
+        "kimi": "moonshot-v1-128k",
+        "gemini": "gemini-2.0-flash",
+        "grok": "grok-3",
+    }
+    default_model = default_models.get(selected_provider_id, "claude-opus-4-6")
+    model = Prompt.ask("Modell", default=default_model)
+
+    # Show summary
+    console.print("\n[bold cyan]Zusammenfassung:[/bold cyan]")
+    console.print(f"  Provider:     [green]{selected_provider_id}[/green]")
+    console.print(f"  Subscription: [green]{subscription_name}[/green]")
+    console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model})")
+
+    confirmed = Confirm.ask("\nSetup durchführen?", default=True)
+    if not confirmed:
+        console.print("[yellow]Setup abgebrochen.[/yellow]")
+        return {"success": False, "errors": ["Abgebrochen durch Benutzer"]}
+
+    console.print("\n[dim]Initialisiere Control Center...[/dim]")
+    result = run_setup_wizard(
+        interactive=False,
+        provider_id=selected_provider_id,
+        subscription_name=subscription_name,
+        agent_name=agent_name,
+        agent_role=agent_role,
+        model=model,
+    )
+
+    if result["success"]:
+        console.print("[green]✓ Control Center erfolgreich eingerichtet![/green]")
+    else:
+        console.print(f"[red]Setup fehlgeschlagen: {result.get('errors', [])}[/red]")
+
+    return result
+
+
 def check_and_run_setup() -> bool:
     """Check if Control Center needs setup and run wizard if needed.
 
@@ -141,13 +249,22 @@ def check_and_run_setup() -> bool:
     if is_control_center_initialized():
         return True
 
-    # Run non-interactive setup with defaults
+    # Use interactive wizard if running in a TTY, otherwise non-interactive
+    import sys
     try:
-        run_setup_wizard(interactive=False)
+        if sys.stdout.isatty():
+            result = run_interactive_setup_wizard()
+        else:
+            result = run_setup_wizard(interactive=False)
         return is_control_center_initialized()
     except Exception as e:
         print(f"Setup failed: {e}")
-        return False
+        # Fallback to non-interactive
+        try:
+            run_setup_wizard(interactive=False)
+            return is_control_center_initialized()
+        except Exception:
+            return False
 
 
 def get_setup_status() -> dict:
