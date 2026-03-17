@@ -1,6 +1,8 @@
 # Code-Coder
 
-**Code-Coder** ist ein rollenbasierter Vibe-Coding-Orchestrator für lokale Agent-CLIs (Boss/Coder/Verifier), mit Live-Session, append-only Projektprotokoll und wiederaufnehmbaren Workflows.
+**Code-Coder 2.0** ist eine zentrale AI-Control- und Agent-Orchestrierungsplattform.
+
+Sie vereint einen rollenbasierten Vibe-Coding-Orchestrator (Boss/Coder/Verifier) mit einem vollständigen **AI Control Center** zur Verwaltung und Überwachung aller AI-Provider, Subscriptions und Agenten.
 
 ---
 
@@ -18,6 +20,10 @@ Startseiten und Handbücher:
 - [Migrationen](docs/reference/MIGRATIONS.md)
 - [Release / E2E-Matrix](docs/reference/RELEASE.md)
 
+**2.0 – AI Control Center:**
+- `coder admin` / `coder control` – Control Center starten
+- `code-coder-control` – eigenständiger Befehl nach Installation
+
 Empfohlene Lesereihenfolge:
 1. Installation und globales Setup: [GETTING_STARTED.md](docs/manuals/GETTING_STARTED.md)
 2. Projekt aus einer `Projekt.md` starten: [GETTING_STARTED.md#vom-konzept-zum-workspace](docs/manuals/GETTING_STARTED.md#vom-konzept-zum-workspace)
@@ -30,6 +36,7 @@ Empfohlene Lesereihenfolge:
 
 ## Schnellnavigation
 
+- AI Control Center: [AI Control Center](#ai-control-center)
 - Installation: [Installation](#installation)
 - Schnellstart: [Quickstart](#quickstart)
 - Konzept zu Code: [Von Konzept zu Code](#von-konzept-zu-code)
@@ -46,6 +53,18 @@ Empfohlene Lesereihenfolge:
 
 ## Features
 
+### AI Control Center (2.0)
+- **AI Control Center** als zentrale Verwaltungsschicht für alle AI-Ressourcen
+- **Provider-Registry**: Anthropic, OpenAI, MiniMax, z.ai, Kimi, Gemini, Grok mit Integrations-Klassen (fully/partially/managed)
+- **Subscription-Registry**: Zustandsmaschine (Unconfigured → Ready → Active → ...) mit Health-Monitoring
+- **Agent-Registry**: Vollständige Agenten-Profile mit Rolle, Priorität, Fallback-Kette und Fehlerstrategie
+- **Quota-Monitoring**: Adaptives Polling (aktiv: 20–30 s, passiv: 2–5 min), Reset-Zeiten in Europe/Berlin
+- **Policy-System**: Regelbasiertes Routing bei Quota-Warnung, Auth-Fehlern und Agent-Fehlern
+- **Audit-Historie**: Vollständige Ereignisprotokollierung
+- **Interaktive Control Center TUI** (`coder admin` / `code-coder-control`): 7-seitige Rich-Oberfläche
+- **Setup-Pflicht**: Beim ersten Start wird automatisch ein Setup-Wizard gestartet
+
+### Coding-Orchestrator
 - Rollenmodell: **Boss / Coder / Verifier**
 - `coder init <datei.md>`: Boss-getriebene Initialisierung im Verzeichnis der Projektdatei
 - `coder code` / `coder run`: Boss→Coder→Verifier→Boss-Loops
@@ -89,6 +108,7 @@ curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-co
 Was passiert:
 - clone/update nach `/opt/code-coder`
 - symlink `/usr/local/bin/coder`
+- symlink `/usr/local/bin/code-coder-control`
 
 Danach:
 ```bash
@@ -101,6 +121,12 @@ coder completion bash
 ## Quickstart
 
 ```bash
+# AI Control Center (2.0 – Pflicht beim ersten Start)
+coder admin                      # interaktive Control Center TUI
+code-coder-control               # eigenständiger Befehl (nach Installation)
+coder control --setup            # Setup ohne interaktive TUI
+coder control --status           # Status anzeigen
+
 coder setup --wizard
 # optional: partial setup erlauben
 coder setup --wizard --no-strict
@@ -584,6 +610,28 @@ coder stop
 - `boss`: startet/öffnet Session
 - `attach`: reconnect
 - `stop`: beendet Session
+
+### AI Control Center
+```bash
+coder admin                      # Control Center TUI starten (7 Seiten: Dashboard, Provider, Subscriptions, Agenten, Quota, Policies, Audit)
+coder control                    # Alias
+code-coder-control               # eigenständiger Befehl
+coder control --setup            # Setup-Wizard direkt
+coder control --status           # Status anzeigen
+coder control --providers        # Provider-Liste
+coder control --subscriptions    # Subscriptions-Liste
+coder control --agents           # Agenten-Liste
+coder control --quota            # Quota-Status
+coder control --audit            # Audit-Log
+```
+
+Tastenkürzel in der Control Center TUI:
+- `1`–`7`: Seite wechseln (Dashboard / Provider / Subscriptions / Agenten / Quota / Policies / Audit Log)
+- `Tab` / `p`: nächste Seite
+- `r`: Daten aktualisieren
+- `s`: Setup-Wizard starten
+- `h` / `?`: Hilfe
+- `q`: beenden
 
 ### Status
 ```bash

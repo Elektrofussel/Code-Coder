@@ -25,7 +25,28 @@ coder --help
 coder version
 ```
 
-## 2. Globales Setup
+## 2. AI Control Center initialisieren (2.0 – Pflicht)
+
+Code-Coder 2.0 benötigt ein initialisiertes AI Control Center. Beim ersten Start von `coder code` oder `coder run` wird automatisch ein Setup-Wizard ausgelöst, wenn das Control Center noch nicht eingerichtet ist.
+
+Du kannst das Control Center auch manuell öffnen:
+
+```bash
+coder admin
+# oder nach Installation:
+code-coder-control
+```
+
+Der Setup-Wizard führt durch die Einrichtung von:
+- Provider (z. B. Anthropic/Claude, MiniMax, z.ai)
+- Subscription (Zugangsdaten)
+- Agent (Rolle, Modell)
+
+Danach ist das Control Center einsatzbereit. Die TUI zeigt Dashboard, Provider, Subscriptions, Agenten, Quota-Status, Policies und Audit-Log.
+
+---
+
+## 4. Globales Setup
 
 Richte Boss, Coder, Verifier und optionale Provider einmal global ein:
 
@@ -46,7 +67,7 @@ Wenn du spaeter etwas aendern willst:
 coder config --wizard
 ```
 
-## 3. Projekt vorbereiten
+## 5. Projekt vorbereiten
 
 Lege fuer jedes Projekt einen eigenen Ordner an und speichere dort eine `Projekt.md`.
 
@@ -61,7 +82,7 @@ nano Projekt.md
 Die `Projekt.md` ist kein Nebendetail, sondern die zentrale Vorgabe fuer den Boss.
 Je klarer diese Datei ist, desto besser funktioniert der gesamte Loop.
 
-## 4. Gute Projekt.md schreiben
+## 6. Gute Projekt.md schreiben
 
 Eine gute `Projekt.md` beschreibt:
 - das Ziel
@@ -100,7 +121,7 @@ Die App soll Aufgaben anlegen, abhaken und loeschen koennen.
 - Daten bleiben nach Neustart erhalten
 ```
 
-## 5. Vom Konzept zum Workspace
+## 7. Vom Konzept zum Workspace
 
 Initialisiere das Projekt direkt im Verzeichnis deiner `Projekt.md`:
 
@@ -127,7 +148,7 @@ Wichtige erzeugte Dateien:
 - `Coder/BOSS_PLAN.md`
 - `Verifier/MiniMax.md`
 
-## 6. Ersten Coding-Lauf starten
+## 8. Ersten Coding-Lauf starten
 
 Danach startest du den eigentlichen Arbeitslauf:
 
@@ -147,7 +168,7 @@ Ein Loop bedeutet:
 3. Der Verifier prueft die Umsetzung.
 4. Der Boss entscheidet ueber `continue`, `blocked` oder `done`.
 
-## 7. Was waehrend eines Laufs wichtig ist
+## 9. Was waehrend eines Laufs wichtig ist
 
 Die wichtigsten Beobachtungspunkte:
 - `Projekt-Plan.md`
@@ -166,7 +187,7 @@ coder logs -n 120
 coder tui
 ```
 
-## 8. Live oder no-live
+## 10. Live oder no-live
 
 `--no-live` ist sinnvoll, wenn du:
 - einen reproduzierbaren nicht-interaktiven Lauf willst
@@ -175,7 +196,7 @@ coder tui
 
 Ohne `--no-live` kann zusaetzlich eine Boss-Live-Session ueber `tmux` genutzt werden.
 
-## 9. Empfohlener sicherer Erstlauf
+## 11. Empfohlener sicherer Erstlauf
 
 ```bash
 coder setup --wizard

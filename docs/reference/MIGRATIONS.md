@@ -1,6 +1,6 @@
 # Migrationen
 
-`Code-Coder v1.0.0` fuehrt eine formalisierte Versions- und Migrationslogik fuer Config und Runtime-State ein.
+`Code-Coder` fuehrt seit v1.0.0 eine formalisierte Versions- und Migrationslogik fuer Config und Runtime-State ein. Ab v2.0.0 kommen zusaetzlich die Control Center Daten unter `~/.coder/control_center/` hinzu.
 
 ## Versionsfelder
 

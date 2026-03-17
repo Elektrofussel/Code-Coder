@@ -10,7 +10,7 @@ coder version
 coder completion bash
 ```
 
-`coder version` zeigt SemVer plus Commit, z.B. `coder version: 1.0.0 (abc1234)`.
+`coder version` zeigt SemVer plus Commit, z.B. `coder version: 2.0.0 (abc1234)`.
 
 ## Setup und Konfiguration
 
@@ -214,6 +214,35 @@ coder agent-status verifier --tail 200
 ```
 
 Zeigt Logs und Status einzelner Agenten.
+
+## AI Control Center
+
+### `coder admin` / `coder control`
+
+```bash
+coder admin                      # Control Center TUI starten (Alias für coder control)
+code-coder-control               # eigenständiger Befehl nach Installation
+coder control --setup            # Setup-Wizard direkt aufrufen
+coder control --status           # Initialisierungsstatus anzeigen
+coder control --providers        # Provider-Liste ausgeben
+coder control --subscriptions    # Subscriptions ausgeben
+coder control --agents           # Agenten ausgeben
+coder control --quota            # Quota-Status ausgeben
+coder control --audit            # Audit-Log ausgeben
+```
+
+Das AI Control Center ist die zentrale Verwaltungs- und Überwachungsschicht für alle AI-Provider, Subscriptions und Agenten. Es muss beim ersten Start initialisiert werden – Code-Coder 2.0 startet `code`/`run` nicht ohne eingerichtetes Control Center.
+
+**Interaktive TUI** (7 Seiten):
+- `1` – Dashboard: Systemstatus, Zusammenfassung
+- `2` – Provider: Registry mit Integrations-Klassen
+- `3` – Subscriptions: Zustandsmaschine, Health, letzte Sync
+- `4` – Agenten: Rollen, Modelle, Zustände, Prioritäten
+- `5` – Quota Monitor: Verbrauch, Reset-Zeiten (Europe/Berlin)
+- `6` – Policies: Routing-Regeln und Trigger
+- `7` – Audit Log: Ereignishistorie
+
+Tastenkürzel: `1`–`7` Seite, `Tab`/`p` nächste Seite, `r` Aktualisieren, `s` Setup, `h`/`?` Hilfe, `q` Beenden.
 
 ## TUI und Dashboard
 

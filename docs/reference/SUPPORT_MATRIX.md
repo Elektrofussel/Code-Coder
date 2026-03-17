@@ -1,6 +1,6 @@
 # Support-Matrix
 
-Diese Matrix definiert, welche Rollen-Kombinationen fuer `Code-Coder v1.0.0` offiziell gestuetzt sind.
+Diese Matrix definiert, welche Rollen-Kombinationen fuer `Code-Coder v2.0.0` offiziell gestuetzt sind.
 
 ## Status-Stufen
 
@@ -50,7 +50,7 @@ Aktueller Stand:
 
 ## Hinweise zu experimentellen Providern
 
-`openrouter`, `kimi`, `grok` und `gemini` laufen in `v1.0.0` ueber den generischen OpenAI-kompatiblen Providerpfad:
+`openrouter`, `kimi`, `grok` und `gemini` laufen in `v2.0.0` ueber den generischen OpenAI-kompatiblen Providerpfad:
 
 - Base URL wird im Wizard gesetzt
 - API-Key liegt in `~/.coder/secrets.env`

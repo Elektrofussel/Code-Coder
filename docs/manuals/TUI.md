@@ -1,6 +1,49 @@
 # Benutzerhandbuch: TUI
 
-Die TUI ist die zentrale Schaltflaeche fuer Bedienung, Beobachtung und Git-Integration.
+Code-Coder 2.0 besitzt zwei vollständig getrennte Terminal-Oberflächen.
+
+---
+
+## AI Control Center TUI (2.0 – Admin-Oberfläche)
+
+Die Control Center TUI ist die Administrations- und Überwachungsschicht für alle AI-Provider, Subscriptions und Agenten.
+
+Start:
+
+```bash
+coder admin
+# oder
+coder control
+# oder nach Installation:
+code-coder-control
+```
+
+### Seiten
+
+| Taste | Seite       | Inhalt                                           |
+|-------|-------------|--------------------------------------------------|
+| `1`   | Dashboard   | Systemstatus, Übersicht aller Entitäten          |
+| `2`   | Provider    | Registry mit Integrations-Klassen und Modellen   |
+| `3`   | Subscriptions | Zustandsmaschine, Health, letzte Synchronisation |
+| `4`   | Agenten     | Rollen, Modelle, Zustände, Prioritäten           |
+| `5`   | Quota       | Verbrauch, Reset-Zeiten in Europe/Berlin         |
+| `6`   | Policies    | Routing-Regeln und Trigger                       |
+| `7`   | Audit Log   | Ereignishistorie (letzte 50 Ereignisse)          |
+
+### Tastenkürzel
+
+- `1`–`7`: Seite direkt anspringen
+- `Tab` / `p`: nächste Seite
+- `r`: Daten neu laden (manuell; Auto-Refresh alle 30 s)
+- `s`: Setup-Wizard starten
+- `h` / `?`: Hilfe ein-/ausblenden
+- `q`: beenden
+
+---
+
+## Code-Coder TUI (Arbeitsumgebung)
+
+Die klassische TUI ist die zentrale Schaltflaeche fuer Bedienung, Beobachtung und Git-Integration.
 
 Start:
 

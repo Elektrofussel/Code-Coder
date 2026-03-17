@@ -2,7 +2,7 @@
 
 ## Ziel
 
-`Code-Coder v1.0.0` soll reproduzierbar auf frischen LXCs/VMs pruefbar sein.
+`Code-Coder v2.0.0` soll reproduzierbar auf frischen LXCs/VMs pruefbar sein.
 
 ## Schneller Release-Smoketest
 

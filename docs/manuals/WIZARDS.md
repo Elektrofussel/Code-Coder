@@ -5,11 +5,38 @@ Sie helfen bei Setup, Projektstart, Anpassung und Wartung.
 
 ## Uebersicht
 
+- `coder admin` / `coder control --setup` – AI Control Center Setup-Wizard (2.0 – Pflicht beim ersten Start)
 - `coder setup --wizard`
 - `coder init --wizard`
 - `coder config --wizard`
 - `coder update --wizard`
 - `coder uninstall --wizard`
+
+## AI Control Center Setup-Wizard (2.0)
+
+```bash
+coder admin       # interaktive Control Center TUI (startet Wizard wenn nötig)
+coder control --setup    # Setup direkt starten
+```
+
+Der Control Center Setup-Wizard ist der **erste Pflicht-Schritt** in Code-Coder 2.0.
+Er wird automatisch ausgelöst, wenn `coder code` oder `coder run` gestartet wird und kein Control Center initialisiert ist.
+
+Der Wizard erstellt mindestens:
+
+**Schritt 1 – Provider wählen:**
+Auswahl aus der eingebauten Provider-Registry (Anthropic/Claude, OpenAI, MiniMax, z.ai/GLM, Kimi, Gemini, Grok).
+
+**Schritt 2 – Subscription anlegen:**
+Name der Subscription (Standard: `default`). Verknüpft mit dem gewählten Provider.
+
+**Schritt 3 – Agent konfigurieren:**
+Name, Rolle (boss/coder/verifier/fallback) und Modell.
+
+**Schritt 4 – Bestätigung:**
+Zusammenfassung aller Einstellungen mit expliziter Bestätigung vor dem Speichern.
+
+Nach erfolgreichem Abschluss wird das Control Center als initialisiert markiert und alle Default-Policies werden angelegt.
 
 ## setup --wizard
 
@@ -120,7 +147,7 @@ Modelltests:
 ## Rollenregeln
 
 Die Wizard-Validierung ist capability-basiert.
-Fuer `v1.0.0` gilt:
+Fuer `v2.0.0` gilt:
 - Boss-capable: aktuell `claude`, `codex`
 - Coder-capable: `codex`, `claude`, `z.ai`, `openrouter`, `kimi`, `grok`, `gemini`
 - Verifier-capable: `minimax`, `claude`, `openrouter`, `kimi`, `grok`, `gemini`
