@@ -1,0 +1,309 @@
+"""AI Control Center - Registry management for providers, subscriptions, and agents."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from .models import (
+    Agent,
+    AgentState,
+    DEFAULT_PROVIDERS,
+    Provider,
+    Subscription,
+    SubscriptionState,
+    get_default_provider,
+)
+
+
+# Control Center data directory
+CC_BASE = Path.home() / ".coder" / "control_center"
+CC_PROVIDERS = CC_BASE / "providers.json"
+CC_SUBSCRIPTIONS = CC_BASE / "subscriptions.json"
+CC_AGENTS = CC_BASE / "agents.json"
+CC_CONFIG = CC_BASE / "config.json"
+
+
+def ensure_cc_dir() -> None:
+    """Ensure Control Center directory exists."""
+    CC_BASE.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Provider Registry
+# ---------------------------------------------------------------------------
+
+class ProviderRegistry:
+    """Registry for AI providers."""
+
+    def __init__(self):
+        self._providers: dict[str, Provider] = {}
+        self._load()
+
+    def _load(self) -> None:
+        """Load providers from disk."""
+        ensure_cc_dir()
+        if CC_PROVIDERS.exists():
+            try:
+                data = json.loads(CC_PROVIDERS.read_text(encoding="utf-8"))
+                for pdata in data.get("providers", []):
+                    p = Provider.from_dict(pdata)
+                    self._providers[p.id] = p
+            except Exception:
+                pass
+
+    def _save(self) -> None:
+        """Save providers to disk."""
+        ensure_cc_dir()
+        data = {
+            "providers": [p.to_dict() for p in self._providers.values()],
+        }
+        CC_PROVIDERS.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False),
+            encoding="utf-8"
+        )
+
+    def add(self, provider: Provider) -> Provider:
+        """Add or update a provider."""
+        self._providers[provider.id] = provider
+        self._save()
+        return provider
+
+    def get(self, provider_id: str) -> Provider | None:
+        """Get a provider by ID."""
+        return self._providers.get(provider_id)
+
+    def list_all(self) -> list[Provider]:
+        """List all providers."""
+        return list(self._providers.values())
+
+    def list_enabled(self) -> list[Provider]:
+        """List enabled providers."""
+        return [p for p in self._providers.values() if p.enabled]
+
+    def remove(self, provider_id: str) -> bool:
+        """Remove a provider."""
+        if provider_id in self._providers:
+            del self._providers[provider_id]
+            self._save()
+            return True
+        return False
+
+    def load_defaults(self) -> None:
+        """Load default providers."""
+        for p in DEFAULT_PROVIDERS:
+            if p.id not in self._providers:
+                self._providers[p.id] = p
+        self._save()
+
+    def get_or_create_default(self, provider_id: str) -> Provider:
+        """Get existing or create from defaults."""
+        if provider_id in self._providers:
+            return self._providers[provider_id]
+        default = get_default_provider(provider_id)
+        if default:
+            self.add(default)
+            return default
+        raise ValueError(f"Unknown provider: {provider_id}")
+
+
+# ---------------------------------------------------------------------------
+# Subscription Registry
+# ---------------------------------------------------------------------------
+
+class SubscriptionRegistry:
+    """Registry for user subscriptions."""
+
+    def __init__(self):
+        self._subscriptions: dict[str, Subscription] = {}
+        self._load()
+
+    def _load(self) -> None:
+        """Load subscriptions from disk."""
+        ensure_cc_dir()
+        if CC_SUBSCRIPTIONS.exists():
+            try:
+                data = json.loads(CC_SUBSCRIPTIONS.read_text(encoding="utf-8"))
+                for sdata in data.get("subscriptions", []):
+                    s = Subscription.from_dict(sdata)
+                    self._subscriptions[s.id] = s
+            except Exception:
+                pass
+
+    def _save(self) -> None:
+        """Save subscriptions to disk."""
+        ensure_cc_dir()
+        data = {
+            "subscriptions": [s.to_dict() for s in self._subscriptions.values()],
+        }
+        CC_SUBSCRIPTIONS.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False),
+            encoding="utf-8"
+        )
+
+    def add(self, subscription: Subscription) -> Subscription:
+        """Add or update a subscription."""
+        self._subscriptions[subscription.id] = subscription
+        self._save()
+        return subscription
+
+    def get(self, subscription_id: str) -> Subscription | None:
+        """Get a subscription by ID."""
+        return self._subscriptions.get(subscription_id)
+
+    def get_by_name(self, name: str) -> Subscription | None:
+        """Get a subscription by name."""
+        for s in self._subscriptions.values():
+            if s.name == name:
+                return s
+        return None
+
+    def list_all(self) -> list[Subscription]:
+        """List all subscriptions."""
+        return list(self._subscriptions.values())
+
+    def list_enabled(self) -> list[Subscription]:
+        """List enabled subscriptions."""
+        return [s for s in self._subscriptions.values() if s.enabled]
+
+    def list_by_provider(self, provider_id: str) -> list[Subscription]:
+        """List subscriptions for a provider."""
+        return [s for s in self._subscriptions.values() if s.provider_id == provider_id]
+
+    def list_by_state(self, state: SubscriptionState) -> list[Subscription]:
+        """List subscriptions in a specific state."""
+        return [s for s in self._subscriptions.values() if s.state == state]
+
+    def remove(self, subscription_id: str) -> bool:
+        """Remove a subscription."""
+        if subscription_id in self._subscriptions:
+            del self._subscriptions[subscription_id]
+            self._save()
+            return True
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Agent Registry
+# ---------------------------------------------------------------------------
+
+class AgentRegistry:
+    """Registry for agents."""
+
+    def __init__(self):
+        self._agents: dict[str, Agent] = {}
+        self._load()
+
+    def _load(self) -> None:
+        """Load agents from disk."""
+        ensure_cc_dir()
+        if CC_AGENTS.exists():
+            try:
+                data = json.loads(CC_AGENTS.read_text(encoding="utf-8"))
+                for adata in data.get("agents", []):
+                    a = Agent.from_dict(adata)
+                    self._agents[a.id] = a
+            except Exception:
+                pass
+
+    def _save(self) -> None:
+        """Save agents to disk."""
+        ensure_cc_dir()
+        data = {
+            "agents": [a.to_dict() for a in self._agents.values()],
+        }
+        CC_AGENTS.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False),
+            encoding="utf-8"
+        )
+
+    def add(self, agent: Agent) -> Agent:
+        """Add or update an agent."""
+        self._agents[agent.id] = agent
+        self._save()
+        return agent
+
+    def get(self, agent_id: str) -> Agent | None:
+        """Get an agent by ID."""
+        return self._agents.get(agent_id)
+
+    def get_by_name(self, name: str) -> Agent | None:
+        """Get an agent by name."""
+        for a in self._agents.values():
+            if a.name == name:
+                return a
+        return None
+
+    def list_all(self) -> list[Agent]:
+        """List all agents."""
+        return list(self._agents.values())
+
+    def list_enabled(self) -> list[Agent]:
+        """List enabled agents."""
+        return [a for a in self._agents.values() if a.enabled]
+
+    def list_by_role(self, role: str) -> list[Agent]:
+        """List agents by role."""
+        return [a for a in self._agents.values() if a.role.value == role]
+
+    def list_by_state(self, state: AgentState) -> list[Agent]:
+        """List agents in a specific state."""
+        return [a for a in self._agents.values() if a.state == state]
+
+    def list_by_subscription(self, subscription_id: str) -> list[Agent]:
+        """List agents using a subscription."""
+        return [a for a in self._agents.values() if a.subscription_id == subscription_id]
+
+    def remove(self, agent_id: str) -> bool:
+        """Remove an agent."""
+        if agent_id in self._agents:
+            del self._agents[agent_id]
+            self._save()
+            return True
+        return False
+
+    def get_primary_for_role(self, role: str) -> Agent | None:
+        """Get the primary (highest priority) agent for a role."""
+        agents = [a for a in self._agents.values() if a.role.value == role and a.enabled]
+        if not agents:
+            return None
+        return min(agents, key=lambda a: a.priority)
+
+
+# ---------------------------------------------------------------------------
+# Control Center initialization check
+# ---------------------------------------------------------------------------
+
+def is_control_center_initialized() -> bool:
+    """Check if Control Center has been initialized."""
+    ensure_cc_dir()
+    if not CC_CONFIG.exists():
+        return False
+    try:
+        data = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+        return data.get("initialized", False)
+    except Exception:
+        return False
+
+
+def get_control_center_config() -> dict[str, Any]:
+    """Get Control Center configuration."""
+    ensure_cc_dir()
+    if CC_CONFIG.exists():
+        try:
+            return json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def set_control_center_initialized(initialized: bool = True) -> None:
+    """Mark Control Center as initialized."""
+    ensure_cc_dir()
+    config = get_control_center_config()
+    config["initialized"] = initialized
+    config["initialized_at"] = str(Path("/home/claude").stat().st_mtime) if initialized else None
+    CC_CONFIG.write_text(
+        json.dumps(config, indent=2, ensure_ascii=False),
+        encoding="utf-8"
+    )

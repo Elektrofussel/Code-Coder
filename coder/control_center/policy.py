@@ -1,0 +1,390 @@
+"""AI Control Center - Policy Engine and Routing."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+
+# Event types for audit log
+class EventType(Enum):
+    """Event types for audit history."""
+    PROVIDER_ADDED = "provider_added"
+    PROVIDER_UPDATED = "provider_updated"
+    PROVIDER_REMOVED = "provider_removed"
+    SUBSCRIPTION_ADDED = "subscription_added"
+    SUBSCRIPTION_UPDATED = "subscription_updated"
+    SUBSCRIPTION_REMOVED = "subscription_removed"
+    QUOTA_UPDATE = "quota_update"
+    RESET_TIME_UPDATED = "reset_time_updated"
+    AGENT_CREATED = "agent_created"
+    AGENT_UPDATED = "agent_updated"
+    AGENT_REMOVED = "agent_removed"
+    AGENT_REASSIGNED = "agent_reassigned"
+    FALLBACK_ACTIVATED = "fallback_activated"
+    POLICY_TRIGGERED = "policy_triggered"
+    AUTH_ERROR = "auth_error"
+    STATE_CHANGE = "state_change"
+
+
+# Policy actions
+class PolicyAction(Enum):
+    """Actions policies can trigger."""
+    PAUSE_AGENT = "pause_agent"
+    ACTIVATE_FALLBACK = "activate_fallback"
+    SWITCH_PROVIDER = "switch_provider"
+    DISABLE_AGENT = "disable_agent"
+    NOTIFY = "notify"
+    LOG = "log"
+
+
+# Policy trigger types
+class PolicyTrigger(Enum):
+    """Conditions that can trigger policies."""
+    QUOTA_WARNING = "quota_warning"  # Quota below threshold
+    QUOTA_CRITICAL = "quota_critical"  # Quota exhausted
+    RATE_LIMIT = "rate_limit"  # Rate limited
+    AUTH_FAILURE = "auth_failure"  # Auth error
+    AGENT_ERROR = "agent_error"  # Agent error
+    SCHEDULE = "schedule"  # Time-based
+
+
+@dataclass
+class Policy:
+    """Policy rule definition."""
+    id: str
+    name: str
+    description: str = ""
+
+    # Trigger
+    trigger: PolicyTrigger = PolicyTrigger.QUOTA_WARNING
+    trigger_config: dict[str, Any] = field(default_factory=dict)
+
+    # Action
+    action: PolicyAction = PolicyAction.LOG
+    action_config: dict[str, Any] = field(default_factory=dict)
+
+    # Scope
+    target_agent_ids: list[str] = field(default_factory=list)
+    target_provider_ids: list[str] = field(default_factory=list)
+    target_subscription_ids: list[str] = field(default_factory=list)
+
+    # Meta
+    enabled: bool = True
+    priority: int = 100
+    created_at: datetime = field(default_factory=datetime.now)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "trigger": self.trigger.value,
+            "trigger_config": self.trigger_config,
+            "action": self.action.value,
+            "action_config": self.action_config,
+            "target_agent_ids": self.target_agent_ids,
+            "target_provider_ids": self.target_provider_ids,
+            "target_subscription_ids": self.target_subscription_ids,
+            "enabled": self.enabled,
+            "priority": self.priority,
+            "created_at": self.created_at.isoformat(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Policy:
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            description=data.get("description", ""),
+            trigger=PolicyTrigger(data.get("trigger", "quota_warning")),
+            trigger_config=data.get("trigger_config", {}),
+            action=PolicyAction(data.get("action", "log")),
+            action_config=data.get("action_config", {}),
+            target_agent_ids=data.get("target_agent_ids", []),
+            target_provider_ids=data.get("target_provider_ids", []),
+            target_subscription_ids=data.get("target_subscription_ids", []),
+            enabled=data.get("enabled", True),
+            priority=data.get("priority", 100),
+            created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
+        )
+
+
+@dataclass
+class AuditEvent:
+    """Audit event for history tracking."""
+    id: str
+    event_type: EventType
+    timestamp: datetime = field(default_factory=datetime.now)
+
+    # Details
+    entity_type: str = ""  # provider, subscription, agent
+    entity_id: str = ""
+    entity_name: str = ""
+
+    # Change info
+    old_state: str = ""
+    new_state: str = ""
+    changes: dict[str, Any] = field(default_factory=dict)
+
+    # Context
+    message: str = ""
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "event_type": self.event_type.value,
+            "timestamp": self.timestamp.isoformat(),
+            "entity_type": self.entity_type,
+            "entity_id": self.entity_id,
+            "entity_name": self.entity_name,
+            "old_state": self.old_state,
+            "new_state": self.new_state,
+            "changes": self.changes,
+            "message": self.message,
+            "details": self.details,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> AuditEvent:
+        return cls(
+            id=data["id"],
+            event_type=EventType(data["event_type"]),
+            timestamp=datetime.fromisoformat(data["timestamp"]) if data.get("timestamp") else datetime.now(),
+            entity_type=data.get("entity_type", ""),
+            entity_id=data.get("entity_id", ""),
+            entity_name=data.get("entity_name", ""),
+            old_state=data.get("old_state", ""),
+            new_state=data.get("new_state", ""),
+            changes=data.get("changes", {}),
+            message=data.get("message", ""),
+            details=data.get("details", {}),
+        )
+
+
+# Policy storage
+CC_POLICIES = Path.home() / ".coder" / "control_center" / "policies.json"
+CC_AUDIT = Path.home() / ".coder" / "control_center" / "audit.json"
+
+
+# ---------------------------------------------------------------------------
+# Policy Engine
+# ---------------------------------------------------------------------------
+
+class PolicyEngine:
+    """Engine for evaluating and executing policies."""
+
+    def __init__(self):
+        self._policies: dict[str, Policy] = {}
+        self._load_policies()
+
+    def _load_policies(self) -> None:
+        """Load policies from disk."""
+        if CC_POLICIES.exists():
+            try:
+                data = json.loads(CC_POLICIES.read_text(encoding="utf-8"))
+                for pdata in data.get("policies", []):
+                    p = Policy.from_dict(pdata)
+                    self._policies[p.id] = p
+            except Exception:
+                pass
+
+    def _save_policies(self) -> None:
+        """Save policies to disk."""
+        CC_POLICIES.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "policies": [p.to_dict() for p in self._policies.values()],
+        }
+        CC_POLICIES.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def add_policy(self, policy: Policy) -> Policy:
+        """Add a policy."""
+        self._policies[policy.id] = policy
+        self._save_policies()
+        return policy
+
+    def get_policy(self, policy_id: str) -> Policy | None:
+        """Get a policy by ID."""
+        return self._policies.get(policy_id)
+
+    def list_policies(self) -> list[Policy]:
+        """List all policies."""
+        return sorted(self._policies.values(), key=lambda p: p.priority)
+
+    def list_policies_by_trigger(self, trigger: PolicyTrigger) -> list[Policy]:
+        """List policies for a trigger type."""
+        return [p for p in self._policies.values() if p.trigger == trigger and p.enabled]
+
+    def remove_policy(self, policy_id: str) -> bool:
+        """Remove a policy."""
+        if policy_id in self._policies:
+            del self._policies[policy_id]
+            self._save_policies()
+            return True
+        return False
+
+    def evaluate_trigger(
+        self,
+        trigger: PolicyTrigger,
+        context: dict[str, Any],
+    ) -> list[tuple[Policy, dict[str, Any]]]:
+        """Evaluate policies for a trigger and return matching policies with actions."""
+        results = []
+        for policy in self.list_policies_by_trigger(trigger):
+            if self._matches_context(policy, context):
+                action_config = dict(policy.action_config)
+                action_config.update(context)
+                results.append((policy, action_config))
+        return results
+
+    def _matches_context(self, policy: Policy, context: dict[str, Any]) -> bool:
+        """Check if policy matches the context."""
+        # Check agent targets
+        if policy.target_agent_ids:
+            agent_id = context.get("agent_id", "")
+            if agent_id and agent_id not in policy.target_agent_ids:
+                return False
+
+        # Check provider targets
+        if policy.target_provider_ids:
+            provider_id = context.get("provider_id", "")
+            if provider_id and provider_id not in policy.target_provider_ids:
+                return False
+
+        # Check subscription targets
+        if policy.target_subscription_ids:
+            subscription_id = context.get("subscription_id", "")
+            if subscription_id and subscription_id not in policy.target_subscription_ids:
+                return False
+
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Audit Logger
+# ---------------------------------------------------------------------------
+
+class AuditLogger:
+    """Logger for audit events."""
+
+    MAX_EVENTS = 1000
+
+    def __init__(self):
+        self._events: list[AuditEvent] = []
+        self._load_events()
+
+    def _load_events(self) -> None:
+        """Load events from disk."""
+        if CC_AUDIT.exists():
+            try:
+                data = json.loads(CC_AUDIT.read_text(encoding="utf-8"))
+                self._events = [
+                    AuditEvent.from_dict(e)
+                    for e in data.get("events", [])
+                ]
+            except Exception:
+                self._events = []
+
+    def _save_events(self) -> None:
+        """Save events to disk."""
+        CC_AUDIT.parent.mkdir(parents=True, exist_ok=True)
+        # Keep only recent events
+        events_to_save = self._events[-self.MAX_EVENTS:]
+        data = {
+            "events": [e.to_dict() for e in events_to_save],
+        }
+        CC_AUDIT.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def log_event(self, event: AuditEvent) -> None:
+        """Log an event."""
+        self._events.append(event)
+        if len(self._events) > self.MAX_EVENTS:
+            self._events = self._events[-self.MAX_EVENTS:]
+        self._save_events()
+
+    def log(
+        self,
+        event_type: EventType,
+        entity_type: str,
+        entity_id: str,
+        entity_name: str = "",
+        old_state: str = "",
+        new_state: str = "",
+        changes: dict[str, Any] | None = None,
+        message: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> AuditEvent:
+        """Convenience method to create and log an event."""
+        import uuid
+        event = AuditEvent(
+            id=str(uuid.uuid4()),
+            event_type=event_type,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            entity_name=entity_name,
+            old_state=old_state,
+            new_state=new_state,
+            changes=changes or {},
+            message=message,
+            details=details or {},
+        )
+        self.log_event(event)
+        return event
+
+    def list_events(
+        self,
+        event_type: EventType | None = None,
+        entity_id: str | None = None,
+        limit: int = 100,
+    ) -> list[AuditEvent]:
+        """List events with optional filtering."""
+        events = self._events
+
+        if event_type:
+            events = [e for e in events if e.event_type == event_type]
+
+        if entity_id:
+            events = [e for e in events if e.entity_id == entity_id]
+
+        return events[-limit:]
+
+
+# Default policies
+DEFAULT_POLICIES: list[Policy] = [
+    Policy(
+        id="quota_warning_default",
+        name="Quota Warning - Notify",
+        description="Notify when quota falls below 20%",
+        trigger=PolicyTrigger.QUOTA_WARNING,
+        trigger_config={"threshold": 0.2},
+        action=PolicyAction.NOTIFY,
+        action_config={"message": "Quota is running low"},
+    ),
+    Policy(
+        id="quota_critical_default",
+        name="Quota Critical - Pause Agent",
+        description="Pause agent when quota is exhausted",
+        trigger=PolicyTrigger.QUOTA_CRITICAL,
+        trigger_config={},
+        action=PolicyAction.PAUSE_AGENT,
+        action_config={},
+    ),
+    Policy(
+        id="fallback_on_error_default",
+        name="Fallback on Agent Error",
+        description="Activate fallback when agent encounters error",
+        trigger=PolicyTrigger.AGENT_ERROR,
+        trigger_config={"max_retries": 2},
+        action=PolicyAction.ACTIVATE_FALLBACK,
+        action_config={},
+    ),
+]
+
+
+def get_default_policies() -> list[Policy]:
+    """Get default policies."""
+    return DEFAULT_POLICIES.copy()

@@ -1,0 +1,291 @@
+"""AI Control Center - Quota Monitoring and Adaptive Polling."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+from typing import Any, Callable
+
+
+class QuotaStatus(Enum):
+    """Quota status levels."""
+    OK = "ok"
+    WARNING = "warning"  # Below threshold
+    CRITICAL = "critical"  # Exhausted or very low
+    UNKNOWN = "unknown"
+
+
+class PollingMode(Enum):
+    """Polling mode based on usage."""
+    ACTIVE = "active"  # 20-30 seconds
+    PASSIVE = "passive"  # 2-5 minutes
+    WARNING = "warning"  # More frequent
+    ERROR = "error"  # Backoff mode
+
+
+# Configuration
+POLL_INTERVALS = {
+    PollingMode.ACTIVE: 25,  # seconds
+    PollingMode.PASSIVE: 180,  # seconds
+    PollingMode.WARNING: 15,  # seconds
+    PollingMode.ERROR: 300,  # seconds (5 min backoff)
+}
+
+QUOTA_WARNING_THRESHOLD = 0.2  # 20%
+QUOTA_CRITICAL_THRESHOLD = 0.05  # 5%
+
+
+# Storage
+QUOTA_CACHE = Path.home() / ".coder" / "control_center" / "quota_cache.json"
+
+
+@dataclass
+class QuotaInfo:
+    """Quota information for a subscription."""
+    subscription_id: str
+
+    # Usage metrics
+    current_usage: float = 0.0
+    max_quota: float = 0.0
+    remaining: float = 0.0
+
+    # Status
+    status: QuotaStatus = QuotaStatus.UNKNOWN
+
+    # Reset times (in Europe/Berlin)
+    reset_times: dict[str, datetime] = field(default_factory=dict)
+
+    # Meta
+    last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    data_source: str = "unknown"
+    confidence: float = 0.0  # 0-1
+
+    def usage_percentage(self) -> float:
+        """Calculate usage as percentage."""
+        if self.max_quota <= 0:
+            return 0.0
+        return self.current_usage / self.max_quota
+
+    def remaining_percentage(self) -> float:
+        """Calculate remaining as percentage."""
+        if self.max_quota <= 0:
+            return 0.0
+        return self.remaining / self.max_quota
+
+    def to_dict(self) -> dict:
+        return {
+            "subscription_id": self.subscription_id,
+            "current_usage": self.current_usage,
+            "max_quota": self.max_quota,
+            "remaining": self.remaining,
+            "status": self.status.value,
+            "reset_times": {k: v.isoformat() for k, v in self.reset_times.items()},
+            "last_updated": self.last_updated.isoformat(),
+            "data_source": self.data_source,
+            "confidence": self.confidence,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> QuotaInfo:
+        reset_times = {}
+        for k, v in (data.get("reset_times") or {}).items():
+            if isinstance(v, str):
+                reset_times[k] = datetime.fromisoformat(v)
+            else:
+                reset_times[k] = v
+
+        return cls(
+            subscription_id=data["subscription_id"],
+            current_usage=data.get("current_usage", 0.0),
+            max_quota=data.get("max_quota", 0.0),
+            remaining=data.get("remaining", 0.0),
+            status=QuotaStatus(data.get("status", "unknown")),
+            reset_times=reset_times,
+            last_updated=datetime.fromisoformat(data["last_updated"]) if data.get("last_updated") else datetime.now(timezone.utc),
+            data_source=data.get("data_source", "unknown"),
+            confidence=data.get("confidence", 0.0),
+        )
+
+
+class QuotaMonitor:
+    """Monitor quota and rate limits for subscriptions."""
+
+    def __init__(self):
+        self._quotas: dict[str, QuotaInfo] = {}
+        self._subscription_usage: dict[str, PollingMode] = {}
+        self._lock = threading.Lock()
+        self._callbacks: list[Callable[[QuotaInfo], None]] = []
+        self._load_cache()
+
+    def _load_cache(self) -> None:
+        """Load cached quota data."""
+        if QUOTA_CACHE.exists():
+            try:
+                data = json.loads(QUOTA_CACHE.read_text(encoding="utf-8"))
+                for qdata in data.get("quotas", []):
+                    q = QuotaInfo.from_dict(qdata)
+                    self._quotas[q.subscription_id] = q
+            except Exception:
+                pass
+
+    def _save_cache(self) -> None:
+        """Save quota data to cache."""
+        QUOTA_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "quotas": [q.to_dict() for q in self._quotas.values()],
+        }
+        QUOTA_CACHE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def update_quota(
+        self,
+        subscription_id: str,
+        current_usage: float,
+        max_quota: float,
+        remaining: float | None = None,
+        reset_times: dict[str, datetime] | None = None,
+        data_source: str = "manual",
+        confidence: float = 1.0,
+    ) -> QuotaInfo:
+        """Update quota information for a subscription."""
+        with self._lock:
+            if remaining is None:
+                remaining = max(0, max_quota - current_usage)
+
+            # Determine status
+            if max_quota > 0:
+                remaining_pct = remaining / max_quota
+                if remaining_pct <= QUOTA_CRITICAL_THRESHOLD:
+                    status = QuotaStatus.CRITICAL
+                elif remaining_pct <= QUOTA_WARNING_THRESHOLD:
+                    status = QuotaStatus.WARNING
+                else:
+                    status = QuotaStatus.OK
+            else:
+                status = QuotaStatus.UNKNOWN
+
+            quota = QuotaInfo(
+                subscription_id=subscription_id,
+                current_usage=current_usage,
+                max_quota=max_quota,
+                remaining=remaining,
+                status=status,
+                reset_times=reset_times or {},
+                last_updated=datetime.now(timezone.utc),
+                data_source=data_source,
+                confidence=confidence,
+            )
+
+            self._quotas[subscription_id] = quota
+            self._save_cache()
+
+            # Notify callbacks
+            for cb in self._callbacks:
+                try:
+                    cb(quota)
+                except Exception:
+                    pass
+
+            return quota
+
+    def get_quota(self, subscription_id: str) -> QuotaInfo | None:
+        """Get quota info for a subscription."""
+        return self._quotas.get(subscription_id)
+
+    def get_all_quotas(self) -> list[QuotaInfo]:
+        """Get all quota info."""
+        return list(self._quotas.values())
+
+    def get_quotas_by_status(self, status: QuotaStatus) -> list[QuotaInfo]:
+        """Get quotas by status."""
+        return [q for q in self._quotas.values() if q.status == status]
+
+    def set_subscription_usage_mode(self, subscription_id: str, mode: PollingMode) -> None:
+        """Set the polling mode for a subscription based on usage."""
+        self._subscription_usage[subscription_id] = mode
+
+    def get_polling_interval(self, subscription_id: str) -> int:
+        """Get the appropriate polling interval for a subscription."""
+        # Check current quota status
+        quota = self._quotas.get(subscription_id)
+        if quota:
+            if quota.status == QuotaStatus.CRITICAL:
+                return POLL_INTERVALS[PollingMode.ERROR]
+            elif quota.status == QuotaStatus.WARNING:
+                return POLL_INTERVALS[PollingMode.WARNING]
+
+        # Check usage mode
+        mode = self._subscription_usage.get(subscription_id, PollingMode.PASSIVE)
+        return POLL_INTERVALS[mode]
+
+    def register_callback(self, callback: Callable[[QuotaInfo], None]) -> None:
+        """Register a callback for quota changes."""
+        self._callbacks.append(callback)
+
+    def simulate_usage(self, subscription_id: str, amount: float) -> QuotaInfo | None:
+        """Simulate usage for testing purposes."""
+        quota = self._quotas.get(subscription_id)
+        if not quota:
+            return None
+
+        new_usage = quota.current_usage + amount
+        new_remaining = max(0, quota.remaining - amount)
+
+        return self.update_quota(
+            subscription_id=subscription_id,
+            current_usage=new_usage,
+            max_quota=quota.max_quota,
+            remaining=new_remaining,
+            reset_times=quota.reset_times,
+            data_source="simulated",
+            confidence=quota.confidence,
+        )
+
+
+# Global quota monitor instance
+_quota_monitor: QuotaMonitor | None = None
+
+
+def get_quota_monitor() -> QuotaMonitor:
+    """Get the global quota monitor instance."""
+    global _quota_monitor
+    if _quota_monitor is None:
+        _quota_monitor = QuotaMonitor()
+    return _quota_monitor
+
+
+def get_next_reset_time(quota: QuotaInfo) -> datetime | None:
+    """Get the next reset time from quota info."""
+    if not quota.reset_times:
+        return None
+
+    now = datetime.now(timezone.utc)
+    next_reset = None
+
+    for name, reset_time in quota.reset_times.items():
+        # Make sure reset_time is timezone-aware
+        if reset_time.tzinfo is None:
+            reset_time = reset_time.replace(tzinfo=timezone.utc)
+
+        if reset_time > now:
+            if next_reset is None or reset_time < next_reset:
+                next_reset = reset_time
+
+    return next_reset
+
+
+def format_reset_time_berlin(reset_time: datetime | None) -> str:
+    """Format reset time in Europe/Berlin timezone."""
+    if reset_time is None:
+        return "N/A"
+
+    # Convert to Berlin time
+    berlin_tz = __import__('datetime').timezone(__import__('datetime').timedelta(hours=1))
+    if reset_time.tzinfo is None:
+        reset_time = reset_time.replace(tzinfo=timezone.utc)
+    berlin_time = reset_time.astimezone(berlin_tz)
+
+    return berlin_time.strftime("%Y-%m-%d %H:%M:%S (CET)")

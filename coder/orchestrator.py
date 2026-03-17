@@ -440,6 +440,24 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawTextHelpFormatter,
     )
     s_completion.add_argument('shell', nargs='?', default='bash', choices=['bash'], help='Shell, fuer die Completion ausgegeben werden soll.')
+
+    # Control Center commands (AI Control Center)
+    s_control = sub.add_parser(
+        'control',
+        help='AI Control Center - Verwaltung von Providern, Subscriptions und Agents.',
+        description='Oeffnet das AI Control Center fuer zentrale AI-Ressourcenverwaltung.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_control.add_argument('--dashboard', action='store_true', help='Zeige das Control Center Dashboard.')
+    s_control.add_argument('--providers', action='store_true', help='Liste alle Provider.')
+    s_control.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
+    s_control.add_argument('--agents', action='store_true', help='Liste alle Agents.')
+    s_control.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
+    s_control.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
+    s_control.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
+    s_control.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
+    s_control.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
+
     return parser
 
 
@@ -6536,6 +6554,69 @@ def main() -> None:
         run_tui(a.tail, a.refresh); return
     if a.cmd == 'logs':
         logs(a.n); return
+    if a.cmd == 'control':
+        from .control_center import (
+            check_and_run_setup,
+            get_setup_status,
+            run_setup_wizard,
+        )
+        from .control_center.tui import ControlCenterTUI
+        from .control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+        from .control_center.quota import get_quota_monitor
+        from .control_center.policy import AuditLogger
+
+        # Run setup if requested
+        if a.setup:
+            print("Running Control Center setup...")
+            result = run_setup_wizard(interactive=False)
+            if result["success"]:
+                print("Control Center initialized successfully!")
+                print(f"  Provider: {result['provider'].get('display_name')}")
+                print(f"  Subscription: {result['subscription'].get('name')}")
+                print(f"  Agent: {result['agent'].get('name')}")
+            else:
+                print(f"Setup failed: {result.get('errors', [])}")
+            return
+
+        # Show status
+        if a.status:
+            status = get_setup_status()
+            print(f"Control Center Status:")
+            print(f"  Initialized: {status.get('initialized')}")
+            if status.get('initialized'):
+                print(f"  Providers: {status.get('providers')}")
+                print(f"  Subscriptions: {status.get('subscriptions')}")
+                print(f"  Agents: {status.get('agents')}")
+            return
+
+        # Check if control center is initialized
+        if not get_setup_status().get('initialized'):
+            print("Control Center not initialized. Running setup...")
+            check_and_run_setup()
+
+        # Run TUI or show requested info
+        if a.dashboard or (not any([a.providers, a.subscriptions, a.agents, a.quota, a.audit])):
+            from .control_center.tui import run_control_center_tui
+            run_control_center_tui()
+        else:
+            tui = ControlCenterTUI()
+            provider_registry = ProviderRegistry()
+            subscription_registry = SubscriptionRegistry()
+            agent_registry = AgentRegistry()
+            quota_monitor = get_quota_monitor()
+            audit_logger = AuditLogger()
+
+            if a.providers:
+                tui.print_providers(provider_registry.list_all())
+            if a.subscriptions:
+                tui.print_subscriptions(subscription_registry.list_all())
+            if a.agents:
+                tui.print_agents(agent_registry.list_all())
+            if a.quota:
+                tui.print_quota_status(quota_monitor.get_all_quotas())
+            if a.audit:
+                tui.print_audit_log(audit_logger.list_events())
+        return
     p.print_help()
 
 
