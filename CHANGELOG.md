@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.0.1
+- **Credential Store:** Neues `credentials.py` Modul mit `CredentialStore`, `Credential`, `CredentialType`, `CredentialStatus`; sichere Speicherung in `~/.coder/control_center/secrets.json` (chmod 600); `create_secret`, `update_secret`, `delete_secret`, `get_secret`, `validate_secret`; Masking im UI; Integration in Setup-Wizard und Control Center TUI
+- **Europe/Berlin Zeitzone fix:** `format_reset_time_berlin()` nutzt jetzt `zoneinfo.ZoneInfo("Europe/Berlin")` statt hartem UTC+1-Offset; korrekte Sommer-/Winterzeit (CET/CEST)
+- **Health-System:** Neues `HealthStatus` Enum (healthy/warning/degraded/failed/unknown) in Provider, Subscription und Agent; Basis für späteres Routing-Enforcement
+- **Fallback-Prioritäten:** Neues `FallbackPriority` Enum (primary/secondary/emergency) in Agent-Profilen
+- **Trust-Level für Quota:** Neues `TrustLevel` Enum (official/api/derived/estimated/unknown) in `QuotaInfo`; Routing und UI berücksichtigen Datenqualität
+- **Policy-Typen:** Neues `PolicyRuleType` Enum (hard/soft/advisory); Policies unterscheiden zwischen Pflichtregeln und Empfehlungen
+- **Audit-Schweregrade:** Neues `EventSeverity` Enum (info/warning/error/critical) in `AuditEvent`; vollständigere Audit-Protokollierung
+- **Setup-Wizard Credential-Schritt:** Interaktiver Wizard fragt jetzt im 3. Schritt nach API-Key; speichert direkt im `CredentialStore`; Maskierung bei der Eingabe
+- **Startvalidierung verschärft:** `check_and_run_setup()` prüft jetzt: min. 1 Provider + 1 Subscription + 1 Agent; bei fehlendem Entity wird Setup erneut ausgelöst
+- **CC TUI Credential-Status:** Subscriptions-Panel zeigt Credential-Status; Dashboard zeigt Credential-Übersicht; Quota-Panel zeigt Trust-Level
+- Test-Suite: 242 + neue Tests für alle neuen Module
+
 ## v2.0.0
 - **Code-Coder 2.0 - AI Control Center:** Vollständige Einführung des AI Control Centers als zentrale Verwaltungs- und Überwachungsschicht für alle AI-Provider, Subscriptions und Agenten
 - **Getrennte TUI-Oberflächen:** Neue interaktive Control Center TUI (`code-coder-control` / `coder admin`) als dedizierte Admin-Oberfläche; klassische Code-Coder TUI bleibt als Arbeitsumgebung erhalten

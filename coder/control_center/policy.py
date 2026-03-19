@@ -52,6 +52,20 @@ class PolicyTrigger(Enum):
     SCHEDULE = "schedule"  # Time-based
 
 
+class PolicyRuleType(Enum):
+    """Rule strictness type."""
+    HARD = "hard"        # Must be enforced, no exceptions
+    SOFT = "soft"        # Enforced unless overridden
+    ADVISORY = "advisory"  # Logged but not enforced
+
+
+class EventSeverity(Enum):
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
 @dataclass
 class Policy:
     """Policy rule definition."""
@@ -72,6 +86,9 @@ class Policy:
     target_provider_ids: list[str] = field(default_factory=list)
     target_subscription_ids: list[str] = field(default_factory=list)
 
+    # Rule type
+    rule_type: PolicyRuleType = PolicyRuleType.SOFT
+
     # Meta
     enabled: bool = True
     priority: int = 100
@@ -89,6 +106,7 @@ class Policy:
             "target_agent_ids": self.target_agent_ids,
             "target_provider_ids": self.target_provider_ids,
             "target_subscription_ids": self.target_subscription_ids,
+            "rule_type": self.rule_type.value,
             "enabled": self.enabled,
             "priority": self.priority,
             "created_at": self.created_at.isoformat(),
@@ -96,6 +114,10 @@ class Policy:
 
     @classmethod
     def from_dict(cls, data: dict) -> Policy:
+        try:
+            rule_type = PolicyRuleType(data.get("rule_type", "soft"))
+        except (ValueError, KeyError):
+            rule_type = PolicyRuleType.SOFT
         return cls(
             id=data["id"],
             name=data["name"],
@@ -107,6 +129,7 @@ class Policy:
             target_agent_ids=data.get("target_agent_ids", []),
             target_provider_ids=data.get("target_provider_ids", []),
             target_subscription_ids=data.get("target_subscription_ids", []),
+            rule_type=rule_type,
             enabled=data.get("enabled", True),
             priority=data.get("priority", 100),
             created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
@@ -133,6 +156,7 @@ class AuditEvent:
     # Context
     message: str = ""
     details: dict[str, Any] = field(default_factory=dict)
+    severity: EventSeverity = EventSeverity.INFO
 
     def to_dict(self) -> dict:
         return {
@@ -147,10 +171,15 @@ class AuditEvent:
             "changes": self.changes,
             "message": self.message,
             "details": self.details,
+            "severity": self.severity.value,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> AuditEvent:
+        try:
+            severity = EventSeverity(data.get("severity", "info"))
+        except (ValueError, KeyError):
+            severity = EventSeverity.INFO
         return cls(
             id=data["id"],
             event_type=EventType(data["event_type"]),
@@ -163,6 +192,7 @@ class AuditEvent:
             changes=data.get("changes", {}),
             message=data.get("message", ""),
             details=data.get("details", {}),
+            severity=severity,
         )
 
 
@@ -317,6 +347,7 @@ class AuditLogger:
         changes: dict[str, Any] | None = None,
         message: str = "",
         details: dict[str, Any] | None = None,
+        severity: EventSeverity = EventSeverity.INFO,
     ) -> AuditEvent:
         """Convenience method to create and log an event."""
         import uuid
@@ -331,6 +362,7 @@ class AuditLogger:
             changes=changes or {},
             message=message,
             details=details or {},
+            severity=severity,
         )
         self.log_event(event)
         return event
@@ -363,6 +395,7 @@ DEFAULT_POLICIES: list[Policy] = [
         trigger_config={"threshold": 0.2},
         action=PolicyAction.NOTIFY,
         action_config={"message": "Quota is running low"},
+        rule_type=PolicyRuleType.SOFT,
     ),
     Policy(
         id="quota_critical_default",
@@ -372,6 +405,7 @@ DEFAULT_POLICIES: list[Policy] = [
         trigger_config={},
         action=PolicyAction.PAUSE_AGENT,
         action_config={},
+        rule_type=PolicyRuleType.HARD,
     ),
     Policy(
         id="fallback_on_error_default",
@@ -381,6 +415,7 @@ DEFAULT_POLICIES: list[Policy] = [
         trigger_config={"max_retries": 2},
         action=PolicyAction.ACTIVATE_FALLBACK,
         action_config={},
+        rule_type=PolicyRuleType.SOFT,
     ),
 ]
 

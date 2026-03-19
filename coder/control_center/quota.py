@@ -27,6 +27,15 @@ class PollingMode(Enum):
     ERROR = "error"  # Backoff mode
 
 
+class TrustLevel(Enum):
+    """Trust level of quota data."""
+    OFFICIAL = "official"    # From official API
+    API = "api"              # From provider API
+    DERIVED = "derived"      # Calculated from usage
+    ESTIMATED = "estimated"  # Estimated/guessed
+    UNKNOWN = "unknown"      # No information
+
+
 # Configuration
 POLL_INTERVALS = {
     PollingMode.ACTIVE: 25,  # seconds
@@ -63,6 +72,7 @@ class QuotaInfo:
     last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     data_source: str = "unknown"
     confidence: float = 0.0  # 0-1
+    trust_level: TrustLevel = TrustLevel.UNKNOWN
 
     def usage_percentage(self) -> float:
         """Calculate usage as percentage."""
@@ -87,6 +97,7 @@ class QuotaInfo:
             "last_updated": self.last_updated.isoformat(),
             "data_source": self.data_source,
             "confidence": self.confidence,
+            "trust_level": self.trust_level.value,
         }
 
     @classmethod
@@ -108,6 +119,7 @@ class QuotaInfo:
             last_updated=datetime.fromisoformat(data["last_updated"]) if data.get("last_updated") else datetime.now(timezone.utc),
             data_source=data.get("data_source", "unknown"),
             confidence=data.get("confidence", 0.0),
+            trust_level=TrustLevel(data.get("trust_level", "unknown")),
         )
 
 
@@ -149,6 +161,7 @@ class QuotaMonitor:
         reset_times: dict[str, datetime] | None = None,
         data_source: str = "manual",
         confidence: float = 1.0,
+        trust_level: TrustLevel = TrustLevel.UNKNOWN,
     ) -> QuotaInfo:
         """Update quota information for a subscription."""
         with self._lock:
@@ -177,6 +190,7 @@ class QuotaMonitor:
                 last_updated=datetime.now(timezone.utc),
                 data_source=data_source,
                 confidence=confidence,
+                trust_level=trust_level,
             )
 
             self._quotas[subscription_id] = quota
@@ -278,14 +292,16 @@ def get_next_reset_time(quota: QuotaInfo) -> datetime | None:
 
 
 def format_reset_time_berlin(reset_time: datetime | None) -> str:
-    """Format reset time in Europe/Berlin timezone."""
+    """Format reset time in Europe/Berlin timezone (respects DST)."""
     if reset_time is None:
         return "N/A"
-
-    # Convert to Berlin time
-    berlin_tz = __import__('datetime').timezone(__import__('datetime').timedelta(hours=1))
+    try:
+        from zoneinfo import ZoneInfo
+        berlin_tz = ZoneInfo("Europe/Berlin")
+    except ImportError:
+        from datetime import timedelta, timezone as _timezone
+        berlin_tz = _timezone(timedelta(hours=1))
     if reset_time.tzinfo is None:
         reset_time = reset_time.replace(tzinfo=timezone.utc)
     berlin_time = reset_time.astimezone(berlin_tz)
-
-    return berlin_time.strftime("%Y-%m-%d %H:%M:%S (CET)")
+    return berlin_time.strftime("%Y-%m-%d %H:%M:%S (Berlin)")

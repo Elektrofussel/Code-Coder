@@ -63,6 +63,22 @@ class AccessType(Enum):
     DEVICE_AUTH = "device_auth"
 
 
+class HealthStatus(Enum):
+    """Health status for providers, subscriptions, and agents."""
+    HEALTHY = "healthy"
+    WARNING = "warning"
+    DEGRADED = "degraded"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+class FallbackPriority(Enum):
+    """Priority level for fallback agents."""
+    PRIMARY = "primary"
+    SECONDARY = "secondary"
+    EMERGENCY = "emergency"
+
+
 # ---------------------------------------------------------------------------
 # Provider Model
 # ---------------------------------------------------------------------------
@@ -90,6 +106,9 @@ class Provider:
     # Integration
     integration_class: IntegrationClass = IntegrationClass.MANAGED_ONLY
 
+    # Health
+    health_status: HealthStatus = HealthStatus.UNKNOWN
+
     # Metadata
     created_at: datetime = field(default_factory=datetime.now)
     updated_at: datetime = field(default_factory=datetime.now)
@@ -109,6 +128,7 @@ class Provider:
             "rate_limits": self.rate_limits,
             "quota_structure": self.quota_structure,
             "integration_class": self.integration_class.value,
+            "health_status": self.health_status.value,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             "enabled": self.enabled,
@@ -117,6 +137,10 @@ class Provider:
     @classmethod
     def from_dict(cls, data: dict) -> Provider:
         """Create from dictionary."""
+        try:
+            health_status = HealthStatus(data.get("health_status", "unknown"))
+        except (ValueError, KeyError):
+            health_status = HealthStatus.UNKNOWN
         return cls(
             id=data.get("id", str(uuid.uuid4())),
             name=data.get("name", ""),
@@ -129,6 +153,7 @@ class Provider:
             rate_limits=data.get("rate_limits", {}),
             quota_structure=data.get("quota_structure", {}),
             integration_class=IntegrationClass(data.get("integration_class", "managed_only")),
+            health_status=health_status,
             created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
             updated_at=datetime.fromisoformat(data["updated_at"]) if data.get("updated_at") else datetime.now(),
             enabled=data.get("enabled", True),
@@ -152,9 +177,11 @@ class Subscription:
 
     # Status
     state: SubscriptionState = SubscriptionState.UNCONFIGURED
-    health_status: str = "unknown"
+    health_status: HealthStatus = HealthStatus.UNKNOWN
     last_sync: datetime | None = None
     last_error: str = ""
+    credential_ref: str = ""
+    credential_status: str = "untested"
 
     # Quota info
     quota_info: dict[str, Any] = field(default_factory=dict)
@@ -177,9 +204,11 @@ class Subscription:
             "access_type": self.access_type.value,
             "credentials_ref": self.credentials_ref,
             "state": self.state.value,
-            "health_status": self.health_status,
+            "health_status": self.health_status.value,
             "last_sync": self.last_sync.isoformat() if self.last_sync else None,
             "last_error": self.last_error,
+            "credential_ref": self.credential_ref,
+            "credential_status": self.credential_status,
             "quota_info": self.quota_info,
             "reset_times": {k: v.isoformat() for k, v in self.reset_times.items()},
             "current_usage": self.current_usage,
@@ -198,6 +227,11 @@ class Subscription:
             else:
                 reset_times[k] = v
 
+        try:
+            health_status = HealthStatus(data.get("health_status", "unknown"))
+        except (ValueError, KeyError):
+            health_status = HealthStatus.UNKNOWN
+
         return cls(
             id=data.get("id", str(uuid.uuid4())),
             name=data.get("name", ""),
@@ -205,9 +239,11 @@ class Subscription:
             access_type=AccessType(data.get("access_type", "oauth")),
             credentials_ref=data.get("credentials_ref", ""),
             state=SubscriptionState(data.get("state", "unconfigured")),
-            health_status=data.get("health_status", "unknown"),
+            health_status=health_status,
             last_sync=datetime.fromisoformat(data["last_sync"]) if data.get("last_sync") else None,
             last_error=data.get("last_error", ""),
+            credential_ref=data.get("credential_ref", ""),
+            credential_status=data.get("credential_status", "untested"),
             quota_info=data.get("quota_info", {}),
             reset_times=reset_times,
             current_usage=data.get("current_usage", {}),
@@ -240,6 +276,7 @@ class Agent:
     # Priority & fallback
     priority: int = 100
     fallback_chain: list[str] = field(default_factory=list)
+    fallback_priority: FallbackPriority = FallbackPriority.PRIMARY
 
     # Behavior
     policy_rules: list[str] = field(default_factory=list)
@@ -248,6 +285,7 @@ class Agent:
 
     # Status
     state: AgentState = AgentState.DRAFT
+    health_status: HealthStatus = HealthStatus.UNKNOWN
 
     # Metadata
     created_at: datetime = field(default_factory=datetime.now)
@@ -267,10 +305,12 @@ class Agent:
             "alternative_models": self.alternative_models,
             "priority": self.priority,
             "fallback_chain": self.fallback_chain,
+            "fallback_priority": self.fallback_priority.value,
             "policy_rules": self.policy_rules,
             "budget_behavior": self.budget_behavior,
             "error_strategy": self.error_strategy,
             "state": self.state.value,
+            "health_status": self.health_status.value,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
             "enabled": self.enabled,
@@ -279,6 +319,14 @@ class Agent:
     @classmethod
     def from_dict(cls, data: dict) -> Agent:
         """Create from dictionary."""
+        try:
+            fallback_priority = FallbackPriority(data.get("fallback_priority", "primary"))
+        except (ValueError, KeyError):
+            fallback_priority = FallbackPriority.PRIMARY
+        try:
+            health_status = HealthStatus(data.get("health_status", "unknown"))
+        except (ValueError, KeyError):
+            health_status = HealthStatus.UNKNOWN
         return cls(
             id=data.get("id", str(uuid.uuid4())),
             name=data.get("name", ""),
@@ -290,10 +338,12 @@ class Agent:
             alternative_models=data.get("alternative_models", []),
             priority=data.get("priority", 100),
             fallback_chain=data.get("fallback_chain", []),
+            fallback_priority=fallback_priority,
             policy_rules=data.get("policy_rules", []),
             budget_behavior=data.get("budget_behavior", "use_primary"),
             error_strategy=data.get("error_strategy", "retry_then_fallback"),
             state=AgentState(data.get("state", "draft")),
+            health_status=health_status,
             created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
             updated_at=datetime.fromisoformat(data["updated_at"]) if data.get("updated_at") else datetime.now(),
             enabled=data.get("enabled", True),

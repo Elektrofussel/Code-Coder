@@ -308,3 +308,11 @@ def set_control_center_initialized(initialized: bool = True) -> None:
         json.dumps(config, indent=2, ensure_ascii=False),
         encoding="utf-8"
     )
+
+
+def check_has_minimum_entities() -> bool:
+    """Check that CC has at least 1 provider, 1 subscription, and 1 agent."""
+    pr = ProviderRegistry()
+    sr = SubscriptionRegistry()
+    ar = AgentRegistry()
+    return bool(pr.list_all() and sr.list_all() and ar.list_all())

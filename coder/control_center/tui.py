@@ -320,6 +320,14 @@ def _make_dashboard_panel(data: dict) -> Panel:
             content.append(f", {ready_agents} bereit", style="cyan")
         content.append(")")
     content.append(f"\nQuota-Eintr.: {len(quotas)}\n", style="white")
+    try:
+        from .credentials import get_credential_store
+        store = get_credential_store()
+        creds = store.list_all()
+        cred_set = sum(1 for c in creds if c.is_set())
+        content.append(f"Credentials: {cred_set}/{len(creds)} gesetzt\n", style="white")
+    except Exception:
+        pass
     content.append(f"\nAktualisiert: {datetime.now().strftime('%H:%M:%S')}", style="dim")
 
     return Panel(content, title="[bold]Dashboard[/bold]", border_style="cyan")
@@ -357,6 +365,7 @@ def _make_subscriptions_panel(subscriptions: list) -> Panel:
     table.add_column("Provider", style="white")
     table.add_column("Zustand")
     table.add_column("Health", style="white")
+    table.add_column("Credential", style="white")
     table.add_column("Letzte Sync", style="dim")
     STATE_COLORS = {
         SubscriptionState.ACTIVE: "green",
@@ -370,14 +379,43 @@ def _make_subscriptions_panel(subscriptions: list) -> Panel:
         SubscriptionState.RATE_LIMITED: "yellow",
         SubscriptionState.DEGRADED: "yellow",
     }
+    # Try to load credential store
+    cred_store = None
+    try:
+        from .credentials import get_credential_store
+        cred_store = get_credential_store()
+    except Exception:
+        pass
+
     for s in subscriptions:
         color = STATE_COLORS.get(s.state, "white")
         last_sync = s.last_sync.strftime("%H:%M:%S") if s.last_sync else "Nie"
+        health_val = s.health_status.value if hasattr(s.health_status, "value") else str(s.health_status)
+
+        # Credential status
+        cred_text = "[dim]N/A[/dim]"
+        if cred_store is not None:
+            try:
+                from .credentials import CredentialStatus
+                cred = cred_store.get_by_subscription(s.id)
+                if cred is None:
+                    cred_text = "[red]fehlt[/red]"
+                elif cred.is_set():
+                    if cred.status == CredentialStatus.UNTESTED:
+                        cred_text = "[yellow]ungeprüft[/yellow]"
+                    else:
+                        cred_text = "[green]gesetzt[/green]"
+                else:
+                    cred_text = "[red]fehlt[/red]"
+            except Exception:
+                pass
+
         table.add_row(
             s.name,
             s.provider_id,
             f"[{color}]{s.state.value}[/{color}]",
-            s.health_status,
+            health_val,
+            cred_text,
             last_sync,
         )
     return Panel(table, title=f"[bold]Subscriptions[/bold] ({len(subscriptions)})", border_style="cyan")
@@ -430,6 +468,7 @@ def _make_quota_panel(quotas: list) -> Panel:
     table.add_column("Status")
     table.add_column("Nächster Reset", style="dim")
     table.add_column("Quelle", style="dim")
+    table.add_column("Vertrauen", style="dim")
     STATUS_COLORS = {
         QuotaStatus.OK: "green",
         QuotaStatus.WARNING: "yellow",
@@ -439,6 +478,8 @@ def _make_quota_panel(quotas: list) -> Panel:
     for q in quotas:
         color = STATUS_COLORS.get(q.status, "white")
         next_reset = format_reset_time_berlin(get_next_reset_time(q))
+        trust = getattr(q, "trust_level", None)
+        trust_str = trust.value if trust is not None else "-"
         table.add_row(
             q.subscription_id[:25],
             f"{q.current_usage:.1f}",
@@ -446,6 +487,7 @@ def _make_quota_panel(quotas: list) -> Panel:
             f"[{color}]{q.status.value}[/{color}]",
             next_reset,
             q.data_source,
+            trust_str,
         )
     return Panel(table, title="[bold]Quota Monitor[/bold]", border_style="cyan")
 

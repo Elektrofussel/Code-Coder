@@ -195,6 +195,17 @@ def run_interactive_setup_wizard() -> dict:
     # Ask for subscription name
     subscription_name = Prompt.ask("Subscription-Name", default="default")
 
+    # Step 3: Credential
+    console.print("\n[bold yellow]Zugangsdaten:[/bold yellow]")
+    console.print(f"Bitte API-Key oder Token für den Provider [cyan]{selected_provider_id}[/cyan] eingeben.")
+    console.print("[dim](Eingabe wird maskiert gespeichert. Leer lassen = überspringen)[/dim]")
+
+    import getpass
+    try:
+        api_key = getpass.getpass("API-Key / Token (Enter = überspringen): ")
+    except Exception:
+        api_key = Prompt.ask("API-Key / Token (leer = überspringen)", default="", password=True)
+
     # Ask for agent configuration
     console.print("\n[bold yellow]Agenten-Konfiguration:[/bold yellow]")
     agent_name = Prompt.ask("Agenten-Name", default="main")
@@ -220,6 +231,8 @@ def run_interactive_setup_wizard() -> dict:
     console.print(f"  Provider:     [green]{selected_provider_id}[/green]")
     console.print(f"  Subscription: [green]{subscription_name}[/green]")
     console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model})")
+    cred_display = "[green]*** (gesetzt)[/green]" if api_key else "[dim](nicht gesetzt)[/dim]"
+    console.print(f"  Credential:   {cred_display}")
 
     confirmed = Confirm.ask("\nSetup durchführen?", default=True)
     if not confirmed:
@@ -238,6 +251,18 @@ def run_interactive_setup_wizard() -> dict:
 
     if result["success"]:
         console.print("[green]✓ Control Center erfolgreich eingerichtet![/green]")
+        if api_key and result.get("subscription"):
+            from .credentials import get_credential_store, CredentialType
+            store = get_credential_store()
+            sub_id = result["subscription"]["id"]
+            store.create_secret(
+                name=f"{selected_provider_id}-key",
+                secret_value=api_key,
+                credential_type=CredentialType.API_KEY,
+                subscription_id=sub_id,
+                provider_id=selected_provider_id,
+            )
+            console.print("[green]✓ Credential gespeichert.[/green]")
     else:
         console.print(f"[red]Setup fehlgeschlagen: {result.get('errors', [])}[/red]")
 
@@ -251,9 +276,15 @@ def check_and_run_setup() -> bool:
         True if Control Center is now initialized
     """
     if is_control_center_initialized():
-        return True
+        # Extra check: make sure there's at least 1 provider, subscription, agent
+        from .registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+        pr = ProviderRegistry()
+        sr = SubscriptionRegistry()
+        ar = AgentRegistry()
+        if pr.list_all() and sr.list_all() and ar.list_all():
+            return True
+        # CC is marked initialized but missing entities - re-run setup
 
-    # Use interactive wizard if running in a TTY, otherwise non-interactive
     import sys
     try:
         if sys.stdout.isatty():
@@ -263,7 +294,6 @@ def check_and_run_setup() -> bool:
         return is_control_center_initialized()
     except Exception as e:
         print(f"Setup failed: {e}")
-        # Fallback to non-interactive
         try:
             run_setup_wizard(interactive=False)
             return is_control_center_initialized()

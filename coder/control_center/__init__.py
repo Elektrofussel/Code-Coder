@@ -10,12 +10,21 @@ This module provides:
 """
 from __future__ import annotations
 
+from .credentials import (
+    Credential,
+    CredentialStatus,
+    CredentialStore,
+    CredentialType,
+    get_credential_store,
+)
 from .models import (
     AccessType,
     Agent,
     AgentRole,
     AgentState,
     DEFAULT_PROVIDERS,
+    FallbackPriority,
+    HealthStatus,
     IntegrationClass,
     Provider,
     Subscription,
@@ -25,10 +34,12 @@ from .models import (
 from .policy import (
     AuditEvent,
     AuditLogger,
+    EventSeverity,
     EventType,
     Policy,
     PolicyAction,
     PolicyEngine,
+    PolicyRuleType,
     PolicyTrigger,
     get_default_policies,
 )
@@ -37,6 +48,7 @@ from .quota import (
     QuotaMonitor,
     QuotaStatus,
     PollingMode,
+    TrustLevel,
     format_reset_time_berlin,
     get_next_reset_time,
     get_quota_monitor,
@@ -45,6 +57,7 @@ from .registry import (
     AgentRegistry,
     ProviderRegistry,
     SubscriptionRegistry,
+    check_has_minimum_entities,
     get_control_center_config,
     is_control_center_initialized,
     set_control_center_initialized,
@@ -57,6 +70,12 @@ from .setup import (
 )
 
 __all__ = [
+    # Credentials
+    "Credential",
+    "CredentialStatus",
+    "CredentialStore",
+    "CredentialType",
+    "get_credential_store",
     # Models
     "Provider",
     "Subscription",
@@ -66,18 +85,23 @@ __all__ = [
     "IntegrationClass",
     "AgentRole",
     "AccessType",
+    "FallbackPriority",
+    "HealthStatus",
     "DEFAULT_PROVIDERS",
     "get_default_provider",
     # Registry
     "ProviderRegistry",
     "SubscriptionRegistry",
     "AgentRegistry",
+    "check_has_minimum_entities",
     # Policy
     "Policy",
     "PolicyAction",
     "PolicyTrigger",
     "PolicyEngine",
+    "PolicyRuleType",
     "EventType",
+    "EventSeverity",
     "AuditEvent",
     "AuditLogger",
     "get_default_policies",
@@ -86,6 +110,7 @@ __all__ = [
     "QuotaMonitor",
     "QuotaStatus",
     "PollingMode",
+    "TrustLevel",
     "get_quota_monitor",
     "get_next_reset_time",
     "format_reset_time_berlin",
