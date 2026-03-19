@@ -95,20 +95,24 @@ def run_setup_wizard(
         message=f"Subscription {subscription.name} created",
     )
 
-    # Create agent
+    # Create agent (only if none with this name exists yet)
     agent_role_enum = AgentRole(agent_role)
-    agent = Agent(
-        name=agent_name,
-        role=agent_role_enum,
-        purpose=f"Primary {agent_role} agent",
-        preferred_provider_id=provider.id,
-        subscription_id=subscription.id,
-        model=model,
-        state=AgentState.READY,
-        enabled=True,
-        priority=100,
-    )
-    agent = agent_registry.add(agent)
+    existing_agent = agent_registry.get_by_name(agent_name)
+    if existing_agent:
+        agent = existing_agent
+    else:
+        agent = Agent(
+            name=agent_name,
+            role=agent_role_enum,
+            purpose=f"Primary {agent_role} agent",
+            preferred_provider_id=provider.id,
+            subscription_id=subscription.id,
+            model=model,
+            state=AgentState.READY,
+            enabled=True,
+            priority=100,
+        )
+        agent = agent_registry.add(agent)
     result["agent"] = agent.to_dict()
 
     audit_logger.log(

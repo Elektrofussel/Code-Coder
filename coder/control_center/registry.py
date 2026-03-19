@@ -302,7 +302,8 @@ def set_control_center_initialized(initialized: bool = True) -> None:
     ensure_cc_dir()
     config = get_control_center_config()
     config["initialized"] = initialized
-    config["initialized_at"] = str(Path("/home/claude").stat().st_mtime) if initialized else None
+    from datetime import datetime
+    config["initialized_at"] = datetime.now().isoformat() if initialized else None
     CC_CONFIG.write_text(
         json.dumps(config, indent=2, ensure_ascii=False),
         encoding="utf-8"
