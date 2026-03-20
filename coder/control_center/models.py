@@ -188,6 +188,11 @@ class Subscription:
     credential_ref: str = ""
     credential_status: str = "untested"
 
+    # Credential validation (synced from CredentialStore)
+    last_validated: datetime | None = None
+    validation_status: str = "untested"  # untested, valid, invalid, expired, unknown
+    validation_error: str = ""
+
     # Quota info
     quota_info: dict[str, Any] = field(default_factory=dict)
     reset_times: dict[str, datetime] = field(default_factory=dict)
@@ -214,6 +219,9 @@ class Subscription:
             "last_error": self.last_error,
             "credential_ref": self.credential_ref,
             "credential_status": self.credential_status,
+            "last_validated": self.last_validated.isoformat() if self.last_validated else None,
+            "validation_status": self.validation_status,
+            "validation_error": self.validation_error,
             "quota_info": self.quota_info,
             "reset_times": {k: v.isoformat() for k, v in self.reset_times.items()},
             "current_usage": self.current_usage,
@@ -249,6 +257,9 @@ class Subscription:
             last_error=data.get("last_error", ""),
             credential_ref=data.get("credential_ref", ""),
             credential_status=data.get("credential_status", "untested"),
+            last_validated=datetime.fromisoformat(data["last_validated"]) if data.get("last_validated") else None,
+            validation_status=data.get("validation_status", "untested"),
+            validation_error=data.get("validation_error", ""),
             quota_info=data.get("quota_info", {}),
             reset_times=reset_times,
             current_usage=data.get("current_usage", {}),

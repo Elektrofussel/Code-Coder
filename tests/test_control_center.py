@@ -83,6 +83,179 @@ class TestCredentialStore(unittest.TestCase):
         self.assertEqual(fetched.secret_value, "myvalue")
 
 
+class TestSecretEncryption(unittest.TestCase):
+    """Tests for Fernet encryption of secrets."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.secrets_file = Path(self.tmpdir) / "secrets.json"
+        self.master_key_file = Path(self.tmpdir) / "master.key"
+        import coder.control_center.credentials as creds_mod
+        self._orig_secrets = creds_mod.SECRETS_FILE
+        self._orig_master = creds_mod.MASTER_KEY_FILE
+        creds_mod.SECRETS_FILE = self.secrets_file
+        creds_mod.MASTER_KEY_FILE = self.master_key_file
+        creds_mod._credential_store = None
+
+    def tearDown(self):
+        import coder.control_center.credentials as creds_mod
+        creds_mod.SECRETS_FILE = self._orig_secrets
+        creds_mod.MASTER_KEY_FILE = self._orig_master
+        creds_mod._credential_store = None
+
+    def test_encrypt_decrypt_roundtrip(self):
+        from coder.control_center.credentials import encrypt_secret, decrypt_secret
+        original = "sk-test-key-12345"
+        encrypted = encrypt_secret(original)
+        self.assertTrue(encrypted.startswith("enc:v1:"))
+        self.assertNotIn(original, encrypted)
+        decrypted = decrypt_secret(encrypted)
+        self.assertEqual(decrypted, original)
+
+    def test_empty_string_no_encryption(self):
+        from coder.control_center.credentials import encrypt_secret, decrypt_secret
+        self.assertEqual(encrypt_secret(""), "")
+        self.assertEqual(decrypt_secret(""), "")
+
+    def test_legacy_plaintext_decryption(self):
+        from coder.control_center.credentials import decrypt_secret
+        legacy = "sk-old-plaintext-key"
+        self.assertEqual(decrypt_secret(legacy), legacy)
+
+    def test_encrypted_on_disk(self):
+        from coder.control_center.credentials import CredentialStore
+        store = CredentialStore()
+        store.create_secret("enc-test", "my-secret-api-key", provider_id="openai")
+        raw = json.loads(self.secrets_file.read_text(encoding="utf-8"))
+        stored_value = raw["credentials"][0]["secret_value"]
+        self.assertTrue(stored_value.startswith("enc:v1:"))
+        self.assertNotIn("my-secret-api-key", stored_value)
+
+    def test_migration_plaintext_to_encrypted(self):
+        """Legacy plaintext secrets are migrated to encrypted on load."""
+        # Write a legacy plaintext secrets file
+        legacy_data = {"credentials": [{
+            "id": "test-id", "name": "legacy", "credential_type": "api_key",
+            "secret_value": "sk-plaintext-legacy", "subscription_id": "",
+            "provider_id": "openai", "status": "untested",
+            "created_at": datetime.now().isoformat(),
+            "updated_at": datetime.now().isoformat(),
+        }]}
+        self.secrets_file.write_text(json.dumps(legacy_data), encoding="utf-8")
+        from coder.control_center.credentials import CredentialStore
+        store = CredentialStore()
+        cred = store.get_secret("test-id")
+        self.assertEqual(cred.secret_value, "sk-plaintext-legacy")
+        # After load, file should be migrated
+        raw = json.loads(self.secrets_file.read_text(encoding="utf-8"))
+        self.assertTrue(raw["credentials"][0]["secret_value"].startswith("enc:v1:"))
+
+    def test_master_key_auto_generated(self):
+        from coder.control_center.credentials import _get_or_create_master_key
+        self.assertFalse(self.master_key_file.exists())
+        key = _get_or_create_master_key()
+        self.assertTrue(self.master_key_file.exists())
+        self.assertGreater(len(key), 0)
+        file_mode = oct(os.stat(self.master_key_file).st_mode)[-3:]
+        self.assertEqual(file_mode, "600")
+
+    def test_master_key_from_env(self):
+        from cryptography.fernet import Fernet
+        from coder.control_center.credentials import _get_or_create_master_key
+        test_key = Fernet.generate_key().decode()
+        with patch.dict(os.environ, {"CODE_CODER_SECRET_KEY": test_key}):
+            key = _get_or_create_master_key()
+            self.assertEqual(key.decode(), test_key)
+
+
+class TestRotateSecret(unittest.TestCase):
+    """Tests for credential rotation."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.credentials as creds_mod
+        self._orig_path = creds_mod.SECRETS_FILE
+        creds_mod.SECRETS_FILE = Path(self.tmpdir) / "secrets.json"
+        creds_mod._credential_store = None
+
+    def tearDown(self):
+        import coder.control_center.credentials as creds_mod
+        creds_mod.SECRETS_FILE = self._orig_path
+        creds_mod._credential_store = None
+
+    def test_rotate_secret(self):
+        from coder.control_center.credentials import CredentialStore, CredentialStatus
+        store = CredentialStore()
+        cred = store.create_secret("rot-test", "old-key", provider_id="openai")
+        store.update_secret(cred.id, status=CredentialStatus.VALID)
+        rotated = store.rotate_secret(cred.id, "new-key")
+        self.assertEqual(rotated.secret_value, "new-key")
+        self.assertEqual(rotated.status, CredentialStatus.UNTESTED)
+        self.assertEqual(rotated.validation_error, "")
+
+    def test_rotate_nonexistent(self):
+        from coder.control_center.credentials import CredentialStore
+        store = CredentialStore()
+        self.assertIsNone(store.rotate_secret("nonexistent", "key"))
+
+
+class TestProviderValidation(unittest.TestCase):
+    """Tests for provider-specific credential validation (mocked HTTP)."""
+
+    def test_validate_openai_valid(self):
+        from coder.control_center.credentials import _validate_openai, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (200, {"data": []})
+            result = _validate_openai("sk-test")
+            self.assertEqual(result["status"], CredentialStatus.VALID)
+
+    def test_validate_openai_invalid(self):
+        from coder.control_center.credentials import _validate_openai, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (401, {"error": {"message": "Bad key"}})
+            result = _validate_openai("sk-bad")
+            self.assertEqual(result["status"], CredentialStatus.INVALID)
+            self.assertIn("Bad key", result["error"])
+
+    def test_validate_anthropic_valid(self):
+        from coder.control_center.credentials import _validate_anthropic, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (200, {"data": []})
+            result = _validate_anthropic("sk-ant-test")
+            self.assertEqual(result["status"], CredentialStatus.VALID)
+
+    def test_validate_anthropic_unreachable(self):
+        from coder.control_center.credentials import _validate_anthropic, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.side_effect = ConnectionError("timeout")
+            result = _validate_anthropic("sk-ant-test")
+            self.assertEqual(result["status"], CredentialStatus.UNKNOWN)
+            self.assertIn("timeout", result["error"])
+
+    def test_validate_gemini_invalid(self):
+        from coder.control_center.credentials import _validate_gemini, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (403, {"error": {"message": "Forbidden"}})
+            result = _validate_gemini("bad-key")
+            self.assertEqual(result["status"], CredentialStatus.INVALID)
+
+    def test_validate_unknown_provider(self):
+        from coder.control_center.credentials import validate_credential_for_provider, CredentialStatus
+        result = validate_credential_for_provider("unknown_provider", "any-key")
+        self.assertEqual(result["status"], CredentialStatus.VALID)
+
+    def test_validate_secret_with_provider_check(self):
+        """validate_secret() calls real provider validation when available."""
+        from coder.control_center.credentials import CredentialStore, CredentialStatus
+        store = CredentialStore()
+        cred = store.create_secret("prov-test", "sk-test", provider_id="openai")
+        with patch("coder.control_center.credentials.validate_credential_for_provider") as mock:
+            mock.return_value = {"status": CredentialStatus.VALID, "error": ""}
+            status = store.validate_secret(cred.id, provider_validate=True)
+            self.assertEqual(status, CredentialStatus.VALID)
+            mock.assert_called_once_with("openai", "sk-test")
+
+
 class TestTrustLevel(unittest.TestCase):
     def test_trust_level_enum(self):
         from coder.control_center.quota import TrustLevel
@@ -968,6 +1141,67 @@ class TestSystemMode(unittest.TestCase):
         status = get_setup_status()
         self.assertIn("system_mode", status)
         self.assertEqual(status["system_mode"], "BLOCKED")
+
+    def test_setup_status_includes_restrictions(self):
+        from coder.control_center.setup import get_setup_status
+        status = get_setup_status()
+        self.assertIn("restrictions", status)
+        self.assertFalse(status["restrictions"]["agent_execution"])
+        self.assertFalse(status["restrictions"]["configuration"])
+
+    def test_agent_execution_blocked_in_degraded(self):
+        from coder.control_center.setup import is_agent_execution_allowed, run_setup_wizard
+        run_setup_wizard(interactive=False, provider_id="anthropic", strict=False)
+        self.assertFalse(is_agent_execution_allowed())
+
+    def test_agent_execution_allowed_in_ready(self):
+        from coder.control_center.setup import is_agent_execution_allowed, run_setup_wizard
+        from coder.control_center.credentials import get_credential_store, CredentialStatus
+        run_setup_wizard(interactive=False, provider_id="anthropic", strict=False)
+        store = get_credential_store()
+        cred = store.create_secret("test-key", "sk-valid-key", provider_id="anthropic")
+        store.update_secret(cred.id, status=CredentialStatus.VALID)
+        self.assertTrue(is_agent_execution_allowed())
+
+    def test_mode_restrictions_ready(self):
+        from coder.control_center.setup import get_mode_restrictions, SystemMode
+        r = get_mode_restrictions(SystemMode.READY)
+        self.assertTrue(r["agent_execution"])
+        self.assertTrue(r["configuration"])
+
+    def test_mode_restrictions_degraded(self):
+        from coder.control_center.setup import get_mode_restrictions, SystemMode
+        r = get_mode_restrictions(SystemMode.DEGRADED)
+        self.assertFalse(r["agent_execution"])
+        self.assertTrue(r["configuration"])
+
+    def test_mode_restrictions_blocked(self):
+        from coder.control_center.setup import get_mode_restrictions, SystemMode
+        r = get_mode_restrictions(SystemMode.BLOCKED)
+        self.assertFalse(r["agent_execution"])
+        self.assertFalse(r["configuration"])
+
+
+class TestSubscriptionValidationFields(unittest.TestCase):
+    """Tests for new validation fields on Subscription model."""
+
+    def test_subscription_has_validation_fields(self):
+        from coder.control_center.models import Subscription
+        sub = Subscription(name="test")
+        self.assertIsNone(sub.last_validated)
+        self.assertEqual(sub.validation_status, "untested")
+        self.assertEqual(sub.validation_error, "")
+
+    def test_subscription_validation_roundtrip(self):
+        from coder.control_center.models import Subscription
+        sub = Subscription(name="test", validation_status="valid",
+                           validation_error="", last_validated=datetime.now())
+        d = sub.to_dict()
+        self.assertEqual(d["validation_status"], "valid")
+        self.assertIsNotNone(d["last_validated"])
+        restored = Subscription.from_dict(d)
+        self.assertEqual(restored.validation_status, "valid")
+        self.assertIsNotNone(restored.last_validated)
 
 
 # ---------------------------------------------------------------------------

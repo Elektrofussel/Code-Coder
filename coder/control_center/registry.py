@@ -151,6 +151,12 @@ class SubscriptionRegistry:
         self._save()
         return subscription
 
+    def update(self, subscription: Subscription) -> Subscription:
+        """Update an existing subscription."""
+        self._subscriptions[subscription.id] = subscription
+        self._save()
+        return subscription
+
     def get(self, subscription_id: str) -> Subscription | None:
         """Get a subscription by ID."""
         return self._subscriptions.get(subscription_id)

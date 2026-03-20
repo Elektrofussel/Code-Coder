@@ -7,7 +7,6 @@ The master key is resolved in this order:
 """
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
@@ -260,7 +259,7 @@ class CredentialStore:
         )
         self._credentials[cred.id] = cred
         self._save()
-        self._audit("CREDENTIAL_SET", cred, f"Credential '{name}' created for provider '{provider_id}'")
+        self._audit("CREDENTIAL_CREATED", cred, f"Credential '{name}' created for provider '{provider_id}'")
         return cred
 
     def update_secret(self, credential_id: str, secret_value: str | None = None,
@@ -280,13 +279,13 @@ class CredentialStore:
         cred.updated_at = datetime.now()
         self._save()
         if secret_value is not None:
-            self._audit("CREDENTIAL_SET", cred, f"Credential '{cred.name}' updated (provider: '{cred.provider_id}')")
+            self._audit("CREDENTIAL_UPDATED", cred, f"Credential '{cred.name}' updated (provider: '{cred.provider_id}')")
         return cred
 
     def delete_secret(self, credential_id: str) -> bool:
         cred = self._credentials.get(credential_id)
         if cred:
-            self._audit("CREDENTIAL_FAILED", cred,
+            self._audit("CREDENTIAL_DELETED", cred,
                         f"Credential '{cred.name}' deleted (provider: '{cred.provider_id}')")
             del self._credentials[credential_id]
             self._save()
@@ -361,7 +360,7 @@ class CredentialStore:
         cred.validation_error = ""
         cred.updated_at = datetime.now()
         self._save()
-        self._audit("CREDENTIAL_SET", cred,
+        self._audit("CREDENTIAL_ROTATED", cred,
                      f"Credential '{cred.name}' rotated (provider: '{old_provider}')")
         return cred
 

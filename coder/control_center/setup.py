@@ -238,6 +238,14 @@ def run_setup_wizard(
         validation_status = store.validate_secret(credential.id, provider_validate=True)
         result["credential_status"] = validation_status.value
 
+        # Sync validation state to subscription
+        subscription.last_validated = credential.last_validated
+        subscription.validation_status = credential.status.value
+        subscription.validation_error = credential.validation_error
+        subscription.credential_ref = credential.id
+        subscription.credential_status = credential.status.value
+        subscription_registry.update(subscription)
+
     # Strict mode enforcement
     if strict:
         if not api_key:
@@ -425,12 +433,14 @@ def check_and_run_setup() -> bool:
         if sys.stdout.isatty():
             result = run_interactive_setup_wizard()
         else:
-            result = run_setup_wizard(interactive=False)
+            # Non-interactive: use strict=False to allow DEGRADED mode
+            # (no user present to provide credentials interactively)
+            result = run_setup_wizard(interactive=False, strict=False)
         return is_control_center_initialized()
     except Exception as e:
         print(f"Setup failed: {e}")
         try:
-            run_setup_wizard(interactive=False)
+            run_setup_wizard(interactive=False, strict=False)
             return is_control_center_initialized()
         except Exception:
             return False
