@@ -15,7 +15,10 @@ from .credentials import (
     CredentialStatus,
     CredentialStore,
     CredentialType,
+    encrypt_secret,
+    decrypt_secret,
     get_credential_store,
+    validate_credential_for_provider,
 )
 from .models import (
     AccessType,
@@ -65,8 +68,10 @@ from .registry import (
 from .setup import (
     SystemMode,
     check_and_run_setup,
+    get_mode_restrictions,
     get_setup_status,
     get_system_mode,
+    is_agent_execution_allowed,
     run_interactive_setup_wizard,
     run_setup_wizard,
 )
@@ -93,7 +98,10 @@ __all__ = [
     "CredentialStatus",
     "CredentialStore",
     "CredentialType",
+    "encrypt_secret",
+    "decrypt_secret",
     "get_credential_store",
+    "validate_credential_for_provider",
     # Models
     "Provider",
     "Subscription",
@@ -138,6 +146,8 @@ __all__ = [
     "get_control_center_config",
     "SystemMode",
     "get_system_mode",
+    "get_mode_restrictions",
+    "is_agent_execution_allowed",
     "run_setup_wizard",
     "run_interactive_setup_wizard",
     "check_and_run_setup",

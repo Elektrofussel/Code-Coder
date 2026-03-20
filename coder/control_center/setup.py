@@ -35,9 +35,10 @@ class SystemMode(Enum):
 def get_system_mode() -> SystemMode:
     """Determine the current system operational mode.
 
-    READY:    CC initialized + at least one valid credential
-    DEGRADED: CC initialized but no valid credentials or credentials untested
-    BLOCKED:  CC not initialized at all
+    READY:    CC initialized + at least one VALID credential (tested)
+    DEGRADED: CC initialized but credentials missing, untested, or invalid.
+              In DEGRADED mode only configuration is allowed – no agent execution.
+    BLOCKED:  CC not initialized or missing required entities.
     """
     if not is_control_center_initialized():
         return SystemMode.BLOCKED
@@ -58,13 +59,46 @@ def get_system_mode() -> SystemMode:
             valid_creds = [c for c in creds if c.status == CredentialStatus.VALID and c.is_set()]
             if valid_creds:
                 return SystemMode.READY
-            # Credentials exist but untested or invalid
+            # All credentials exist but none are VALID
             return SystemMode.DEGRADED
         else:
-            # No credentials at all → DEGRADED (not BLOCKED, CC is initialized)
+            # No credentials at all
             return SystemMode.DEGRADED
     except Exception:
         return SystemMode.DEGRADED
+
+
+def is_agent_execution_allowed() -> bool:
+    """Check if agent execution is allowed based on SystemMode.
+
+    Only READY mode allows agent execution. DEGRADED allows configuration only.
+    """
+    return get_system_mode() == SystemMode.READY
+
+
+def get_mode_restrictions(mode: SystemMode) -> dict:
+    """Return a description of what is allowed/restricted in a given mode."""
+    if mode == SystemMode.READY:
+        return {
+            "agent_execution": True,
+            "configuration": True,
+            "description": "System fully operational. All providers validated.",
+        }
+    elif mode == SystemMode.DEGRADED:
+        return {
+            "agent_execution": False,
+            "configuration": True,
+            "description": (
+                "System initialized but credentials missing or invalid. "
+                "Only configuration allowed. Add/validate credentials to enable agent execution."
+            ),
+        }
+    else:  # BLOCKED
+        return {
+            "agent_execution": False,
+            "configuration": False,
+            "description": "System not initialized. Run setup wizard first.",
+        }
 
 
 def run_setup_wizard(
@@ -75,7 +109,7 @@ def run_setup_wizard(
     agent_role: str = "coder",
     model: str = "claude-opus-4-6",
     api_key: str | None = None,
-    strict: bool = False,
+    strict: bool = True,
 ) -> dict:
     """Run the Control Center setup wizard.
 
@@ -87,7 +121,8 @@ def run_setup_wizard(
         agent_role: Role for the agent (boss, coder, verifier, fallback)
         model: Model to use
         api_key: Optional API key to set for the provider
-        strict: If True, block completion without valid credentials
+        strict: If True (default), block completion without valid credentials.
+                Set to False to allow DEGRADED mode without credentials.
 
     Returns:
         Setup result dictionary
@@ -180,10 +215,11 @@ def run_setup_wizard(
     set_control_center_initialized(True)
 
     # Store API key if provided
+    credential = None
     if api_key:
         from .credentials import get_credential_store, CredentialType
         store = get_credential_store()
-        store.create_secret(
+        credential = store.create_secret(
             name=f"{provider.id}-key",
             secret_value=api_key,
             credential_type=CredentialType.API_KEY,
@@ -198,17 +234,36 @@ def run_setup_wizard(
             message=f"Credential set for provider {provider.id}",
         )
 
-    # Strict mode: validate credential before completing
-    if strict and not api_key:
-        set_control_center_initialized(False)
-        result["success"] = False
-        result["errors"].append(
-            "Strict mode: Setup blocked - no credentials provided. "
-            "Run with api_key or disable strict mode."
-        )
-        return result
+        # Validate credential against provider API
+        validation_status = store.validate_secret(credential.id, provider_validate=True)
+        result["credential_status"] = validation_status.value
+
+    # Strict mode enforcement
+    if strict:
+        if not api_key:
+            set_control_center_initialized(False)
+            result["success"] = False
+            result["system_mode"] = SystemMode.BLOCKED.value
+            result["errors"].append(
+                "Strict mode: Setup blocked - no credentials provided. "
+                "Run with api_key or set strict=False for DEGRADED mode."
+            )
+            return result
+
+        # If credential was provided but validation failed, block in strict mode
+        from .credentials import CredentialStatus
+        if credential and credential.status == CredentialStatus.INVALID:
+            set_control_center_initialized(False)
+            result["success"] = False
+            result["system_mode"] = SystemMode.BLOCKED.value
+            result["errors"].append(
+                f"Strict mode: Credential validation failed - {credential.validation_error}. "
+                "Fix the API key or set strict=False for DEGRADED mode."
+            )
+            return result
 
     result["success"] = True
+    result["system_mode"] = get_system_mode().value
     return result
 
 
@@ -325,8 +380,8 @@ def run_interactive_setup_wizard() -> dict:
 
     console.print("\n[dim]Initialisiere Control Center...[/dim]")
 
-    # Strict mode: require credentials
-    strict = Confirm.ask("Strengen Modus aktivieren? (Blockiert Setup ohne Credentials)", default=False)
+    # Strict mode (default: enabled)
+    strict = Confirm.ask("Strengen Modus verwenden? (Blockiert Setup ohne gueltige Credentials)", default=True)
 
     result = run_setup_wizard(
         interactive=False,
@@ -384,12 +439,14 @@ def check_and_run_setup() -> bool:
 def get_setup_status() -> dict:
     """Get the current setup status of the Control Center."""
     if not is_control_center_initialized():
+        mode = SystemMode.BLOCKED
         return {
             "initialized": False,
             "providers": 0,
             "subscriptions": 0,
             "agents": 0,
-            "system_mode": SystemMode.BLOCKED.value,
+            "system_mode": mode.value,
+            "restrictions": get_mode_restrictions(mode),
         }
 
     provider_registry = ProviderRegistry()
@@ -403,4 +460,5 @@ def get_setup_status() -> dict:
         "subscriptions": len(subscription_registry.list_all()),
         "agents": len(agent_registry.list_all()),
         "system_mode": mode.value,
+        "restrictions": get_mode_restrictions(mode),
     }

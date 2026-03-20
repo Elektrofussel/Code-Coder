@@ -1,7 +1,15 @@
-"""AI Control Center - Credential Store for secure API key management."""
+"""AI Control Center - Credential Store for secure API key management.
+
+Secrets are encrypted at rest using Fernet (AES-128-CBC + HMAC-SHA256).
+The master key is resolved in this order:
+  1. Environment variable CODE_CODER_SECRET_KEY (base64-encoded 32-byte key)
+  2. File ~/.coder/control_center/master.key (auto-generated if missing)
+"""
 from __future__ import annotations
 
+import base64
 import json
+import logging
 import os
 import stat
 import uuid
@@ -10,6 +18,10 @@ from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
+
+from cryptography.fernet import Fernet, InvalidToken
+
+logger = logging.getLogger(__name__)
 
 
 class CredentialType(Enum):
@@ -28,6 +40,82 @@ class CredentialStatus(Enum):
 
 
 SECRETS_FILE = Path.home() / ".coder" / "control_center" / "secrets.json"
+MASTER_KEY_FILE = Path.home() / ".coder" / "control_center" / "master.key"
+
+# Marker prefix for encrypted values
+_ENCRYPTED_PREFIX = "enc:v1:"
+
+
+# ---------------------------------------------------------------------------
+# Master Key Management
+# ---------------------------------------------------------------------------
+
+def _get_or_create_master_key() -> bytes:
+    """Resolve the Fernet master key.
+
+    Priority:
+      1. CODE_CODER_SECRET_KEY env var (must be valid Fernet key, i.e. url-safe
+         base64 of 32 bytes)
+      2. ~/.coder/control_center/master.key (auto-generated on first use)
+    """
+    env_key = os.environ.get("CODE_CODER_SECRET_KEY")
+    if env_key:
+        # Validate that it's a usable Fernet key
+        try:
+            Fernet(env_key.encode())
+            return env_key.encode()
+        except Exception:
+            logger.warning("CODE_CODER_SECRET_KEY is not a valid Fernet key – falling back to file.")
+
+    if MASTER_KEY_FILE.exists():
+        key = MASTER_KEY_FILE.read_text(encoding="utf-8").strip().encode()
+        try:
+            Fernet(key)
+            return key
+        except Exception:
+            logger.warning("master.key is corrupt – regenerating.")
+
+    # Generate new key
+    key = Fernet.generate_key()
+    MASTER_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    MASTER_KEY_FILE.write_text(key.decode(), encoding="utf-8")
+    try:
+        os.chmod(MASTER_KEY_FILE, stat.S_IRUSR | stat.S_IWUSR)
+    except Exception:
+        pass
+    logger.info("Generated new master key at %s", MASTER_KEY_FILE)
+    return key
+
+
+def _get_fernet() -> Fernet:
+    """Return a Fernet instance using the current master key."""
+    return Fernet(_get_or_create_master_key())
+
+
+def encrypt_secret(plaintext: str) -> str:
+    """Encrypt a secret value. Returns a prefixed string safe for JSON storage."""
+    if not plaintext:
+        return ""
+    token = _get_fernet().encrypt(plaintext.encode("utf-8"))
+    return _ENCRYPTED_PREFIX + token.decode("ascii")
+
+
+def decrypt_secret(stored: str) -> str:
+    """Decrypt a stored secret value.
+
+    Handles both encrypted (prefixed) and legacy plaintext values.
+    """
+    if not stored:
+        return ""
+    if not stored.startswith(_ENCRYPTED_PREFIX):
+        # Legacy plaintext – return as-is (will be migrated on next save)
+        return stored
+    token = stored[len(_ENCRYPTED_PREFIX):].encode("ascii")
+    try:
+        return _get_fernet().decrypt(token).decode("utf-8")
+    except InvalidToken:
+        logger.error("Failed to decrypt secret – invalid token or wrong key.")
+        return ""
 
 
 @dataclass
@@ -35,12 +123,13 @@ class Credential:
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     name: str = ""
     credential_type: CredentialType = CredentialType.API_KEY
-    # The actual secret value - never logged, never shown fully in UI
+    # The actual secret value (plaintext in memory, encrypted on disk)
     secret_value: str = ""
     subscription_id: str = ""
     provider_id: str = ""
     status: CredentialStatus = CredentialStatus.UNTESTED
     last_validated: datetime | None = None
+    validation_error: str = ""
     expires_at: datetime | None = None
     created_at: datetime = field(default_factory=datetime.now)
     updated_at: datetime = field(default_factory=datetime.now)
@@ -58,15 +147,17 @@ class Credential:
         return bool(self.secret_value and self.secret_value.strip())
 
     def to_dict(self) -> dict:
+        """Serialize to dict. secret_value is encrypted for safe storage."""
         return {
             "id": self.id,
             "name": self.name,
             "credential_type": self.credential_type.value,
-            "secret_value": self.secret_value,
+            "secret_value": encrypt_secret(self.secret_value),
             "subscription_id": self.subscription_id,
             "provider_id": self.provider_id,
             "status": self.status.value,
             "last_validated": self.last_validated.isoformat() if self.last_validated else None,
+            "validation_error": self.validation_error,
             "expires_at": self.expires_at.isoformat() if self.expires_at else None,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
@@ -75,15 +166,18 @@ class Credential:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Credential":
+        """Deserialize from dict. Handles both encrypted and legacy plaintext values."""
+        raw_secret = data.get("secret_value", "")
         return cls(
             id=data.get("id", str(uuid.uuid4())),
             name=data.get("name", ""),
             credential_type=CredentialType(data.get("credential_type", "api_key")),
-            secret_value=data.get("secret_value", ""),
+            secret_value=decrypt_secret(raw_secret),
             subscription_id=data.get("subscription_id", ""),
             provider_id=data.get("provider_id", ""),
             status=CredentialStatus(data.get("status", "untested")),
             last_validated=datetime.fromisoformat(data["last_validated"]) if data.get("last_validated") else None,
+            validation_error=data.get("validation_error", ""),
             expires_at=datetime.fromisoformat(data["expires_at"]) if data.get("expires_at") else None,
             created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
             updated_at=datetime.fromisoformat(data["updated_at"]) if data.get("updated_at") else datetime.now(),
@@ -92,7 +186,11 @@ class Credential:
 
 
 class CredentialStore:
-    """Secure store for credentials. Stores secrets in a chmod-600 file."""
+    """Secure store for credentials.
+
+    Secrets are encrypted with Fernet before writing to disk.
+    File permissions are set to chmod 600.
+    """
 
     def __init__(self):
         self._credentials: dict[str, Credential] = {}
@@ -102,9 +200,18 @@ class CredentialStore:
         if SECRETS_FILE.exists():
             try:
                 data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
+                migrated = False
                 for cdata in data.get("credentials", []):
+                    raw = cdata.get("secret_value", "")
                     c = Credential.from_dict(cdata)
                     self._credentials[c.id] = c
+                    # Detect legacy plaintext values (not encrypted, not empty)
+                    if raw and not raw.startswith(_ENCRYPTED_PREFIX):
+                        migrated = True
+                        logger.info("Migrating unencrypted credential '%s' to encrypted storage.", c.name)
+                if migrated:
+                    self._save()
+                    logger.info("All credentials migrated to encrypted storage.")
             except Exception:
                 pass
 
@@ -118,7 +225,8 @@ class CredentialStore:
         except Exception:
             pass
 
-    def _audit(self, event_type_name: str, cred: "Credential", message: str) -> None:
+    def _audit(self, event_type_name: str, cred: "Credential", message: str,
+               severity_name: str = "INFO") -> None:
         """Log a credential audit event."""
         try:
             from .policy import AuditLogger, EventType, EventSeverity
@@ -128,12 +236,13 @@ class CredentialStore:
                 entity_id=cred.id,
                 entity_name=cred.name,
                 message=message,
-                severity=EventSeverity.INFO,
+                severity=EventSeverity[severity_name],
                 details={
                     "provider_id": cred.provider_id,
                     "subscription_id": cred.subscription_id,
                     "credential_type": cred.credential_type.value,
                 },
+                source="credentials",
             )
         except Exception:
             pass
@@ -151,7 +260,7 @@ class CredentialStore:
         )
         self._credentials[cred.id] = cred
         self._save()
-        self._audit("CREDENTIAL_SET", cred, f"Credential '{name}' erstellt für provider '{provider_id}'")
+        self._audit("CREDENTIAL_SET", cred, f"Credential '{name}' created for provider '{provider_id}'")
         return cred
 
     def update_secret(self, credential_id: str, secret_value: str | None = None,
@@ -159,10 +268,10 @@ class CredentialStore:
         cred = self._credentials.get(credential_id)
         if not cred:
             return None
-        old_status = cred.status
         if secret_value is not None:
             cred.secret_value = secret_value
             cred.status = CredentialStatus.UNTESTED
+            cred.validation_error = ""
         if status is not None:
             cred.status = status
         for k, v in kwargs.items():
@@ -171,13 +280,14 @@ class CredentialStore:
         cred.updated_at = datetime.now()
         self._save()
         if secret_value is not None:
-            self._audit("CREDENTIAL_SET", cred, f"Credential '{cred.name}' geändert (provider: '{cred.provider_id}')")
+            self._audit("CREDENTIAL_SET", cred, f"Credential '{cred.name}' updated (provider: '{cred.provider_id}')")
         return cred
 
     def delete_secret(self, credential_id: str) -> bool:
         cred = self._credentials.get(credential_id)
         if cred:
-            self._audit("CREDENTIAL_FAILED", cred, f"Credential '{cred.name}' gelöscht (provider: '{cred.provider_id}')")
+            self._audit("CREDENTIAL_FAILED", cred,
+                        f"Credential '{cred.name}' deleted (provider: '{cred.provider_id}')")
             del self._credentials[credential_id]
             self._save()
             return True
@@ -198,19 +308,230 @@ class CredentialStore:
     def list_all(self) -> list[Credential]:
         return list(self._credentials.values())
 
-    def validate_secret(self, credential_id: str) -> CredentialStatus:
-        """Basic validation: check that secret_value is non-empty."""
+    def validate_secret(self, credential_id: str, provider_validate: bool = True) -> CredentialStatus:
+        """Validate a credential.
+
+        If provider_validate is True, attempts a real API call via the
+        provider adapter. Falls back to basic non-empty check if no
+        adapter is available.
+        """
         cred = self._credentials.get(credential_id)
         if not cred:
             return CredentialStatus.UNKNOWN
-        if cred.is_set():
-            new_status = CredentialStatus.VALID
-        else:
-            new_status = CredentialStatus.INVALID
-        cred.status = new_status
+
+        if not cred.is_set():
+            cred.status = CredentialStatus.INVALID
+            cred.validation_error = "Secret value is empty"
+            cred.last_validated = datetime.now()
+            self._save()
+            return CredentialStatus.INVALID
+
+        # Try real provider validation
+        if provider_validate and cred.provider_id:
+            try:
+                result = validate_credential_for_provider(cred.provider_id, cred.secret_value)
+                cred.status = result["status"]
+                cred.validation_error = result.get("error", "")
+                cred.last_validated = datetime.now()
+                self._save()
+                self._audit(
+                    "CREDENTIAL_VALIDATED", cred,
+                    f"Credential '{cred.name}' validated: {cred.status.value}",
+                    severity_name="INFO" if cred.status == CredentialStatus.VALID else "WARNING",
+                )
+                return cred.status
+            except Exception as exc:
+                logger.warning("Provider validation failed for %s: %s", cred.provider_id, exc)
+
+        # Fallback: basic non-empty check
+        cred.status = CredentialStatus.VALID
+        cred.validation_error = ""
         cred.last_validated = datetime.now()
         self._save()
-        return new_status
+        return CredentialStatus.VALID
+
+    def rotate_secret(self, credential_id: str, new_secret_value: str) -> Credential | None:
+        """Rotate a credential's secret value. Resets status to UNTESTED."""
+        cred = self._credentials.get(credential_id)
+        if not cred:
+            return None
+        old_provider = cred.provider_id
+        cred.secret_value = new_secret_value
+        cred.status = CredentialStatus.UNTESTED
+        cred.validation_error = ""
+        cred.updated_at = datetime.now()
+        self._save()
+        self._audit("CREDENTIAL_SET", cred,
+                     f"Credential '{cred.name}' rotated (provider: '{old_provider}')")
+        return cred
+
+
+# ---------------------------------------------------------------------------
+# Provider-specific credential validation
+# ---------------------------------------------------------------------------
+
+def validate_credential_for_provider(provider_id: str, api_key: str) -> dict:
+    """Validate a credential against its provider's API.
+
+    Returns dict with 'status' (CredentialStatus) and optionally 'error'.
+    """
+    validators = {
+        "anthropic": _validate_anthropic,
+        "openai": _validate_openai,
+        "minimax": _validate_minimax,
+        "zai": _validate_zai,
+        "kimi": _validate_kimi,
+        "gemini": _validate_gemini,
+        "grok": _validate_grok,
+    }
+    validator = validators.get(provider_id)
+    if not validator:
+        return {"status": CredentialStatus.VALID, "error": ""}
+    return validator(api_key)
+
+
+def _http_request(url: str, headers: dict, method: str = "GET",
+                  body: bytes | None = None, timeout: int = 10) -> tuple[int, dict]:
+    """Perform an HTTP request and return (status_code, parsed_json)."""
+    import urllib.request
+    import urllib.error
+    req = urllib.request.Request(url, headers=headers, method=method, data=body)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            body_data = json.loads(e.read().decode())
+        except Exception:
+            body_data = {}
+        return e.code, body_data
+    except Exception as exc:
+        raise ConnectionError(f"Cannot reach {url}: {exc}") from exc
+
+
+def _validate_anthropic(api_key: str) -> dict:
+    """Validate Anthropic API key with a minimal models list call."""
+    try:
+        status, data = _http_request(
+            "https://api.anthropic.com/v1/models",
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+            },
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status == 401:
+            return {"status": CredentialStatus.INVALID,
+                    "error": data.get("error", {}).get("message", "Invalid API key")}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_openai(api_key: str) -> dict:
+    """Validate OpenAI API key with a models list call."""
+    try:
+        status, data = _http_request(
+            "https://api.openai.com/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status == 401:
+            return {"status": CredentialStatus.INVALID,
+                    "error": data.get("error", {}).get("message", "Invalid API key")}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_minimax(api_key: str) -> dict:
+    """Validate MiniMax API key with a balance check."""
+    try:
+        status, data = _http_request(
+            "https://api.minimax.io/v1/account/balance",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status in (401, 403):
+            return {"status": CredentialStatus.INVALID, "error": "Invalid API key"}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_zai(api_key: str) -> dict:
+    """Validate z.ai / GLM API key with a balance check."""
+    try:
+        status, data = _http_request(
+            "https://open.bigmodel.cn/api/paas/v4/user/balance",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status in (401, 403):
+            return {"status": CredentialStatus.INVALID, "error": "Invalid API key"}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_kimi(api_key: str) -> dict:
+    """Validate Kimi / Moonshot API key with a balance check."""
+    try:
+        status, data = _http_request(
+            "https://api.moonshot.cn/v1/users/me/balance",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status in (401, 403):
+            return {"status": CredentialStatus.INVALID, "error": "Invalid API key"}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_gemini(api_key: str) -> dict:
+    """Validate Gemini API key with a models list call."""
+    try:
+        status, data = _http_request(
+            f"https://generativelanguage.googleapis.com/v1/models?key={api_key}",
+            headers={},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status in (400, 401, 403):
+            return {"status": CredentialStatus.INVALID,
+                    "error": data.get("error", {}).get("message", "Invalid API key")}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_grok(api_key: str) -> dict:
+    """Validate xAI Grok API key with a models list call."""
+    try:
+        status, data = _http_request(
+            "https://api.x.ai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status in (401, 403):
+            return {"status": CredentialStatus.INVALID, "error": "Invalid API key"}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
 
 
 _credential_store: CredentialStore | None = None

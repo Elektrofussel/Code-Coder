@@ -939,15 +939,24 @@ class TestSystemMode(unittest.TestCase):
     def test_degraded_when_initialized_no_credentials(self):
         from coder.control_center.registry import set_control_center_initialized
         from coder.control_center.setup import get_system_mode, SystemMode, run_setup_wizard
-        run_setup_wizard(interactive=False, provider_id="anthropic")
+        # Use strict=False to allow setup without credentials (DEGRADED mode)
+        run_setup_wizard(interactive=False, provider_id="anthropic", strict=False)
         mode = get_system_mode()
         # No credentials → DEGRADED
         self.assertEqual(mode, SystemMode.DEGRADED)
 
+    def test_blocked_strict_no_credentials(self):
+        """Strict mode (default) blocks setup without credentials."""
+        from coder.control_center.setup import run_setup_wizard, SystemMode
+        result = run_setup_wizard(interactive=False, provider_id="anthropic")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["system_mode"], SystemMode.BLOCKED.value)
+
     def test_ready_when_valid_credential(self):
         from coder.control_center.setup import get_system_mode, SystemMode, run_setup_wizard
         from coder.control_center.credentials import get_credential_store, CredentialStatus
-        run_setup_wizard(interactive=False, provider_id="anthropic")
+        # Use strict=False to allow initial setup, then validate manually
+        run_setup_wizard(interactive=False, provider_id="anthropic", strict=False)
         store = get_credential_store()
         cred = store.create_secret("test-key", "sk-valid-key", provider_id="anthropic")
         store.update_secret(cred.id, status=CredentialStatus.VALID)
