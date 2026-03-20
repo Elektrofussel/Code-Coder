@@ -294,16 +294,19 @@ class TestRoutingEngine(unittest.TestCase):
     """Tests for the routing engine."""
 
     def setUp(self):
-        """Patch registries to use isolated temp dirs."""
+        """Patch registries and policy store to use isolated temp dirs."""
         import tempfile
         self.tmpdir = tempfile.mkdtemp()
         import coder.control_center.registry as reg_mod
+        import coder.control_center.policy as pol_mod
         import coder.control_center.routing as routing_mod
 
         self._orig_providers = reg_mod.CC_PROVIDERS
         self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
         self._orig_agents = reg_mod.CC_AGENTS
         self._orig_config = reg_mod.CC_CONFIG
+        self._orig_policies = pol_mod.CC_POLICIES
+        self._orig_audit = pol_mod.CC_AUDIT
 
         from pathlib import Path
         base = Path(self.tmpdir)
@@ -311,16 +314,21 @@ class TestRoutingEngine(unittest.TestCase):
         reg_mod.CC_SUBSCRIPTIONS = base / "subscriptions.json"
         reg_mod.CC_AGENTS = base / "agents.json"
         reg_mod.CC_CONFIG = base / "config.json"
+        pol_mod.CC_POLICIES = base / "policies.json"
+        pol_mod.CC_AUDIT = base / "audit.json"
 
         routing_mod._routing_engine = None
 
     def tearDown(self):
         import coder.control_center.registry as reg_mod
+        import coder.control_center.policy as pol_mod
         import coder.control_center.routing as routing_mod
         reg_mod.CC_PROVIDERS = self._orig_providers
         reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
         reg_mod.CC_AGENTS = self._orig_agents
         reg_mod.CC_CONFIG = self._orig_config
+        pol_mod.CC_POLICIES = self._orig_policies
+        pol_mod.CC_AUDIT = self._orig_audit
         routing_mod._routing_engine = None
 
     def _make_engine_with_agent(self, integration_class="fully_integrated",

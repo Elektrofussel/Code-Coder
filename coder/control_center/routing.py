@@ -170,7 +170,13 @@ class RoutingEngine:
                 subscription_id=agent.subscription_id,
             )
             blocked = False
-            for trigger in (PolicyTrigger.QUOTA_CRITICAL, PolicyTrigger.AUTH_FAILURE):
+            # Evaluate AUTH_FAILURE unconditionally; QUOTA_CRITICAL only when
+            # the agent's quota is actually exhausted (avoids false blocks).
+            triggers: list[PolicyTrigger] = [PolicyTrigger.AUTH_FAILURE]
+            if self._quota_blocked(agent):
+                triggers.append(PolicyTrigger.QUOTA_CRITICAL)
+
+            for trigger in triggers:
                 for policy, _ in self._policies.evaluate_trigger(trigger, ctx):
                     if (
                         policy.rule_type == PolicyRuleType.HARD
