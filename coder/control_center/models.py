@@ -106,6 +106,9 @@ class Provider:
     # Integration
     integration_class: IntegrationClass = IntegrationClass.MANAGED_ONLY
 
+    # Polling (0 = use global default)
+    polling_interval_seconds: int = 0
+
     # Health
     health_status: HealthStatus = HealthStatus.UNKNOWN
 
@@ -128,6 +131,7 @@ class Provider:
             "rate_limits": self.rate_limits,
             "quota_structure": self.quota_structure,
             "integration_class": self.integration_class.value,
+            "polling_interval_seconds": self.polling_interval_seconds,
             "health_status": self.health_status.value,
             "created_at": self.created_at.isoformat(),
             "updated_at": self.updated_at.isoformat(),
@@ -153,6 +157,7 @@ class Provider:
             rate_limits=data.get("rate_limits", {}),
             quota_structure=data.get("quota_structure", {}),
             integration_class=IntegrationClass(data.get("integration_class", "managed_only")),
+            polling_interval_seconds=data.get("polling_interval_seconds", 0),
             health_status=health_status,
             created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
             updated_at=datetime.fromisoformat(data["updated_at"]) if data.get("updated_at") else datetime.now(),

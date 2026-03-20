@@ -457,14 +457,16 @@ def _make_agents_panel(agents: list) -> Panel:
 
 
 def _make_quota_panel(quotas: list) -> Panel:
-    """Create quota status panel."""
+    """Create quota status panel with trend indicators."""
     if not quotas:
         return Panel("[dim]Keine Quota-Daten verfügbar.[/dim]", title="[bold]Quota Monitor[/bold]", border_style="cyan")
-    from .quota import QuotaStatus, format_reset_time_berlin, get_next_reset_time
+    from .quota import QuotaStatus, format_reset_time_berlin, get_next_reset_time, get_quota_monitor
+    monitor = get_quota_monitor()
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Subscription", style="cyan")
     table.add_column("Verbraucht", style="white")
     table.add_column("Verbleibend", style="white")
+    table.add_column("Trend", no_wrap=True)
     table.add_column("Status")
     table.add_column("Nächster Reset", style="dim")
     table.add_column("Quelle", style="dim")
@@ -475,16 +477,24 @@ def _make_quota_panel(quotas: list) -> Panel:
         QuotaStatus.CRITICAL: "red",
         QuotaStatus.UNKNOWN: "white",
     }
+    TREND_MARKUP = {
+        "↑": "[green]↑[/green]",
+        "↓": "[red]↓[/red]",
+        "→": "[dim]→[/dim]",
+        "":  "[dim]-[/dim]",
+    }
     for q in quotas:
         color = STATUS_COLORS.get(q.status, "white")
         next_reset = format_reset_time_berlin(get_next_reset_time(q))
         trust = getattr(q, "trust_level", None)
         trust_str = trust.value if trust is not None else "-"
+        trend = monitor.get_trend(q.subscription_id)
         table.add_row(
-            q.subscription_id[:25],
+            q.subscription_id[:22],
             f"{q.current_usage:.1f}",
             f"{q.remaining:.1f}",
-            f"[{color}]{q.status.value}[/{color}]",
+            Text.from_markup(TREND_MARKUP.get(trend, "[dim]-[/dim]")),
+            Text.from_markup(f"[{color}]{q.status.value}[/{color}]"),
             next_reset,
             q.data_source,
             trust_str,

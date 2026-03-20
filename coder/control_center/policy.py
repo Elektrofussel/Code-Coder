@@ -444,6 +444,26 @@ DEFAULT_POLICIES: list[Policy] = [
         action_config={"reason": "auth_failure"},
         rule_type=PolicyRuleType.HARD,
     ),
+    Policy(
+        id="schedule_reset_advisory",
+        name="Scheduled Reset Advisory",
+        description="Advisory notification before scheduled quota reset (soft reminder)",
+        trigger=PolicyTrigger.SCHEDULE,
+        trigger_config={"minutes_before_reset": 30},
+        action=PolicyAction.NOTIFY,
+        action_config={"message": "Quota reset in less than 30 minutes – consider pausing new jobs"},
+        rule_type=PolicyRuleType.ADVISORY,
+    ),
+    Policy(
+        id="error_count_switch_provider",
+        name="High Error Count - Switch Provider",
+        description="Switch provider when error rate exceeds threshold",
+        trigger=PolicyTrigger.AGENT_ERROR,
+        trigger_config={"max_errors": 5, "window_minutes": 10},
+        action=PolicyAction.SWITCH_PROVIDER,
+        action_config={"reason": "high_error_count"},
+        rule_type=PolicyRuleType.SOFT,
+    ),
 ]
 
 

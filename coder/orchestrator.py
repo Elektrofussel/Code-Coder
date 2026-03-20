@@ -97,7 +97,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'tui': ['--tail', '--refresh', '-h', '--help'],
     'logs': ['-n', '-h', '--help'],
     'completion': ['bash', '-h', '--help'],
-    'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '-h', '--help'],
+    'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
 }
 
 
@@ -461,6 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_control.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
     s_control.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
     s_control.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
+    s_control.add_argument('--set-polling', metavar='PROVIDER:SEK', help='Polling-Intervall pro Provider setzen, z.B. anthropic:60.')
     s_control.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
 
     # Admin subcommand (alias for control)
@@ -482,6 +483,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_admin.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
     s_admin.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
     s_admin.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
+    s_admin.add_argument('--set-polling', metavar='PROVIDER:SEK', help='Polling-Intervall pro Provider setzen, z.B. anthropic:60.')
     s_admin.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
 
     return parser
@@ -6604,6 +6606,7 @@ def main() -> None:
         if not hasattr(a, 'credentials'): a.credentials = False
         if not hasattr(a, 'set_credential'): a.set_credential = None
         if not hasattr(a, 'test_credential'): a.test_credential = None
+        if not hasattr(a, 'set_polling'): a.set_polling = None
     if a.cmd == 'control':
         from .control_center import (
             check_and_run_setup,
@@ -6650,6 +6653,7 @@ def main() -> None:
             bool(getattr(a, 'credentials', False)),
             bool(getattr(a, 'set_credential', None)),
             bool(getattr(a, 'test_credential', None)),
+            bool(getattr(a, 'set_polling', None)),
         ]
         if a.dashboard or (not any([a.providers, a.subscriptions, a.agents, a.quota, a.audit] + _extra_flags)):
             from .control_center.tui import run_control_center_tui
@@ -6731,6 +6735,25 @@ def main() -> None:
                     status = store.validate_secret(cred.id)
                     icon = "✓" if status == CredentialStatus.VALID else "✗"
                     print(f"  {icon} Credential '{cred.name}': {status.value}")
+            if getattr(a, 'set_polling', None):
+                raw = a.set_polling
+                if ':' not in raw:
+                    print("  Fehler: Format muss PROVIDER:SEKUNDEN sein, z.B. anthropic:60")
+                else:
+                    provider_id, sek_str = raw.split(':', 1)
+                    try:
+                        sek = int(sek_str)
+                        if sek < 0:
+                            raise ValueError("negativ")
+                    except ValueError:
+                        print(f"  Fehler: '{sek_str}' ist keine gültige Sekundenanzahl.")
+                    else:
+                        ok = quota_monitor.set_provider_polling_interval(provider_id, sek)
+                        if ok:
+                            label = f"{sek}s" if sek > 0 else "Standard (zurückgesetzt)"
+                            print(f"  ✓ Polling-Intervall für '{provider_id}' gesetzt auf {label}.")
+                        else:
+                            print(f"  ✗ Provider '{provider_id}' nicht gefunden.")
         return
     p.print_help()
 

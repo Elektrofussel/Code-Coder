@@ -123,12 +123,17 @@ class QuotaInfo:
         )
 
 
+TREND_HISTORY_SIZE = 10  # number of readings to keep per subscription
+
+
 class QuotaMonitor:
     """Monitor quota and rate limits for subscriptions."""
 
     def __init__(self):
         self._quotas: dict[str, QuotaInfo] = {}
         self._subscription_usage: dict[str, PollingMode] = {}
+        # trend history: subscription_id -> list of (timestamp, remaining) tuples
+        self._history: dict[str, list[tuple[datetime, float]]] = {}
         self._lock = threading.Lock()
         self._callbacks: list[Callable[[QuotaInfo], None]] = []
         self._load_cache()
@@ -194,6 +199,13 @@ class QuotaMonitor:
             )
 
             self._quotas[subscription_id] = quota
+
+            # Update trend history
+            history = self._history.setdefault(subscription_id, [])
+            history.append((quota.last_updated, quota.remaining))
+            if len(history) > TREND_HISTORY_SIZE:
+                self._history[subscription_id] = history[-TREND_HISTORY_SIZE:]
+
             self._save_cache()
 
             # Notify callbacks
@@ -221,9 +233,12 @@ class QuotaMonitor:
         """Set the polling mode for a subscription based on usage."""
         self._subscription_usage[subscription_id] = mode
 
-    def get_polling_interval(self, subscription_id: str) -> int:
-        """Get the appropriate polling interval for a subscription."""
-        # Check current quota status
+    def get_polling_interval(self, subscription_id: str, provider_id: str = "") -> int:
+        """Get the appropriate polling interval for a subscription.
+
+        Priority: provider override > quota-status-based > usage-mode-based.
+        """
+        # Check current quota status first (overrides everything except provider config)
         quota = self._quotas.get(subscription_id)
         if quota:
             if quota.status == QuotaStatus.CRITICAL:
@@ -231,9 +246,54 @@ class QuotaMonitor:
             elif quota.status == QuotaStatus.WARNING:
                 return POLL_INTERVALS[PollingMode.WARNING]
 
-        # Check usage mode
+        # Check provider-specific override
+        if provider_id:
+            try:
+                from .registry import ProviderRegistry
+                provider = ProviderRegistry().get(provider_id)
+                if provider and provider.polling_interval_seconds > 0:
+                    return provider.polling_interval_seconds
+            except Exception:
+                pass
+
+        # Fall back to usage mode
         mode = self._subscription_usage.get(subscription_id, PollingMode.PASSIVE)
         return POLL_INTERVALS[mode]
+
+    def get_trend(self, subscription_id: str) -> str:
+        """Return a trend indicator for a subscription's quota remaining.
+
+        Returns '↑' (increasing), '↓' (decreasing), '→' (stable), or '' (unknown).
+        Uses the last two history entries for comparison.
+        """
+        history = self._history.get(subscription_id, [])
+        if len(history) < 2:
+            return ""
+        _, prev = history[-2]
+        _, curr = history[-1]
+        diff = curr - prev
+        if diff > 0.5:
+            return "↑"
+        elif diff < -0.5:
+            return "↓"
+        return "→"
+
+    def set_provider_polling_interval(self, provider_id: str, seconds: int) -> bool:
+        """Set a custom polling interval for a provider (persisted in registry).
+
+        Returns True on success, False if provider not found.
+        """
+        try:
+            from .registry import ProviderRegistry
+            registry = ProviderRegistry()
+            provider = registry.get(provider_id)
+            if not provider:
+                return False
+            provider.polling_interval_seconds = seconds
+            registry.update(provider)
+            return True
+        except Exception:
+            return False
 
     def register_callback(self, callback: Callable[[QuotaInfo], None]) -> None:
         """Register a callback for quota changes."""

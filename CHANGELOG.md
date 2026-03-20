@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.3.0
+- **Quota-Trend-Tracking:** QuotaMonitor speichert bis zu 10 Messwerte pro Subscription und berechnet Trend (↑/→/↓); TUI-Quota-Panel zeigt Trend-Spalte
+- **Per-Provider Polling-Intervall:** Provider.polling_interval_seconds Feld; QuotaMonitor.set_provider_polling_interval() speichert Provider-spezifisches Intervall; coder admin --set-polling anthropic:60
+- **Erweiterte Default-Policies (7 gesamt):** Zeit-Advisory (SCHEDULE, 30min vor Reset), Fehleranzahl-Switch (>5 Fehler → Provider wechseln)
+- **ProviderRegistry.update():** Alias für sauberere API
+- 9 neue Tests; 309 gesamt
+
+# Changelog
+
 ## v2.2.0
 - **Zeitzone-Hilfsfunktionen:** `convert_to_local_time()` und `convert_to_utc()` in quota.py (Punkt 3.2); DST-korrekt via zoneinfo
 - **QuotaMonitor-Adapter-Integration:** `QuotaMonitor.sync_subscription()` und `sync_all()` rufen Provider-Adapter auf statt Dummy-Daten (Punkt 2.4); automatisches Audit-Event `QUOTA_SYNCED`

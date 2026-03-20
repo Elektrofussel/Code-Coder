@@ -290,7 +290,7 @@ class TestDefaultPolicies(unittest.TestCase):
     def test_default_policies_count(self):
         from coder.control_center.policy import get_default_policies
         policies = get_default_policies()
-        self.assertGreaterEqual(len(policies), 5)
+        self.assertGreaterEqual(len(policies), 7)
 
     def test_rate_limit_policy_exists(self):
         from coder.control_center.policy import get_default_policies, PolicyTrigger
@@ -303,6 +303,72 @@ class TestDefaultPolicies(unittest.TestCase):
         policies = get_default_policies()
         auth_policies = [p for p in policies if p.trigger == PolicyTrigger.AUTH_FAILURE]
         self.assertTrue(any(p.rule_type == PolicyRuleType.HARD for p in auth_policies))
+
+    def test_schedule_advisory_policy_exists(self):
+        from coder.control_center.policy import get_default_policies, PolicyTrigger, PolicyRuleType
+        policies = get_default_policies()
+        sched = [p for p in policies if p.trigger == PolicyTrigger.SCHEDULE]
+        self.assertTrue(len(sched) > 0)
+        self.assertEqual(sched[0].rule_type, PolicyRuleType.ADVISORY)
+
+    def test_error_count_switch_policy_exists(self):
+        from coder.control_center.policy import get_default_policies, PolicyAction
+        policies = get_default_policies()
+        switch_policies = [p for p in policies if p.action == PolicyAction.SWITCH_PROVIDER]
+        self.assertTrue(len(switch_policies) > 0)
+
+
+class TestQuotaTrend(unittest.TestCase):
+    """Tests for quota trend tracking."""
+
+    def test_trend_unknown_with_no_history(self):
+        from coder.control_center.quota import QuotaMonitor
+        m = QuotaMonitor()
+        self.assertEqual(m.get_trend("no-such-sub"), "")
+
+    def test_trend_decreasing(self):
+        from coder.control_center.quota import QuotaMonitor
+        m = QuotaMonitor()
+        m.update_quota("sub1", current_usage=10, max_quota=100, remaining=90)
+        m.update_quota("sub1", current_usage=20, max_quota=100, remaining=80)
+        self.assertEqual(m.get_trend("sub1"), "↓")
+
+    def test_trend_increasing(self):
+        from coder.control_center.quota import QuotaMonitor
+        m = QuotaMonitor()
+        m.update_quota("sub1", current_usage=20, max_quota=100, remaining=80)
+        m.update_quota("sub1", current_usage=10, max_quota=100, remaining=90)
+        self.assertEqual(m.get_trend("sub1"), "↑")
+
+    def test_trend_stable(self):
+        from coder.control_center.quota import QuotaMonitor
+        m = QuotaMonitor()
+        m.update_quota("sub1", current_usage=10, max_quota=100, remaining=90)
+        m.update_quota("sub1", current_usage=10, max_quota=100, remaining=90)
+        self.assertEqual(m.get_trend("sub1"), "→")
+
+
+class TestPollingInterval(unittest.TestCase):
+    """Tests for per-provider polling interval."""
+
+    def test_provider_has_polling_interval_field(self):
+        from coder.control_center.models import Provider
+        p = Provider(id="test", name="test", display_name="Test")
+        self.assertEqual(p.polling_interval_seconds, 0)
+
+    def test_provider_polling_serialization(self):
+        from coder.control_center.models import Provider
+        p = Provider(id="t", name="t", display_name="T", polling_interval_seconds=120)
+        d = p.to_dict()
+        self.assertEqual(d["polling_interval_seconds"], 120)
+        p2 = Provider.from_dict(d)
+        self.assertEqual(p2.polling_interval_seconds, 120)
+
+    def test_quota_monitor_default_interval(self):
+        from coder.control_center.quota import QuotaMonitor, POLL_INTERVALS, PollingMode
+        m = QuotaMonitor()
+        interval = m.get_polling_interval("unknown-sub")
+        self.assertEqual(interval, POLL_INTERVALS[PollingMode.PASSIVE])
 
 
 class TestProviderAdapters(unittest.TestCase):

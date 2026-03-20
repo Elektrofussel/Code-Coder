@@ -73,6 +73,10 @@ class ProviderRegistry:
         """Get a provider by ID."""
         return self._providers.get(provider_id)
 
+    def update(self, provider: Provider) -> Provider:
+        """Update an existing provider (alias for add)."""
+        return self.add(provider)
+
     def list_all(self) -> list[Provider]:
         """List all providers."""
         return list(self._providers.values())
