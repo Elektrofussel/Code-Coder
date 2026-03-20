@@ -30,6 +30,7 @@ class EventType(Enum):
     AUTH_ERROR = "auth_error"
     CREDENTIAL_FAILED = "credential_failed"
     CREDENTIAL_VALIDATED = "credential_validated"
+    CREDENTIAL_SET = "credential_set"
     STATE_CHANGE = "state_change"
     QUOTA_SYNCED = "quota_synced"
     PROVIDER_DISABLED = "provider_disabled"

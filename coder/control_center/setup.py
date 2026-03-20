@@ -31,6 +31,8 @@ def run_setup_wizard(
     agent_name: str = "main",
     agent_role: str = "coder",
     model: str = "claude-opus-4-6",
+    api_key: str | None = None,
+    strict: bool = False,
 ) -> dict:
     """Run the Control Center setup wizard.
 
@@ -41,6 +43,8 @@ def run_setup_wizard(
         agent_name: Name for the agent
         agent_role: Role for the agent (boss, coder, verifier, fallback)
         model: Model to use
+        api_key: Optional API key to set for the provider
+        strict: If True, block completion without valid credentials
 
     Returns:
         Setup result dictionary
@@ -131,6 +135,35 @@ def run_setup_wizard(
 
     # Mark as initialized
     set_control_center_initialized(True)
+
+    # Store API key if provided
+    if api_key:
+        from .credentials import get_credential_store, CredentialType
+        store = get_credential_store()
+        store.create_secret(
+            name=f"{provider.id}-key",
+            secret_value=api_key,
+            credential_type=CredentialType.API_KEY,
+            subscription_id=subscription.id,
+            provider_id=provider.id,
+        )
+        audit_logger.log(
+            event_type=EventType.CREDENTIAL_SET,
+            entity_type="subscription",
+            entity_id=subscription.id,
+            entity_name=subscription.name,
+            message=f"Credential set for provider {provider.id}",
+        )
+
+    # Strict mode: validate credential before completing
+    if strict and not api_key:
+        set_control_center_initialized(False)
+        result["success"] = False
+        result["errors"].append(
+            "Strict mode: Setup blocked - no credentials provided. "
+            "Run with api_key or disable strict mode."
+        )
+        return result
 
     result["success"] = True
     return result
@@ -248,6 +281,10 @@ def run_interactive_setup_wizard() -> dict:
         return {"success": False, "errors": ["Abgebrochen durch Benutzer"]}
 
     console.print("\n[dim]Initialisiere Control Center...[/dim]")
+
+    # Strict mode: require credentials
+    strict = Confirm.ask("Strengen Modus aktivieren? (Blockiert Setup ohne Credentials)", default=False)
+
     result = run_setup_wizard(
         interactive=False,
         provider_id=selected_provider_id,
@@ -255,21 +292,13 @@ def run_interactive_setup_wizard() -> dict:
         agent_name=agent_name,
         agent_role=agent_role,
         model=model,
+        api_key=api_key if api_key else None,
+        strict=strict,
     )
 
     if result["success"]:
         console.print("[green]✓ Control Center erfolgreich eingerichtet![/green]")
-        if api_key and result.get("subscription"):
-            from .credentials import get_credential_store, CredentialType
-            store = get_credential_store()
-            sub_id = result["subscription"]["id"]
-            store.create_secret(
-                name=f"{selected_provider_id}-key",
-                secret_value=api_key,
-                credential_type=CredentialType.API_KEY,
-                subscription_id=sub_id,
-                provider_id=selected_provider_id,
-            )
+        if api_key:
             console.print("[green]✓ Credential gespeichert.[/green]")
     else:
         console.print(f"[red]Setup fehlgeschlagen: {result.get('errors', [])}[/red]")
