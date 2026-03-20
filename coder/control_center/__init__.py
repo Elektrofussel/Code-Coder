@@ -68,6 +68,18 @@ from .setup import (
     run_interactive_setup_wizard,
     run_setup_wizard,
 )
+from .providers import (
+    BaseProviderAdapter,
+    ProviderQuotaData,
+    ADAPTER_REGISTRY,
+    get_adapter,
+    sync_quota_for_subscription,
+)
+from .routing import (
+    RoutingDecision,
+    RoutingEngine,
+    get_routing_engine,
+)
 
 __all__ = [
     # Credentials
@@ -122,4 +134,14 @@ __all__ = [
     "run_interactive_setup_wizard",
     "check_and_run_setup",
     "get_setup_status",
+    # Providers / adapters
+    "BaseProviderAdapter",
+    "ProviderQuotaData",
+    "ADAPTER_REGISTRY",
+    "get_adapter",
+    "sync_quota_for_subscription",
+    # Routing
+    "RoutingDecision",
+    "RoutingEngine",
+    "get_routing_engine",
 ]

@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.1.0
+- **Provider-Adapter Framework:** Neues `providers.py` Modul mit `BaseProviderAdapter` und konkreten Adaptern für alle Provider (Claude, MiniMax, ZAI, Kimi, OpenAI, Gemini, Grok); standardisiertes Interface: `get_quota()`, `get_rate_limits()`, `get_reset_times()`, `get_usage()`; reale API-Calls wo verfügbar (MiniMax, ZAI, Kimi), graceful Fallback auf TrustLevel.DERIVED/ESTIMATED
+- **Routing Engine:** Neues `routing.py` Modul mit `RoutingEngine`; IntegrationClass-Enforcement: MANAGED_ONLY wird nie auto-geroutet, PARTIALLY_INTEGRATED erzeugt Warnungen; Health-Filter: FAILED-Agenten ausgeschlossen; HARD-Policy-Blocking; dynamische Fallback-Ketten (PRIMARY → SECONDARY → EMERGENCY) basierend auf Quota-Status; `RoutingDecision` mit Warnungen und Fallback-Flag
+- **`sync_quota_for_subscription()`:** Helper-Funktion verbindet CredentialStore + Provider-Adapter + QuotaMonitor für automatischen Quota-Sync
+- **ADAPTER_REGISTRY:** Vollständige Registry aller Provider-Adapter; `get_adapter()` Factory-Funktion
+- Test-Suite: 285 Tests (19 neue für Provider-Adapter und Routing Engine)
+
 ## v2.0.1
 - **Credential Store:** Neues `credentials.py` Modul mit `CredentialStore`, `Credential`, `CredentialType`, `CredentialStatus`; sichere Speicherung in `~/.coder/control_center/secrets.json` (chmod 600); `create_secret`, `update_secret`, `delete_secret`, `get_secret`, `validate_secret`; Masking im UI; Integration in Setup-Wizard und Control Center TUI
 - **Europe/Berlin Zeitzone fix:** `format_reset_time_berlin()` nutzt jetzt `zoneinfo.ZoneInfo("Europe/Berlin")` statt hartem UTC+1-Offset; korrekte Sommer-/Winterzeit (CET/CEST)

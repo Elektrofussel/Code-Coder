@@ -1,0 +1,243 @@
+"""AI Control Center - Routing Engine.
+
+Selects agents for roles based on:
+- IntegrationClass enforcement (MANAGED_ONLY never auto-routed)
+- Health status (FAILED excluded)
+- HARD policy violations (block agent)
+- Quota status (exhausted → try fallback chain)
+- Fallback priority chain (PRIMARY → SECONDARY → EMERGENCY)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from .models import (
+    Agent,
+    AgentState,
+    FallbackPriority,
+    HealthStatus,
+    IntegrationClass,
+    Provider,
+)
+from .policy import PolicyAction, PolicyEngine, PolicyRuleType, PolicyTrigger
+from .quota import QuotaStatus, get_quota_monitor
+from .registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+
+
+# ---------------------------------------------------------------------------
+# Routing result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class RoutingDecision:
+    """Result of a routing decision."""
+    agent: Agent
+    provider: Provider | None
+    reason: str
+    fallback_used: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Routing Engine
+# ---------------------------------------------------------------------------
+
+class RoutingEngine:
+    """Routes requests to the best available agent for a given role.
+
+    Enforcement rules (in order):
+    1. MANAGED_ONLY providers → excluded from auto-routing entirely
+    2. PARTIALLY_INTEGRATED  → allowed, but a warning is added
+    3. FAILED health status  → excluded
+    4. HARD policy blocks    → excluded (PAUSE_AGENT / DISABLE_AGENT)
+    5. CRITICAL quota        → demoted; try fallback chain
+    6. Sort: PRIMARY < SECONDARY < EMERGENCY, ties by priority int
+    """
+
+    def __init__(self):
+        self._agents = AgentRegistry()
+        self._providers = ProviderRegistry()
+        self._subscriptions = SubscriptionRegistry()
+        self._policies = PolicyEngine()
+        self._quota = get_quota_monitor()
+
+    def select_agent(
+        self,
+        role: str,
+        context: dict[str, Any] | None = None,
+    ) -> RoutingDecision | None:
+        """Select the best agent for *role*.
+
+        Returns None when no suitable agent is available.
+        """
+        context = context or {}
+
+        candidates = self._eligible(role)
+        if not candidates:
+            return None
+
+        candidates, int_warnings = self._filter_integration(candidates)
+        candidates = self._filter_health(candidates)
+        if not candidates:
+            return None
+
+        candidates, pol_warnings = self._filter_hard_policies(candidates, context)
+        if not candidates:
+            return None
+
+        candidates = self._sort(candidates)
+        all_warnings = int_warnings + pol_warnings
+
+        primary = candidates[0]
+        fallback_used = False
+
+        if self._quota_blocked(primary) and len(candidates) > 1:
+            fallback = self._find_fallback(primary, candidates[1:])
+            if fallback:
+                all_warnings.append(
+                    f"Primary '{primary.name}' quota exhausted – "
+                    f"using fallback '{fallback.name}'"
+                )
+                primary = fallback
+                fallback_used = True
+
+        provider = self._providers.get(primary.preferred_provider_id)
+        return RoutingDecision(
+            agent=primary,
+            provider=provider,
+            reason=f"Selected '{primary.name}' for role '{role}'",
+            fallback_used=fallback_used,
+            warnings=all_warnings,
+        )
+
+    # ------------------------------------------------------------------
+    # Filtering helpers
+    # ------------------------------------------------------------------
+
+    def _eligible(self, role: str) -> list[Agent]:
+        """Enabled agents in a workable state for *role*."""
+        return [
+            a for a in self._agents.list_enabled()
+            if a.role.value == role
+            and a.state in (AgentState.READY, AgentState.ACTIVE, AgentState.FALLBACK_ONLY)
+        ]
+
+    def _filter_integration(
+        self, agents: list[Agent]
+    ) -> tuple[list[Agent], list[str]]:
+        """Exclude MANAGED_ONLY; warn for PARTIALLY_INTEGRATED."""
+        filtered: list[Agent] = []
+        warnings: list[str] = []
+        for agent in agents:
+            provider = self._providers.get(agent.preferred_provider_id)
+            if provider is None:
+                filtered.append(agent)
+                continue
+            if provider.integration_class == IntegrationClass.MANAGED_ONLY:
+                warnings.append(
+                    f"Agent '{agent.name}' skipped: "
+                    f"provider '{provider.id}' is MANAGED_ONLY"
+                )
+                continue  # not added to filtered
+            if provider.integration_class == IntegrationClass.PARTIALLY_INTEGRATED:
+                warnings.append(
+                    f"Agent '{agent.name}' uses PARTIALLY_INTEGRATED "
+                    f"provider '{provider.id}'"
+                )
+            filtered.append(agent)
+        return filtered, warnings
+
+    def _filter_health(self, agents: list[Agent]) -> list[Agent]:
+        """Exclude agents whose health is FAILED."""
+        return [a for a in agents if a.health_status != HealthStatus.FAILED]
+
+    def _filter_hard_policies(
+        self,
+        agents: list[Agent],
+        context: dict[str, Any],
+    ) -> tuple[list[Agent], list[str]]:
+        """Exclude agents blocked by HARD policy rules."""
+        filtered: list[Agent] = []
+        warnings: list[str] = []
+        blocking_actions = (PolicyAction.DISABLE_AGENT, PolicyAction.PAUSE_AGENT)
+
+        for agent in agents:
+            ctx = dict(context)
+            ctx.update(
+                agent_id=agent.id,
+                provider_id=agent.preferred_provider_id,
+                subscription_id=agent.subscription_id,
+            )
+            blocked = False
+            for trigger in (PolicyTrigger.QUOTA_CRITICAL, PolicyTrigger.AUTH_FAILURE):
+                for policy, _ in self._policies.evaluate_trigger(trigger, ctx):
+                    if (
+                        policy.rule_type == PolicyRuleType.HARD
+                        and policy.action in blocking_actions
+                    ):
+                        warnings.append(
+                            f"Agent '{agent.name}' blocked by HARD policy "
+                            f"'{policy.name}'"
+                        )
+                        blocked = True
+                        break
+                if blocked:
+                    break
+            if not blocked:
+                filtered.append(agent)
+
+        return filtered, warnings
+
+    def _sort(self, agents: list[Agent]) -> list[Agent]:
+        """PRIMARY first, then SECONDARY, EMERGENCY; ties by priority int."""
+        order = {
+            FallbackPriority.PRIMARY: 0,
+            FallbackPriority.SECONDARY: 1,
+            FallbackPriority.EMERGENCY: 2,
+        }
+        return sorted(agents, key=lambda a: (order[a.fallback_priority], a.priority))
+
+    # ------------------------------------------------------------------
+    # Quota & fallback helpers
+    # ------------------------------------------------------------------
+
+    def _quota_blocked(self, agent: Agent) -> bool:
+        """True when the agent's subscription quota is CRITICAL or agent is SUSPENDED."""
+        if agent.state == AgentState.SUSPENDED:
+            return True
+        if not agent.subscription_id:
+            return False
+        quota = self._quota.get_quota(agent.subscription_id)
+        return quota is not None and quota.status == QuotaStatus.CRITICAL
+
+    def _find_fallback(
+        self, primary: Agent, candidates: list[Agent]
+    ) -> Agent | None:
+        """Find best fallback, honouring explicit fallback_chain first."""
+        # 1. Explicit chain on primary agent
+        for ref in primary.fallback_chain:
+            for c in candidates:
+                if (c.id == ref or c.name == ref) and not self._quota_blocked(c):
+                    return c
+        # 2. Priority order: SECONDARY then EMERGENCY
+        for fp in (FallbackPriority.SECONDARY, FallbackPriority.EMERGENCY):
+            for c in candidates:
+                if c.fallback_priority == fp and not self._quota_blocked(c):
+                    return c
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Singleton accessor
+# ---------------------------------------------------------------------------
+
+_routing_engine: RoutingEngine | None = None
+
+
+def get_routing_engine() -> RoutingEngine:
+    """Return the global RoutingEngine instance."""
+    global _routing_engine
+    if _routing_engine is None:
+        _routing_engine = RoutingEngine()
+    return _routing_engine

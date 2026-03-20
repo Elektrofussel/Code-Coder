@@ -199,9 +199,234 @@ class TestMinimumEntities(unittest.TestCase):
 
     def test_function_exists(self):
         from coder.control_center.registry import check_has_minimum_entities
-        # Just verify it's callable and returns bool
         result = check_has_minimum_entities()
         self.assertIsInstance(result, bool)
+
+
+# ---------------------------------------------------------------------------
+# Provider Adapters
+# ---------------------------------------------------------------------------
+
+class TestProviderAdapters(unittest.TestCase):
+    """Tests for provider adapter framework."""
+
+    def test_get_adapter_known(self):
+        from coder.control_center.providers import get_adapter
+        adapter = get_adapter("anthropic")
+        self.assertIsNotNone(adapter)
+        self.assertEqual(adapter.provider_id, "anthropic")
+
+    def test_get_adapter_unknown(self):
+        from coder.control_center.providers import get_adapter
+        self.assertIsNone(get_adapter("nonexistent_provider"))
+
+    def test_adapter_registry_contains_all_providers(self):
+        from coder.control_center.providers import ADAPTER_REGISTRY
+        for pid in ("anthropic", "minimax", "zai", "kimi", "openai", "gemini", "grok"):
+            self.assertIn(pid, ADAPTER_REGISTRY)
+
+    def test_claude_adapter_no_key(self):
+        from coder.control_center.providers import ClaudeAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = ClaudeAdapter(api_key="")
+        data = adapter.get_quota()
+        self.assertEqual(data.error, "no_api_key")
+        self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
+
+    def test_claude_adapter_with_key_returns_derived(self):
+        from coder.control_center.providers import ClaudeAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = ClaudeAdapter(api_key="sk-ant-test")
+        data = adapter.get_quota()
+        self.assertEqual(data.quota_type, "5h")
+        self.assertEqual(data.trust_level, TrustLevel.DERIVED)
+
+    def test_provider_quota_data_defaults(self):
+        from coder.control_center.providers import ProviderQuotaData
+        from coder.control_center.quota import TrustLevel
+        d = ProviderQuotaData()
+        self.assertEqual(d.used, 0.0)
+        self.assertEqual(d.trust_level, TrustLevel.UNKNOWN)
+        self.assertEqual(d.error, "")
+
+    def test_minimax_adapter_no_key(self):
+        from coder.control_center.providers import MiniMaxAdapter
+        adapter = MiniMaxAdapter(api_key="")
+        data = adapter.get_quota()
+        self.assertEqual(data.error, "no_api_key")
+
+    def test_zai_adapter_no_key(self):
+        from coder.control_center.providers import ZAIAdapter
+        adapter = ZAIAdapter(api_key="")
+        data = adapter.get_quota()
+        self.assertEqual(data.error, "no_api_key")
+
+    def test_kimi_adapter_no_key(self):
+        from coder.control_center.providers import KimiAdapter
+        adapter = KimiAdapter(api_key="")
+        data = adapter.get_quota()
+        self.assertEqual(data.error, "no_api_key")
+
+    def test_grok_adapter_always_estimated(self):
+        from coder.control_center.providers import GrokAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = GrokAdapter()
+        data = adapter.get_quota()
+        self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
+
+    def test_claude_rate_limits(self):
+        from coder.control_center.providers import ClaudeAdapter
+        adapter = ClaudeAdapter()
+        limits = adapter.get_rate_limits()
+        self.assertIn("requests_per_minute", limits)
+
+    def test_claude_reset_times_empty(self):
+        from coder.control_center.providers import ClaudeAdapter
+        adapter = ClaudeAdapter()
+        self.assertEqual(adapter.get_reset_times(), {})
+
+
+# ---------------------------------------------------------------------------
+# Routing Engine
+# ---------------------------------------------------------------------------
+
+class TestRoutingEngine(unittest.TestCase):
+    """Tests for the routing engine."""
+
+    def setUp(self):
+        """Patch registries to use isolated temp dirs."""
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.routing as routing_mod
+
+        self._orig_providers = reg_mod.CC_PROVIDERS
+        self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        self._orig_agents = reg_mod.CC_AGENTS
+        self._orig_config = reg_mod.CC_CONFIG
+
+        from pathlib import Path
+        base = Path(self.tmpdir)
+        reg_mod.CC_PROVIDERS = base / "providers.json"
+        reg_mod.CC_SUBSCRIPTIONS = base / "subscriptions.json"
+        reg_mod.CC_AGENTS = base / "agents.json"
+        reg_mod.CC_CONFIG = base / "config.json"
+
+        routing_mod._routing_engine = None
+
+    def tearDown(self):
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.routing as routing_mod
+        reg_mod.CC_PROVIDERS = self._orig_providers
+        reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
+        reg_mod.CC_AGENTS = self._orig_agents
+        reg_mod.CC_CONFIG = self._orig_config
+        routing_mod._routing_engine = None
+
+    def _make_engine_with_agent(self, integration_class="fully_integrated",
+                                 health="unknown", state="ready",
+                                 fallback_priority="primary"):
+        """Build a RoutingEngine with one provider and one coder agent."""
+        from coder.control_center.models import (
+            Agent, AgentRole, AgentState, FallbackPriority, HealthStatus,
+            IntegrationClass, Provider,
+        )
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry
+        from coder.control_center.routing import RoutingEngine
+
+        pr = ProviderRegistry()
+        provider = Provider(
+            id="test-provider",
+            name="test",
+            display_name="Test Provider",
+            integration_class=IntegrationClass(integration_class),
+        )
+        pr.add(provider)
+
+        ar = AgentRegistry()
+        agent = Agent(
+            name="test-agent",
+            role=AgentRole.CODER,
+            state=AgentState(state),
+            health_status=HealthStatus(health),
+            fallback_priority=FallbackPriority(fallback_priority),
+            preferred_provider_id="test-provider",
+            enabled=True,
+        )
+        ar.add(agent)
+
+        return RoutingEngine(), agent
+
+    def test_select_agent_fully_integrated(self):
+        engine, agent = self._make_engine_with_agent("fully_integrated")
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.agent.name, "test-agent")
+        self.assertFalse(decision.fallback_used)
+
+    def test_managed_only_excluded_from_auto_routing(self):
+        engine, _ = self._make_engine_with_agent("managed_only")
+        decision = engine.select_agent("coder")
+        self.assertIsNone(decision)
+
+    def test_partially_integrated_allowed_with_warning(self):
+        engine, _ = self._make_engine_with_agent("partially_integrated")
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+        self.assertTrue(any("PARTIALLY_INTEGRATED" in w for w in decision.warnings))
+
+    def test_failed_health_excluded(self):
+        engine, _ = self._make_engine_with_agent(health="failed")
+        decision = engine.select_agent("coder")
+        self.assertIsNone(decision)
+
+    def test_no_agents_returns_none(self):
+        from coder.control_center.routing import RoutingEngine
+        engine = RoutingEngine()
+        self.assertIsNone(engine.select_agent("coder"))
+
+    def test_routing_decision_has_provider(self):
+        engine, _ = self._make_engine_with_agent()
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+        self.assertIsNotNone(decision.provider)
+        self.assertEqual(decision.provider.id, "test-provider")
+
+    def test_sort_primary_before_secondary(self):
+        from coder.control_center.models import (
+            Agent, AgentRole, AgentState, FallbackPriority, HealthStatus,
+            IntegrationClass, Provider,
+        )
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry
+        from coder.control_center.routing import RoutingEngine
+
+        pr = ProviderRegistry()
+        provider = Provider(
+            id="tp", name="tp", display_name="TP",
+            integration_class=IntegrationClass.FULLY_INTEGRATED,
+        )
+        pr.add(provider)
+
+        ar = AgentRegistry()
+        secondary = Agent(
+            name="secondary-agent", role=AgentRole.CODER,
+            state=AgentState.READY, health_status=HealthStatus.UNKNOWN,
+            fallback_priority=FallbackPriority.SECONDARY,
+            preferred_provider_id="tp", enabled=True, priority=10,
+        )
+        primary = Agent(
+            name="primary-agent", role=AgentRole.CODER,
+            state=AgentState.READY, health_status=HealthStatus.UNKNOWN,
+            fallback_priority=FallbackPriority.PRIMARY,
+            preferred_provider_id="tp", enabled=True, priority=100,
+        )
+        ar.add(secondary)
+        ar.add(primary)
+
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.agent.name, "primary-agent")
 
 
 if __name__ == "__main__":
