@@ -6645,7 +6645,13 @@ def main() -> None:
             check_and_run_setup()
 
         # Run TUI or show requested info
-        if a.dashboard or (not any([a.providers, a.subscriptions, a.agents, a.quota, a.audit])):
+        _extra_flags = [
+            getattr(a, 'sync_quota', False),
+            bool(getattr(a, 'credentials', False)),
+            bool(getattr(a, 'set_credential', None)),
+            bool(getattr(a, 'test_credential', None)),
+        ]
+        if a.dashboard or (not any([a.providers, a.subscriptions, a.agents, a.quota, a.audit] + _extra_flags)):
             from .control_center.tui import run_control_center_tui
             run_control_center_tui()
         else:
