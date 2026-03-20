@@ -97,7 +97,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'tui': ['--tail', '--refresh', '-h', '--help'],
     'logs': ['-n', '-h', '--help'],
     'completion': ['bash', '-h', '--help'],
-    'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--audit', '-h', '--help'],
+    'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '-h', '--help'],
 }
 
 
@@ -454,9 +454,13 @@ def build_parser() -> argparse.ArgumentParser:
     s_control.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
     s_control.add_argument('--agents', action='store_true', help='Liste alle Agents.')
     s_control.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
+    s_control.add_argument('--sync-quota', action='store_true', help='Quota via Provider-Adapter synchronisieren.')
     s_control.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
     s_control.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
     s_control.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
+    s_control.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
+    s_control.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
+    s_control.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
     s_control.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
 
     # Admin subcommand (alias for control)
@@ -471,9 +475,13 @@ def build_parser() -> argparse.ArgumentParser:
     s_admin.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
     s_admin.add_argument('--agents', action='store_true', help='Liste alle Agents.')
     s_admin.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
+    s_admin.add_argument('--sync-quota', action='store_true', help='Quota via Provider-Adapter synchronisieren.')
     s_admin.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
     s_admin.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
     s_admin.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
+    s_admin.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
+    s_admin.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
+    s_admin.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
     s_admin.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
 
     return parser
@@ -6591,7 +6599,11 @@ def main() -> None:
         if not hasattr(a, 'subscriptions'): a.subscriptions = False
         if not hasattr(a, 'agents'): a.agents = False
         if not hasattr(a, 'quota'): a.quota = False
+        if not hasattr(a, 'sync_quota'): a.sync_quota = False
         if not hasattr(a, 'audit'): a.audit = False
+        if not hasattr(a, 'credentials'): a.credentials = False
+        if not hasattr(a, 'set_credential'): a.set_credential = None
+        if not hasattr(a, 'test_credential'): a.test_credential = None
     if a.cmd == 'control':
         from .control_center import (
             check_and_run_setup,
@@ -6652,8 +6664,67 @@ def main() -> None:
                 tui.print_agents(agent_registry.list_all())
             if a.quota:
                 tui.print_quota_status(quota_monitor.get_all_quotas())
+            if getattr(a, 'sync_quota', False):
+                print("Synchronisiere Quota via Provider-Adapter...")
+                results = quota_monitor.sync_all()
+                if results:
+                    print(f"  {len(results)} Subscriptions synchronisiert.")
+                    tui.print_quota_status(results)
+                else:
+                    print("  Keine Quota-Daten verfügbar (fehlende Credentials?).")
             if a.audit:
                 tui.print_audit_log(audit_logger.list_events())
+            if getattr(a, 'credentials', False):
+                from .control_center.credentials import get_credential_store
+                store = get_credential_store()
+                creds = store.list_all()
+                if not creds:
+                    print("Keine Credentials gespeichert.")
+                else:
+                    print(f"{'Name':<25} {'Provider':<15} {'Status':<12} {'Wert'}")
+                    print("-" * 70)
+                    for c in creds:
+                        print(f"{c.name:<25} {c.provider_id:<15} {c.status.value:<12} {c.masked_value()}")
+            if getattr(a, 'set_credential', None):
+                import getpass
+                from .control_center.credentials import get_credential_store, CredentialType
+                provider_id = a.set_credential
+                print(f"Credential für Provider '{provider_id}' setzen.")
+                try:
+                    key = getpass.getpass("API-Key / Token: ")
+                except Exception:
+                    key = input("API-Key / Token: ")
+                if key.strip():
+                    store = get_credential_store()
+                    existing = store.get_by_provider(provider_id)
+                    if existing:
+                        store.update_secret(existing[0].id, secret_value=key)
+                        print(f"  Credential für '{provider_id}' aktualisiert.")
+                    else:
+                        subs = subscription_registry.list_by_provider(provider_id)
+                        sub_id = subs[0].id if subs else ""
+                        store.create_secret(
+                            name=f"{provider_id}-key",
+                            secret_value=key,
+                            credential_type=CredentialType.API_KEY,
+                            provider_id=provider_id,
+                            subscription_id=sub_id,
+                        )
+                        print(f"  Credential für '{provider_id}' gespeichert.")
+                else:
+                    print("  Kein Wert eingegeben – abgebrochen.")
+            if getattr(a, 'test_credential', None):
+                from .control_center.credentials import get_credential_store, CredentialStatus
+                provider_id = a.test_credential
+                store = get_credential_store()
+                creds_for_provider = store.get_by_provider(provider_id)
+                if not creds_for_provider:
+                    print(f"  Kein Credential für '{provider_id}' gefunden.")
+                else:
+                    cred = creds_for_provider[0]
+                    status = store.validate_secret(cred.id)
+                    icon = "✓" if status == CredentialStatus.VALID else "✗"
+                    print(f"  {icon} Credential '{cred.name}': {status.value}")
         return
     p.print_help()
 

@@ -95,10 +95,12 @@ class RoutingEngine:
         if self._quota_blocked(primary) and len(candidates) > 1:
             fallback = self._find_fallback(primary, candidates[1:])
             if fallback:
-                all_warnings.append(
+                msg = (
                     f"Primary '{primary.name}' quota exhausted – "
                     f"using fallback '{fallback.name}'"
                 )
+                all_warnings.append(msg)
+                self._log_fallback(primary, fallback, msg)
                 primary = fallback
                 fallback_used = True
 
@@ -196,13 +198,33 @@ class RoutingEngine:
         return filtered, warnings
 
     def _sort(self, agents: list[Agent]) -> list[Agent]:
-        """PRIMARY first, then SECONDARY, EMERGENCY; ties by priority int."""
-        order = {
+        """Sort agents: PRIMARY < SECONDARY < EMERGENCY; ties by trust-level quality, then priority int.
+
+        Agents whose subscription has official/api-trust quota data are preferred
+        over those with only estimated/unknown data (within the same priority tier).
+        """
+        from .quota import TrustLevel
+        fp_order = {
             FallbackPriority.PRIMARY: 0,
             FallbackPriority.SECONDARY: 1,
             FallbackPriority.EMERGENCY: 2,
         }
-        return sorted(agents, key=lambda a: (order[a.fallback_priority], a.priority))
+        # Lower score = better trust
+        trust_order = {
+            TrustLevel.OFFICIAL: 0,
+            TrustLevel.API: 1,
+            TrustLevel.DERIVED: 2,
+            TrustLevel.ESTIMATED: 3,
+            TrustLevel.UNKNOWN: 4,
+        }
+
+        def sort_key(agent: Agent):
+            fp = fp_order[agent.fallback_priority]
+            quota = self._quota.get_quota(agent.subscription_id) if agent.subscription_id else None
+            trust = trust_order.get(quota.trust_level, 4) if quota else 4
+            return (fp, trust, agent.priority)
+
+        return sorted(agents, key=sort_key)
 
     # ------------------------------------------------------------------
     # Quota & fallback helpers
@@ -216,6 +238,22 @@ class RoutingEngine:
             return False
         quota = self._quota.get_quota(agent.subscription_id)
         return quota is not None and quota.status == QuotaStatus.CRITICAL
+
+    def _log_fallback(self, primary: Agent, fallback: Agent, reason: str) -> None:
+        """Log a FALLBACK_TRIGGERED audit event."""
+        try:
+            from .policy import AuditLogger, EventType, EventSeverity
+            AuditLogger().log(
+                event_type=EventType.FALLBACK_TRIGGERED,
+                entity_type="agent",
+                entity_id=primary.id,
+                entity_name=primary.name,
+                message=reason,
+                details={"fallback_agent": fallback.name, "fallback_id": fallback.id},
+                severity=EventSeverity.WARNING,
+            )
+        except Exception:
+            pass
 
     def _find_fallback(
         self, primary: Agent, candidates: list[Agent]

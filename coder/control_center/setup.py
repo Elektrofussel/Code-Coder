@@ -234,6 +234,14 @@ def run_interactive_setup_wizard() -> dict:
     cred_display = "[green]*** (gesetzt)[/green]" if api_key else "[dim](nicht gesetzt)[/dim]"
     console.print(f"  Credential:   {cred_display}")
 
+    if not api_key:
+        console.print(
+            "\n[yellow]Warnung: Kein Credential gesetzt.[/yellow] "
+            "Das Control Center wird initialisiert, aber ohne API-Key "
+            "können keine Provider-Requests ausgeführt werden.\n"
+            "Credential später setzen mit: [cyan]coder admin --set-credential <provider>[/cyan]"
+        )
+
     confirmed = Confirm.ask("\nSetup durchführen?", default=True)
     if not confirmed:
         console.print("[yellow]Setup abgebrochen.[/yellow]")

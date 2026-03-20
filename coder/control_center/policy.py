@@ -25,9 +25,15 @@ class EventType(Enum):
     AGENT_REMOVED = "agent_removed"
     AGENT_REASSIGNED = "agent_reassigned"
     FALLBACK_ACTIVATED = "fallback_activated"
+    FALLBACK_TRIGGERED = "fallback_triggered"
     POLICY_TRIGGERED = "policy_triggered"
     AUTH_ERROR = "auth_error"
+    CREDENTIAL_FAILED = "credential_failed"
+    CREDENTIAL_VALIDATED = "credential_validated"
     STATE_CHANGE = "state_change"
+    QUOTA_SYNCED = "quota_synced"
+    PROVIDER_DISABLED = "provider_disabled"
+    HEALTH_CHANGED = "health_changed"
 
 
 # Policy actions
@@ -416,6 +422,26 @@ DEFAULT_POLICIES: list[Policy] = [
         action=PolicyAction.ACTIVATE_FALLBACK,
         action_config={},
         rule_type=PolicyRuleType.SOFT,
+    ),
+    Policy(
+        id="rate_limit_fallback",
+        name="Rate-Limit Fallback",
+        description="Activate fallback when provider is rate-limited",
+        trigger=PolicyTrigger.RATE_LIMIT,
+        trigger_config={},
+        action=PolicyAction.ACTIVATE_FALLBACK,
+        action_config={"reason": "rate_limit"},
+        rule_type=PolicyRuleType.HARD,
+    ),
+    Policy(
+        id="auth_failure_disable",
+        name="Auth Failure - Disable Agent",
+        description="Disable agent when authentication fails repeatedly",
+        trigger=PolicyTrigger.AUTH_FAILURE,
+        trigger_config={"max_failures": 3},
+        action=PolicyAction.DISABLE_AGENT,
+        action_config={"reason": "auth_failure"},
+        rule_type=PolicyRuleType.HARD,
     ),
 ]
 

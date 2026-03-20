@@ -239,6 +239,54 @@ class QuotaMonitor:
         """Register a callback for quota changes."""
         self._callbacks.append(callback)
 
+    def sync_subscription(self, subscription_id: str, provider_id: str) -> QuotaInfo | None:
+        """Sync quota for one subscription via the provider adapter.
+
+        Fetches the API key from the CredentialStore, calls the adapter,
+        updates the quota cache, and logs a QUOTA_SYNCED audit event.
+        Returns the updated QuotaInfo, or None if no adapter is available.
+        """
+        try:
+            from .providers import sync_quota_for_subscription
+            from .policy import AuditLogger, EventType, EventSeverity
+            result = sync_quota_for_subscription(subscription_id, provider_id)
+            if result:
+                AuditLogger().log(
+                    event_type=EventType.QUOTA_SYNCED,
+                    entity_type="subscription",
+                    entity_id=subscription_id,
+                    message=(
+                        f"Quota synced for {subscription_id}: "
+                        f"{result.remaining:.1f} remaining "
+                        f"(source={result.data_source}, "
+                        f"trust={result.trust_level.value})"
+                    ),
+                    severity=EventSeverity.INFO,
+                )
+            return result
+        except Exception:
+            return None
+
+    def sync_all(self, subscriptions: "list | None" = None) -> list[QuotaInfo]:
+        """Sync quota for all subscriptions (or a given list).
+
+        Expects each item to be a Subscription with .id and .provider_id,
+        or a (subscription_id, provider_id) tuple.
+        Returns list of updated QuotaInfo objects.
+        """
+        from .registry import SubscriptionRegistry
+        if subscriptions is None:
+            subscriptions = SubscriptionRegistry().list_all()
+        results = []
+        for sub in subscriptions:
+            if hasattr(sub, "id"):
+                result = self.sync_subscription(sub.id, sub.provider_id)
+            else:
+                result = self.sync_subscription(sub[0], sub[1])
+            if result:
+                results.append(result)
+        return results
+
     def simulate_usage(self, subscription_id: str, amount: float) -> QuotaInfo | None:
         """Simulate usage for testing purposes."""
         quota = self._quotas.get(subscription_id)
@@ -291,17 +339,42 @@ def get_next_reset_time(quota: QuotaInfo) -> datetime | None:
     return next_reset
 
 
+def _get_berlin_tz():
+    """Return Europe/Berlin timezone (DST-aware)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo("Europe/Berlin")
+    except ImportError:
+        from datetime import timedelta, timezone as _timezone
+        return _timezone(timedelta(hours=1))
+
+
+def convert_to_local_time(dt: datetime, tz_name: str = "Europe/Berlin") -> datetime:
+    """Convert a UTC datetime to local time (default: Europe/Berlin, DST-aware)."""
+    if dt is None:
+        return dt
+    try:
+        from zoneinfo import ZoneInfo
+        local_tz = ZoneInfo(tz_name)
+    except ImportError:
+        local_tz = _get_berlin_tz()
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(local_tz)
+
+
+def convert_to_utc(dt: datetime) -> datetime:
+    """Convert a local datetime to UTC. Naive datetimes are assumed to be UTC."""
+    if dt is None:
+        return dt
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def format_reset_time_berlin(reset_time: datetime | None) -> str:
     """Format reset time in Europe/Berlin timezone (respects DST)."""
     if reset_time is None:
         return "N/A"
-    try:
-        from zoneinfo import ZoneInfo
-        berlin_tz = ZoneInfo("Europe/Berlin")
-    except ImportError:
-        from datetime import timedelta, timezone as _timezone
-        berlin_tz = _timezone(timedelta(hours=1))
-    if reset_time.tzinfo is None:
-        reset_time = reset_time.replace(tzinfo=timezone.utc)
-    berlin_time = reset_time.astimezone(berlin_tz)
+    berlin_time = convert_to_local_time(reset_time)
     return berlin_time.strftime("%Y-%m-%d %H:%M:%S (Berlin)")

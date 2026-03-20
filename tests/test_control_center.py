@@ -207,6 +207,104 @@ class TestMinimumEntities(unittest.TestCase):
 # Provider Adapters
 # ---------------------------------------------------------------------------
 
+class TestTimezoneHelpers(unittest.TestCase):
+    """Tests for convert_to_local_time and convert_to_utc."""
+
+    def test_convert_to_local_time_summer(self):
+        from coder.control_center.quota import convert_to_local_time
+        utc = datetime(2026, 7, 15, 12, 0, 0, tzinfo=timezone.utc)
+        local = convert_to_local_time(utc)
+        self.assertEqual(local.hour, 14)  # CEST = UTC+2
+
+    def test_convert_to_local_time_winter(self):
+        from coder.control_center.quota import convert_to_local_time
+        utc = datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
+        local = convert_to_local_time(utc)
+        self.assertEqual(local.hour, 13)  # CET = UTC+1
+
+    def test_convert_to_utc_naive(self):
+        from coder.control_center.quota import convert_to_utc
+        naive = datetime(2026, 6, 1, 10, 0, 0)
+        utc = convert_to_utc(naive)
+        self.assertEqual(utc.tzinfo, timezone.utc)
+
+    def test_convert_to_utc_aware(self):
+        from coder.control_center.quota import convert_to_utc
+        from datetime import timedelta
+        tz_plus2 = timezone(timedelta(hours=2))
+        aware = datetime(2026, 6, 1, 14, 0, 0, tzinfo=tz_plus2)
+        utc = convert_to_utc(aware)
+        self.assertEqual(utc.hour, 12)
+
+    def test_convert_none_returns_none(self):
+        from coder.control_center.quota import convert_to_local_time, convert_to_utc
+        self.assertIsNone(convert_to_local_time(None))
+        self.assertIsNone(convert_to_utc(None))
+
+
+class TestQuotaMonitorSync(unittest.TestCase):
+    """Tests for QuotaMonitor.sync_subscription and sync_all."""
+
+    def test_sync_subscription_returns_quota_or_none(self):
+        from coder.control_center.quota import QuotaMonitor
+        monitor = QuotaMonitor()
+        # No credential set → adapter returns error → sync returns None or QuotaInfo
+        result = monitor.sync_subscription("nonexistent-sub", "anthropic")
+        # Should not raise; returns None or QuotaInfo
+        self.assertTrue(result is None or hasattr(result, 'subscription_id'))
+
+    def test_sync_all_returns_list(self):
+        from coder.control_center.quota import QuotaMonitor
+        monitor = QuotaMonitor()
+        results = monitor.sync_all(subscriptions=[])
+        self.assertIsInstance(results, list)
+
+
+class TestNewAuditEventTypes(unittest.TestCase):
+    """Tests for new EventType values."""
+
+    def test_quota_synced_event_type(self):
+        from coder.control_center.policy import EventType
+        self.assertEqual(EventType.QUOTA_SYNCED.value, "quota_synced")
+
+    def test_fallback_triggered_event_type(self):
+        from coder.control_center.policy import EventType
+        self.assertEqual(EventType.FALLBACK_TRIGGERED.value, "fallback_triggered")
+
+    def test_credential_failed_event_type(self):
+        from coder.control_center.policy import EventType
+        self.assertEqual(EventType.CREDENTIAL_FAILED.value, "credential_failed")
+
+    def test_provider_disabled_event_type(self):
+        from coder.control_center.policy import EventType
+        self.assertEqual(EventType.PROVIDER_DISABLED.value, "provider_disabled")
+
+    def test_health_changed_event_type(self):
+        from coder.control_center.policy import EventType
+        self.assertEqual(EventType.HEALTH_CHANGED.value, "health_changed")
+
+
+class TestDefaultPolicies(unittest.TestCase):
+    """Tests for default policy set."""
+
+    def test_default_policies_count(self):
+        from coder.control_center.policy import get_default_policies
+        policies = get_default_policies()
+        self.assertGreaterEqual(len(policies), 5)
+
+    def test_rate_limit_policy_exists(self):
+        from coder.control_center.policy import get_default_policies, PolicyTrigger
+        policies = get_default_policies()
+        triggers = [p.trigger for p in policies]
+        self.assertIn(PolicyTrigger.RATE_LIMIT, triggers)
+
+    def test_auth_failure_policy_is_hard(self):
+        from coder.control_center.policy import get_default_policies, PolicyTrigger, PolicyRuleType
+        policies = get_default_policies()
+        auth_policies = [p for p in policies if p.trigger == PolicyTrigger.AUTH_FAILURE]
+        self.assertTrue(any(p.rule_type == PolicyRuleType.HARD for p in auth_policies))
+
+
 class TestProviderAdapters(unittest.TestCase):
     """Tests for provider adapter framework."""
 

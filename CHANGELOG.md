@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.2.0
+- **Zeitzone-Hilfsfunktionen:** `convert_to_local_time()` und `convert_to_utc()` in quota.py (Punkt 3.2); DST-korrekt via zoneinfo
+- **QuotaMonitor-Adapter-Integration:** `QuotaMonitor.sync_subscription()` und `sync_all()` rufen Provider-Adapter auf statt Dummy-Daten (Punkt 2.4); automatisches Audit-Event `QUOTA_SYNCED`
+- **Credential-CLI-Befehle:** `coder admin --credentials` (Liste), `--set-credential <provider>` (setzen), `--test-credential <provider>` (testen) (Punkt 1.4)
+- **Quota-Sync-CLI:** `coder admin --sync-quota` synchronisiert alle Subscriptions via Adapter
+- **Neue Audit-EventTypes:** `QUOTA_SYNCED`, `FALLBACK_TRIGGERED`, `CREDENTIAL_FAILED`, `CREDENTIAL_VALIDATED`, `PROVIDER_DISABLED`, `HEALTH_CHANGED` (Punkt 9.2)
+- **Konkrete Default-Policies:** Rate-Limit → Fallback (HARD), Auth-Failure → Disable Agent (HARD) (Punkt 7.1)
+- **Trust-Level im Routing:** Agenten mit official/api Quota-Daten werden innerhalb einer Prioritätsstufe bevorzugt (Punkt 6.2)
+- **Fallback-Audit:** `RoutingEngine` loggt `FALLBACK_TRIGGERED` Event wenn Fallback aktiviert wird
+- **Setup-Warnung:** Interaktiver Setup-Wizard warnt explizit wenn kein Credential gesetzt, mit Hinweis auf `--set-credential` (Punkt 5.2)
+- Test-Suite: 300 Tests (15 neue)
+
 ## v2.1.0
 - **Provider-Adapter Framework:** Neues `providers.py` Modul mit `BaseProviderAdapter` und konkreten Adaptern für alle Provider (Claude, MiniMax, ZAI, Kimi, OpenAI, Gemini, Grok); standardisiertes Interface: `get_quota()`, `get_rate_limits()`, `get_reset_times()`, `get_usage()`; reale API-Calls wo verfügbar (MiniMax, ZAI, Kimi), graceful Fallback auf TrustLevel.DERIVED/ESTIMATED
 - **Routing Engine:** Neues `routing.py` Modul mit `RoutingEngine`; IntegrationClass-Enforcement: MANAGED_ONLY wird nie auto-geroutet, PARTIALLY_INTEGRATED erzeugt Warnungen; Health-Filter: FAILED-Agenten ausgeschlossen; HARD-Policy-Blocking; dynamische Fallback-Ketten (PRIMARY → SECONDARY → EMERGENCY) basierend auf Quota-Status; `RoutingDecision` mit Warnungen und Fallback-Flag
