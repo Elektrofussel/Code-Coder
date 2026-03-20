@@ -446,7 +446,7 @@ class TestProviderAdapters(unittest.TestCase):
         data = adapter.get_quota()
         self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
         self.assertEqual(data.source, "no_telemetry")
-        self.assertIn("OpenAI", data.error or "")
+        self.assertEqual(data.error, "no_telemetry")
 
     def test_gemini_adapter_no_telemetry(self):
         from coder.control_center.providers import GeminiAdapter
