@@ -437,6 +437,24 @@ class TestProviderAdapters(unittest.TestCase):
         adapter = GrokAdapter()
         data = adapter.get_quota()
         self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
+        self.assertEqual(data.source, "no_telemetry")
+
+    def test_openai_adapter_no_telemetry(self):
+        from coder.control_center.providers import OpenAIAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = OpenAIAdapter(api_key="sk-test")
+        data = adapter.get_quota()
+        self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
+        self.assertEqual(data.source, "no_telemetry")
+        self.assertIn("OpenAI", data.error or "")
+
+    def test_gemini_adapter_no_telemetry(self):
+        from coder.control_center.providers import GeminiAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = GeminiAdapter(api_key="test-key")
+        data = adapter.get_quota()
+        self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
+        self.assertEqual(data.source, "no_telemetry")
 
     def test_claude_rate_limits(self):
         from coder.control_center.providers import ClaudeAdapter
