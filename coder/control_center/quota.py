@@ -134,6 +134,10 @@ class QuotaMonitor:
         self._subscription_usage: dict[str, PollingMode] = {}
         # trend history: subscription_id -> list of (timestamp, remaining) tuples
         self._history: dict[str, list[tuple[datetime, float]]] = {}
+        # error counters: subscription_id -> consecutive error count
+        self._error_counts: dict[str, int] = {}
+        # last sync times: subscription_id -> datetime of last successful sync
+        self._last_sync: dict[str, datetime] = {}
         self._lock = threading.Lock()
         self._callbacks: list[Callable[[QuotaInfo], None]] = []
         self._load_cache()
@@ -299,6 +303,14 @@ class QuotaMonitor:
         """Register a callback for quota changes."""
         self._callbacks.append(callback)
 
+    def get_error_count(self, subscription_id: str) -> int:
+        """Return the consecutive sync error count for a subscription."""
+        return self._error_counts.get(subscription_id, 0)
+
+    def get_last_sync(self, subscription_id: str) -> datetime | None:
+        """Return the datetime of the last successful sync for a subscription."""
+        return self._last_sync.get(subscription_id)
+
     def sync_subscription(self, subscription_id: str, provider_id: str) -> QuotaInfo | None:
         """Sync quota for one subscription via the provider adapter.
 
@@ -311,6 +323,9 @@ class QuotaMonitor:
             from .policy import AuditLogger, EventType, EventSeverity
             result = sync_quota_for_subscription(subscription_id, provider_id)
             if result:
+                # Reset error counter on success
+                self._error_counts[subscription_id] = 0
+                self._last_sync[subscription_id] = datetime.now(timezone.utc)
                 AuditLogger().log(
                     event_type=EventType.QUOTA_SYNCED,
                     entity_type="subscription",
@@ -323,8 +338,18 @@ class QuotaMonitor:
                     ),
                     severity=EventSeverity.INFO,
                 )
+            else:
+                # Increment error counter and apply aggressive backoff
+                self._error_counts[subscription_id] = self._error_counts.get(subscription_id, 0) + 1
+                err_count = self._error_counts[subscription_id]
+                # Exponential backoff via polling mode: 3+ errors → ERROR mode
+                if err_count >= 3:
+                    self.set_subscription_usage_mode(subscription_id, PollingMode.ERROR)
             return result
         except Exception:
+            self._error_counts[subscription_id] = self._error_counts.get(subscription_id, 0) + 1
+            if self._error_counts[subscription_id] >= 3:
+                self.set_subscription_usage_mode(subscription_id, PollingMode.ERROR)
             return None
 
     def sync_all(self, subscriptions: "list | None" = None) -> list[QuotaInfo]:

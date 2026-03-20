@@ -145,7 +145,7 @@ Hilfreich:
 - aktueller Laufstatus: `.coder/state.json`
 - Loop-Status: `.coder/loop_state.json`
 - Config: `~/.coder/config.json`
-- Secrets: `~/.coder/secrets.env`
+- Secrets: `~/.coder/control_center/secrets.json`
 
 ## Wenn gar nichts hilft
 

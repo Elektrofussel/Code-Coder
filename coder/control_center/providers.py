@@ -250,18 +250,28 @@ class KimiAdapter(BaseProviderAdapter):
 # ---------------------------------------------------------------------------
 
 class OpenAIAdapter(BaseProviderAdapter):
-    """Adapter for OpenAI quota (billing API requires extra scope)."""
+    """Adapter for OpenAI quota.
+
+    OpenAI's billing/usage API requires a special org-scoped key and is not
+    generally accessible. No quota data is available without that scope.
+    Clearly labeled NO_TELEMETRY so the UI never shows misleading estimates.
+    """
     provider_id = "openai"
     QUOTA_TYPE = "monthly"
+    NO_TELEMETRY_REASON = (
+        "OpenAI billing API requires special org-scoped key. "
+        "Check https://platform.openai.com/usage for accurate quota."
+    )
 
     def get_quota(self) -> ProviderQuotaData:
         if not self.api_key:
             return self._no_key(self.QUOTA_TYPE)
         return ProviderQuotaData(
             quota_type=self.QUOTA_TYPE,
-            source="estimated",
-            trust_level=TrustLevel.ESTIMATED,
-            usage={"note": "Use OpenAI dashboard for accurate quota info"},
+            source="no_telemetry",
+            trust_level=TrustLevel.UNKNOWN,
+            usage={"note": self.NO_TELEMETRY_REASON},
+            error="no_telemetry",
         )
 
 
@@ -270,15 +280,26 @@ class OpenAIAdapter(BaseProviderAdapter):
 # ---------------------------------------------------------------------------
 
 class GeminiAdapter(BaseProviderAdapter):
-    """Adapter for Google Gemini (free tier: daily quota)."""
+    """Adapter for Google Gemini.
+
+    No public quota API exists for Gemini API keys. Free tier limits are
+    documented but not queryable. Labeled NO_TELEMETRY to prevent misleading
+    estimates in the UI.
+    """
     provider_id = "gemini"
     QUOTA_TYPE = "daily"
+    NO_TELEMETRY_REASON = (
+        "Google Gemini has no public quota API. "
+        "Check https://aistudio.google.com for usage information."
+    )
 
     def get_quota(self) -> ProviderQuotaData:
         return ProviderQuotaData(
             quota_type=self.QUOTA_TYPE,
-            source="estimated",
-            trust_level=TrustLevel.ESTIMATED,
+            source="no_telemetry",
+            trust_level=TrustLevel.UNKNOWN,
+            usage={"note": self.NO_TELEMETRY_REASON},
+            error="no_telemetry",
         )
 
 
@@ -287,15 +308,25 @@ class GeminiAdapter(BaseProviderAdapter):
 # ---------------------------------------------------------------------------
 
 class GrokAdapter(BaseProviderAdapter):
-    """Adapter for xAI Grok (MANAGED_ONLY – no auto-quota)."""
+    """Adapter for xAI Grok (MANAGED_ONLY – no quota sync possible).
+
+    xAI does not expose a quota/billing API. Grok is managed only and
+    cannot be auto-routed. Labeled NO_TELEMETRY explicitly.
+    """
     provider_id = "grok"
     QUOTA_TYPE = "unknown"
+    NO_TELEMETRY_REASON = (
+        "xAI Grok does not expose a quota/billing API. "
+        "Quota sync is not possible for this provider."
+    )
 
     def get_quota(self) -> ProviderQuotaData:
         return ProviderQuotaData(
             quota_type=self.QUOTA_TYPE,
-            source="estimated",
+            source="no_telemetry",
             trust_level=TrustLevel.UNKNOWN,
+            usage={"note": self.NO_TELEMETRY_REASON},
+            error="no_telemetry",
         )
 
 

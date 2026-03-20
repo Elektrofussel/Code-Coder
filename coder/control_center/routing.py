@@ -21,8 +21,15 @@ from .models import (
     Provider,
 )
 from .policy import PolicyAction, PolicyEngine, PolicyRuleType, PolicyTrigger
-from .quota import QuotaStatus, get_quota_monitor
+from .quota import QuotaStatus, TrustLevel, get_quota_monitor
 from .registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+
+# Trust levels that are acceptable for routing (ESTIMATED and UNKNOWN are excluded)
+ROUTABLE_TRUST_LEVELS = frozenset({
+    TrustLevel.OFFICIAL,
+    TrustLevel.API,
+    TrustLevel.DERIVED,
+})
 
 
 # ---------------------------------------------------------------------------
@@ -51,8 +58,9 @@ class RoutingEngine:
     2. PARTIALLY_INTEGRATED  → allowed, but a warning is added
     3. FAILED health status  → excluded
     4. HARD policy blocks    → excluded (PAUSE_AGENT / DISABLE_AGENT)
-    5. CRITICAL quota        → demoted; try fallback chain
-    6. Sort: PRIMARY < SECONDARY < EMERGENCY, ties by priority int
+    5. Trust-level gate      → ESTIMATED/UNKNOWN quota data blocked; DERIVED allowed with warning
+    6. CRITICAL quota        → demoted; try fallback chain
+    7. Sort: PRIMARY < SECONDARY < EMERGENCY, ties by trust-level quality then priority int
     """
 
     def __init__(self):
@@ -86,8 +94,12 @@ class RoutingEngine:
         if not candidates:
             return None
 
+        candidates, trust_warnings = self._filter_trust_level(candidates)
+        if not candidates:
+            return None
+
         candidates = self._sort(candidates)
-        all_warnings = int_warnings + pol_warnings
+        all_warnings = int_warnings + pol_warnings + trust_warnings
 
         primary = candidates[0]
         fallback_used = False
@@ -154,6 +166,41 @@ class RoutingEngine:
         """Exclude agents whose health is FAILED."""
         return [a for a in agents if a.health_status != HealthStatus.FAILED]
 
+    def _filter_trust_level(
+        self, agents: list[Agent]
+    ) -> tuple[list[Agent], list[str]]:
+        """Enforce trust-level gate: ESTIMATED and UNKNOWN are blocked.
+
+        OFFICIAL and API are always routable.
+        DERIVED is routable but produces a warning.
+        Agents with no quota data (UNKNOWN trust) are also excluded.
+        """
+        filtered: list[Agent] = []
+        warnings: list[str] = []
+        for agent in agents:
+            if not agent.subscription_id:
+                # No subscription → no quota data → treat as UNKNOWN → blocked
+                warnings.append(
+                    f"Agent '{agent.name}' skipped: no subscription / no quota trust data"
+                )
+                continue
+            quota = self._quota.get_quota(agent.subscription_id)
+            trust = quota.trust_level if quota else TrustLevel.UNKNOWN
+            if trust not in ROUTABLE_TRUST_LEVELS:
+                warnings.append(
+                    f"Agent '{agent.name}' skipped: "
+                    f"quota trust_level='{trust.value}' is not routable "
+                    f"(only official/api/derived allowed)"
+                )
+                continue
+            if trust == TrustLevel.DERIVED:
+                warnings.append(
+                    f"Agent '{agent.name}' uses DERIVED quota trust – "
+                    f"data may be inaccurate"
+                )
+            filtered.append(agent)
+        return filtered, warnings
+
     def _filter_hard_policies(
         self,
         agents: list[Agent],
@@ -201,9 +248,8 @@ class RoutingEngine:
         """Sort agents: PRIMARY < SECONDARY < EMERGENCY; ties by trust-level quality, then priority int.
 
         Agents whose subscription has official/api-trust quota data are preferred
-        over those with only estimated/unknown data (within the same priority tier).
+        over those with only derived data (within the same priority tier).
         """
-        from .quota import TrustLevel
         fp_order = {
             FallbackPriority.PRIMARY: 0,
             FallbackPriority.SECONDARY: 1,

@@ -190,7 +190,7 @@ Moegliche Aktionen:
 - History anzeigen
 
 Wichtig:
-- Tokens werden in `~/.coder/secrets.env` gespeichert
+- Tokens werden in `~/.coder/control_center/secrets.json` gespeichert
 - vor `pull` warnt die TUI bei dirty tree
 
 ## Benchmark in der TUI

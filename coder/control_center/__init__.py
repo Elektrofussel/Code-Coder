@@ -63,8 +63,10 @@ from .registry import (
     set_control_center_initialized,
 )
 from .setup import (
+    SystemMode,
     check_and_run_setup,
     get_setup_status,
+    get_system_mode,
     run_interactive_setup_wizard,
     run_setup_wizard,
 )
@@ -134,6 +136,8 @@ __all__ = [
     "is_control_center_initialized",
     "set_control_center_initialized",
     "get_control_center_config",
+    "SystemMode",
+    "get_system_mode",
     "run_setup_wizard",
     "run_interactive_setup_wizard",
     "check_and_run_setup",

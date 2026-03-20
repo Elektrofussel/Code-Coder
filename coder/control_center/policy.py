@@ -151,7 +151,7 @@ class AuditEvent:
     timestamp: datetime = field(default_factory=datetime.now)
 
     # Details
-    entity_type: str = ""  # provider, subscription, agent
+    entity_type: str = ""  # provider, subscription, agent, credential
     entity_id: str = ""
     entity_name: str = ""
 
@@ -164,6 +164,9 @@ class AuditEvent:
     message: str = ""
     details: dict[str, Any] = field(default_factory=dict)
     severity: EventSeverity = EventSeverity.INFO
+
+    # Origin: which subsystem produced this event (e.g. "quota", "routing", "credentials", "setup")
+    source: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -179,6 +182,7 @@ class AuditEvent:
             "message": self.message,
             "details": self.details,
             "severity": self.severity.value,
+            "source": self.source,
         }
 
     @classmethod
@@ -200,6 +204,7 @@ class AuditEvent:
             message=data.get("message", ""),
             details=data.get("details", {}),
             severity=severity,
+            source=data.get("source", ""),
         )
 
 
@@ -355,6 +360,7 @@ class AuditLogger:
         message: str = "",
         details: dict[str, Any] | None = None,
         severity: EventSeverity = EventSeverity.INFO,
+        source: str = "",
     ) -> AuditEvent:
         """Convenience method to create and log an event."""
         import uuid
@@ -370,6 +376,7 @@ class AuditLogger:
             message=message,
             details=details or {},
             severity=severity,
+            source=source,
         )
         self.log_event(event)
         return event

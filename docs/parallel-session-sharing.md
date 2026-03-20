@@ -28,7 +28,7 @@ Worker greifen auf dieselben Zugangsdaten zu.
 
 ### z.ai / GLM (Zhipu AI)
 
-- API-Key in `~/.coder/secrets.env` als `ZAI_API_KEY`
+- API-Key in `~/.coder/control_center/secrets.json` als `ZAI_API_KEY`
 - Kein OAuth-State — rein API-Key-basiert
 - Mehrere parallele z.ai-Worker ohne Login-Konflikte möglich
 - **Bekannte Limits:** Zhipu AI hat Concurrency-Limits pro API-Key (typisch 5–10 simultane Requests)
@@ -36,7 +36,7 @@ Worker greifen auf dieselben Zugangsdaten zu.
 
 ### MiniMax
 
-- API-Key in `~/.coder/secrets.env` als `MINIMAX_API_KEY`
+- API-Key in `~/.coder/control_center/secrets.json` als `MINIMAX_API_KEY`
 - Rein API-Key-basiert — kein OAuth-State
 - Parallele Sessions ohne Login-Konflikte möglich
 - **Empfehlung:** MiniMax als Verifier verwenden (sequenziell), nicht als parallelen Coder-Worker

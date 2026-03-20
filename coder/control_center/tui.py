@@ -282,6 +282,36 @@ def _make_footer(current_page: int) -> Panel:
     return Panel(Text.from_markup(keys), style="dim")
 
 
+def _make_quota_bar(remaining_pct: float, width: int = 20) -> str:
+    """Generate a visual quota bar. Returns markup string."""
+    filled = int(remaining_pct * width)
+    empty = width - filled
+    if remaining_pct > 0.5:
+        color = "green"
+    elif remaining_pct > 0.2:
+        color = "yellow"
+    else:
+        color = "red"
+    bar = f"[{color}]{'█' * filled}[/{color}][dim]{'░' * empty}[/dim]"
+    return bar
+
+
+def _format_countdown(reset_dt: "datetime | None") -> str:
+    """Format time remaining until reset as HH:MM:SS."""
+    if reset_dt is None:
+        return "N/A"
+    from datetime import timezone as _tz
+    now = datetime.now(_tz.utc)
+    if reset_dt.tzinfo is None:
+        reset_dt = reset_dt.replace(tzinfo=_tz.utc)
+    diff = reset_dt - now
+    if diff.total_seconds() <= 0:
+        return "[dim]bald[/dim]"
+    h, rem = divmod(int(diff.total_seconds()), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
 def _make_dashboard_panel(data: dict) -> Panel:
     """Create the dashboard overview panel."""
     status = data["status"]
@@ -289,6 +319,15 @@ def _make_dashboard_panel(data: dict) -> Panel:
     subscriptions = data["subscriptions"]
     agents = data["agents"]
     quotas = data["quotas"]
+
+    # System mode display
+    system_mode = status.get("system_mode", "BLOCKED")
+    MODE_MARKUP = {
+        "READY":    "[bold green]● READY[/bold green]",
+        "DEGRADED": "[bold yellow]● DEGRADED[/bold yellow]",
+        "BLOCKED":  "[bold red]● BLOCKED[/bold red]",
+    }
+    mode_text = MODE_MARKUP.get(system_mode, f"[white]{system_mode}[/white]")
 
     init_text = "[green]✓ Initialisiert[/green]" if status.get("initialized") else "[red]✗ Nicht initialisiert[/red]"
 
@@ -301,9 +340,10 @@ def _make_dashboard_panel(data: dict) -> Panel:
     exhausted_subs = sum(1 for s in subscriptions if s.state == SubscriptionState.QUOTA_EXHAUSTED)
 
     content = Text()
-    content.append(f"System:       ", style="dim")
+    content.append_text(Text.from_markup(f"Modus:        {mode_text}\n"))
+    content.append("System:       ", style="dim")
     content.append_text(Text.from_markup(init_text))
-    content.append(f"\n")
+    content.append("\n")
     content.append(f"Provider:     {len(providers)}\n", style="white")
     content.append(f"Subscriptions: {len(subscriptions)} gesamt", style="white")
     if active_subs or warning_subs or exhausted_subs:
@@ -328,29 +368,66 @@ def _make_dashboard_panel(data: dict) -> Panel:
         content.append(f"Credentials: {cred_set}/{len(creds)} gesetzt\n", style="white")
     except Exception:
         pass
+
+    # Degraded-mode warning
+    if system_mode == "DEGRADED":
+        content.append(
+            "\n[yellow]DEGRADED: Keine validierten Credentials. "
+            "Agent-Ausführung eingeschränkt.[/yellow]\n"
+        )
+    elif system_mode == "BLOCKED":
+        content.append(
+            "\n[red]BLOCKED: Control Center nicht initialisiert. "
+            "Bitte 's' drücken für Setup-Wizard.[/red]\n"
+        )
+
     content.append(f"\nAktualisiert: {datetime.now().strftime('%H:%M:%S')}", style="dim")
 
-    return Panel(content, title="[bold]Dashboard[/bold]", border_style="cyan")
+    border = {"READY": "green", "DEGRADED": "yellow", "BLOCKED": "red"}.get(system_mode, "cyan")
+    return Panel(content, title="[bold]Dashboard[/bold]", border_style=border)
 
 
 def _make_providers_panel(providers: list) -> Panel:
-    """Create providers table panel."""
+    """Create providers table panel with health and operational status."""
     if not providers:
         return Panel("[dim]Keine Provider konfiguriert.[/dim]", title="[bold]Provider[/bold]", border_style="cyan")
+    from .models import HealthStatus, IntegrationClass
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("ID", style="cyan", min_width=10)
-    table.add_column("Name", style="white", min_width=20)
+    table.add_column("Name", style="white", min_width=18)
     table.add_column("Modelle", style="yellow")
     table.add_column("Integration", style="magenta")
-    table.add_column("Status")
+    table.add_column("Health")
+    table.add_column("Betrieb")
+    HEALTH_MARKUP = {
+        HealthStatus.HEALTHY: "[green]healthy[/green]",
+        HealthStatus.WARNING: "[yellow]warning[/yellow]",
+        HealthStatus.DEGRADED: "[yellow]degraded[/yellow]",
+        HealthStatus.FAILED: "[red]failed[/red]",
+        HealthStatus.UNKNOWN: "[dim]unknown[/dim]",
+    }
     for p in providers:
         ic = p.integration_class.value.replace("_", " ")
+        health = getattr(p, "health_status", HealthStatus.UNKNOWN)
+        health_markup = HEALTH_MARKUP.get(health, "[dim]unknown[/dim]")
+        # Operational status: READY / DEGRADED / BLOCKED
+        if not p.enabled:
+            op_status = "[red]BLOCKED[/red]"
+        elif health == HealthStatus.FAILED:
+            op_status = "[red]BLOCKED[/red]"
+        elif p.integration_class == IntegrationClass.MANAGED_ONLY:
+            op_status = "[yellow]MANAGED[/yellow]"
+        elif health in (HealthStatus.DEGRADED, HealthStatus.WARNING):
+            op_status = "[yellow]DEGRADED[/yellow]"
+        else:
+            op_status = "[green]READY[/green]"
         table.add_row(
             p.id,
             p.display_name,
             ", ".join(p.model_families[:2]) + ("..." if len(p.model_families) > 2 else ""),
             ic,
-            "[green]Aktiv[/green]" if p.enabled else "[red]Deaktiviert[/red]",
+            Text.from_markup(health_markup),
+            Text.from_markup(op_status),
         )
     return Panel(table, title=f"[bold]Provider[/bold] ({len(providers)})", border_style="cyan")
 
@@ -422,16 +499,20 @@ def _make_subscriptions_panel(subscriptions: list) -> Panel:
 
 
 def _make_agents_panel(agents: list) -> Panel:
-    """Create agents table panel."""
+    """Create agents table panel with trust-level and health display."""
     if not agents:
         return Panel("[dim]Keine Agenten konfiguriert.[/dim]", title="[bold]Agenten[/bold]", border_style="cyan")
-    from .models import AgentState
+    from .models import AgentState, HealthStatus
+    from .quota import get_quota_monitor, TrustLevel
+    monitor = get_quota_monitor()
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Name", style="cyan")
     table.add_column("Rolle", style="white")
     table.add_column("Provider", style="white")
     table.add_column("Modell", style="yellow")
     table.add_column("Zustand")
+    table.add_column("Health")
+    table.add_column("Trust", style="dim")
     table.add_column("Prio", style="dim")
     STATE_COLORS = {
         AgentState.ACTIVE: "green",
@@ -443,33 +524,56 @@ def _make_agents_panel(agents: list) -> Panel:
         AgentState.DISABLED: "red",
         AgentState.REMOVED: "red",
     }
+    HEALTH_MARKUP = {
+        HealthStatus.HEALTHY: "[green]●[/green]",
+        HealthStatus.WARNING: "[yellow]●[/yellow]",
+        HealthStatus.DEGRADED: "[yellow]●[/yellow]",
+        HealthStatus.FAILED: "[red]●[/red]",
+        HealthStatus.UNKNOWN: "[dim]●[/dim]",
+    }
+    TRUST_MARKUP = {
+        TrustLevel.OFFICIAL: "[green]official[/green]",
+        TrustLevel.API: "[cyan]api[/cyan]",
+        TrustLevel.DERIVED: "[yellow]derived[/yellow]",
+        TrustLevel.ESTIMATED: "[red]estimated[/red]",
+        TrustLevel.UNKNOWN: "[dim]unknown[/dim]",
+    }
     for a in agents:
         color = STATE_COLORS.get(a.state, "white")
+        health = getattr(a, "health_status", HealthStatus.UNKNOWN)
+        health_markup = HEALTH_MARKUP.get(health, "[dim]●[/dim]")
+        # Look up trust from quota
+        quota = monitor.get_quota(a.subscription_id) if a.subscription_id else None
+        trust = quota.trust_level if quota else TrustLevel.UNKNOWN
+        trust_markup = TRUST_MARKUP.get(trust, "[dim]unknown[/dim]")
         table.add_row(
             a.name,
             a.role.value,
             a.preferred_provider_id or "-",
             a.model or "-",
-            f"[{color}]{a.state.value}[/{color}]",
+            Text.from_markup(f"[{color}]{a.state.value}[/{color}]"),
+            Text.from_markup(health_markup),
+            Text.from_markup(trust_markup),
             str(a.priority),
         )
     return Panel(table, title=f"[bold]Agenten[/bold] ({len(agents)})", border_style="cyan")
 
 
 def _make_quota_panel(quotas: list) -> Panel:
-    """Create quota status panel with trend indicators."""
+    """Create quota status panel with visual bars, countdown, trend, and error counts."""
     if not quotas:
         return Panel("[dim]Keine Quota-Daten verfügbar.[/dim]", title="[bold]Quota Monitor[/bold]", border_style="cyan")
-    from .quota import QuotaStatus, format_reset_time_berlin, get_next_reset_time, get_quota_monitor
+    from .quota import QuotaStatus, get_next_reset_time, get_quota_monitor
     monitor = get_quota_monitor()
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Subscription", style="cyan")
-    table.add_column("Verbraucht", style="white")
+    table.add_column("Auslastung", min_width=22)
     table.add_column("Verbleibend", style="white")
     table.add_column("Trend", no_wrap=True)
     table.add_column("Status")
-    table.add_column("Nächster Reset", style="dim")
-    table.add_column("Quelle", style="dim")
+    table.add_column("Reset in")
+    table.add_column("Letzte Sync", style="dim")
+    table.add_column("Fehler", style="dim")
     table.add_column("Vertrauen", style="dim")
     STATUS_COLORS = {
         QuotaStatus.OK: "green",
@@ -485,18 +589,28 @@ def _make_quota_panel(quotas: list) -> Panel:
     }
     for q in quotas:
         color = STATUS_COLORS.get(q.status, "white")
-        next_reset = format_reset_time_berlin(get_next_reset_time(q))
+        next_reset = get_next_reset_time(q)
+        countdown = _format_countdown(next_reset)
         trust = getattr(q, "trust_level", None)
         trust_str = trust.value if trust is not None else "-"
         trend = monitor.get_trend(q.subscription_id)
+        err_count = monitor.get_error_count(q.subscription_id)
+        last_sync = monitor.get_last_sync(q.subscription_id)
+        last_sync_str = last_sync.strftime("%H:%M:%S") if last_sync else "Nie"
+
+        # Visual quota bar
+        rem_pct = q.remaining_percentage()
+        bar_markup = _make_quota_bar(rem_pct)
+
         table.add_row(
-            q.subscription_id[:22],
-            f"{q.current_usage:.1f}",
+            q.subscription_id[:20],
+            Text.from_markup(bar_markup),
             f"{q.remaining:.1f}",
             Text.from_markup(TREND_MARKUP.get(trend, "[dim]-[/dim]")),
             Text.from_markup(f"[{color}]{q.status.value}[/{color}]"),
-            next_reset,
-            q.data_source,
+            Text.from_markup(countdown),
+            last_sync_str,
+            Text.from_markup(f"[red]{err_count}[/red]" if err_count > 0 else "[dim]0[/dim]"),
             trust_str,
         )
     return Panel(table, title="[bold]Quota Monitor[/bold]", border_style="cyan")
@@ -527,18 +641,30 @@ def _make_audit_panel(events: list) -> Panel:
     """Create audit log panel."""
     if not events:
         return Panel("[dim]Keine Audit-Ereignisse.[/dim]", title="[bold]Audit Log[/bold]", border_style="cyan")
+    from .policy import EventSeverity
     events = list(reversed(events[-50:]))
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Zeit", style="dim", no_wrap=True)
+    table.add_column("Schwere")
+    table.add_column("Quelle", style="dim")
     table.add_column("Ereignis", style="green")
     table.add_column("Entität", style="yellow")
     table.add_column("Meldung", style="white")
+    SEV_MARKUP = {
+        EventSeverity.INFO: "[dim]info[/dim]",
+        EventSeverity.WARNING: "[yellow]warn[/yellow]",
+        EventSeverity.ERROR: "[red]error[/red]",
+        EventSeverity.CRITICAL: "[bold red]CRIT[/bold red]",
+    }
     for e in events[:30]:
+        sev_markup = SEV_MARKUP.get(e.severity, "[dim]info[/dim]")
         table.add_row(
             e.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            Text.from_markup(sev_markup),
+            e.source or "-",
             e.event_type.value,
             f"{e.entity_type}:{e.entity_name}" if e.entity_name else e.entity_type,
-            e.message[:70],
+            e.message[:60],
         )
     return Panel(table, title=f"[bold]Audit Log[/bold] (letzte {min(len(events), 30)})", border_style="cyan")
 

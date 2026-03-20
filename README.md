@@ -1035,7 +1035,7 @@ coder config --import ~/coder-config.json --with-secrets
 
 Hinweise:
 - ohne `--with-secrets` bleiben vorhandene Secrets auf dem Zielsystem unverändert
-- mit `--with-secrets` wird auch `~/.coder/secrets.env` übertragen
+- mit `--with-secrets` wird auch `~/.coder/control_center/secrets.json` übertragen
 - Export-Dateien mit Secrets solltest du wie Zugangsdaten behandeln
 
 
@@ -1047,7 +1047,7 @@ Hinweise:
 - MiniMax läuft im Wizard als **Claude-Provider-Modus** (kein eigener CLI-Login)
 - MiniMax Base URL Standard: `https://api.minimax.io/anthropic`
 - z.ai läuft im Wizard als **OpenAI-kompatibler HTTP-Provider** mit wählbarem GLM-Modell
-- API-Key wird lokal in `~/.coder/secrets.env` gespeichert (chmod 600)
+- API-Key wird lokal in `~/.coder/control_center/secrets.json` gespeichert (chmod 600)
 - Für `MiniMax` und `z.ai` gibt es einen Terminal-Modellpicker mit Pfeiltasten/Enter
 - Der Wizard kann das gewählte z.ai-Modell direkt testen
 - Bei `glm-5` und Provider-Fehler `404/429` wird `glm-4.7` als Wechsel vorgeschlagen

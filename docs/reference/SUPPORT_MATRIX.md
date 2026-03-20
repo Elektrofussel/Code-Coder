@@ -53,7 +53,7 @@ Aktueller Stand:
 `openrouter`, `kimi`, `grok` und `gemini` laufen in `v2.0.0` ueber den generischen OpenAI-kompatiblen Providerpfad:
 
 - Base URL wird im Wizard gesetzt
-- API-Key liegt in `~/.coder/secrets.env`
+- API-Key liegt in `~/.coder/control_center/secrets.json`
 - Modell wird im Wizard gesetzt
 - Health-Probe laeuft ueber den gleichen `/chat/completions`-Probeweg wie andere API-Provider
 

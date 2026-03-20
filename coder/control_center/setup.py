@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from enum import Enum
 from pathlib import Path
 
 from .models import (
@@ -22,6 +23,48 @@ from .registry import (
     is_control_center_initialized,
     set_control_center_initialized,
 )
+
+
+class SystemMode(Enum):
+    """System operational mode."""
+    READY = "READY"       # All credentials set and validated
+    DEGRADED = "DEGRADED"  # Initialized but credentials missing/untested
+    BLOCKED = "BLOCKED"   # Not initialized or critical error
+
+
+def get_system_mode() -> SystemMode:
+    """Determine the current system operational mode.
+
+    READY:    CC initialized + at least one valid credential
+    DEGRADED: CC initialized but no valid credentials or credentials untested
+    BLOCKED:  CC not initialized at all
+    """
+    if not is_control_center_initialized():
+        return SystemMode.BLOCKED
+
+    # Check for minimum entities
+    pr = ProviderRegistry()
+    sr = SubscriptionRegistry()
+    ar = AgentRegistry()
+    if not (pr.list_all() and sr.list_all() and ar.list_all()):
+        return SystemMode.BLOCKED
+
+    # Check credential state
+    try:
+        from .credentials import get_credential_store, CredentialStatus
+        store = get_credential_store()
+        creds = store.list_all()
+        if creds:
+            valid_creds = [c for c in creds if c.status == CredentialStatus.VALID and c.is_set()]
+            if valid_creds:
+                return SystemMode.READY
+            # Credentials exist but untested or invalid
+            return SystemMode.DEGRADED
+        else:
+            # No credentials at all → DEGRADED (not BLOCKED, CC is initialized)
+            return SystemMode.DEGRADED
+    except Exception:
+        return SystemMode.DEGRADED
 
 
 def run_setup_wizard(
@@ -346,15 +389,18 @@ def get_setup_status() -> dict:
             "providers": 0,
             "subscriptions": 0,
             "agents": 0,
+            "system_mode": SystemMode.BLOCKED.value,
         }
 
     provider_registry = ProviderRegistry()
     subscription_registry = SubscriptionRegistry()
     agent_registry = AgentRegistry()
+    mode = get_system_mode()
 
     return {
         "initialized": True,
         "providers": len(provider_registry.list_all()),
         "subscriptions": len(subscription_registry.list_all()),
         "agents": len(agent_registry.list_all()),
+        "system_mode": mode.value,
     }

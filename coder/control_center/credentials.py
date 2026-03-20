@@ -118,6 +118,26 @@ class CredentialStore:
         except Exception:
             pass
 
+    def _audit(self, event_type_name: str, cred: "Credential", message: str) -> None:
+        """Log a credential audit event."""
+        try:
+            from .policy import AuditLogger, EventType, EventSeverity
+            AuditLogger().log(
+                event_type=EventType[event_type_name],
+                entity_type="credential",
+                entity_id=cred.id,
+                entity_name=cred.name,
+                message=message,
+                severity=EventSeverity.INFO,
+                details={
+                    "provider_id": cred.provider_id,
+                    "subscription_id": cred.subscription_id,
+                    "credential_type": cred.credential_type.value,
+                },
+            )
+        except Exception:
+            pass
+
     def create_secret(self, name: str, secret_value: str, credential_type: CredentialType = CredentialType.API_KEY,
                       subscription_id: str = "", provider_id: str = "", notes: str = "") -> Credential:
         cred = Credential(
@@ -131,6 +151,7 @@ class CredentialStore:
         )
         self._credentials[cred.id] = cred
         self._save()
+        self._audit("CREDENTIAL_SET", cred, f"Credential '{name}' erstellt für provider '{provider_id}'")
         return cred
 
     def update_secret(self, credential_id: str, secret_value: str | None = None,
@@ -138,6 +159,7 @@ class CredentialStore:
         cred = self._credentials.get(credential_id)
         if not cred:
             return None
+        old_status = cred.status
         if secret_value is not None:
             cred.secret_value = secret_value
             cred.status = CredentialStatus.UNTESTED
@@ -148,10 +170,14 @@ class CredentialStore:
                 setattr(cred, k, v)
         cred.updated_at = datetime.now()
         self._save()
+        if secret_value is not None:
+            self._audit("CREDENTIAL_SET", cred, f"Credential '{cred.name}' geändert (provider: '{cred.provider_id}')")
         return cred
 
     def delete_secret(self, credential_id: str) -> bool:
-        if credential_id in self._credentials:
+        cred = self._credentials.get(credential_id)
+        if cred:
+            self._audit("CREDENTIAL_FAILED", cred, f"Credential '{cred.name}' gelöscht (provider: '{cred.provider_id}')")
             del self._credentials[credential_id]
             self._save()
             return True

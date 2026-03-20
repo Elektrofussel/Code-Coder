@@ -458,12 +458,13 @@ class TestRoutingEngine(unittest.TestCase):
     """Tests for the routing engine."""
 
     def setUp(self):
-        """Patch registries and policy store to use isolated temp dirs."""
+        """Patch registries, policy store, and quota cache to use isolated temp dirs."""
         import tempfile
         self.tmpdir = tempfile.mkdtemp()
         import coder.control_center.registry as reg_mod
         import coder.control_center.policy as pol_mod
         import coder.control_center.routing as routing_mod
+        import coder.control_center.quota as quota_mod
 
         self._orig_providers = reg_mod.CC_PROVIDERS
         self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
@@ -471,6 +472,8 @@ class TestRoutingEngine(unittest.TestCase):
         self._orig_config = reg_mod.CC_CONFIG
         self._orig_policies = pol_mod.CC_POLICIES
         self._orig_audit = pol_mod.CC_AUDIT
+        self._orig_quota_cache = quota_mod.QUOTA_CACHE
+        self._orig_quota_monitor = quota_mod._quota_monitor
 
         from pathlib import Path
         base = Path(self.tmpdir)
@@ -480,30 +483,35 @@ class TestRoutingEngine(unittest.TestCase):
         reg_mod.CC_CONFIG = base / "config.json"
         pol_mod.CC_POLICIES = base / "policies.json"
         pol_mod.CC_AUDIT = base / "audit.json"
-
+        quota_mod.QUOTA_CACHE = base / "quota_cache.json"
+        quota_mod._quota_monitor = None
         routing_mod._routing_engine = None
 
     def tearDown(self):
         import coder.control_center.registry as reg_mod
         import coder.control_center.policy as pol_mod
         import coder.control_center.routing as routing_mod
+        import coder.control_center.quota as quota_mod
         reg_mod.CC_PROVIDERS = self._orig_providers
         reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
         reg_mod.CC_AGENTS = self._orig_agents
         reg_mod.CC_CONFIG = self._orig_config
         pol_mod.CC_POLICIES = self._orig_policies
         pol_mod.CC_AUDIT = self._orig_audit
+        quota_mod.QUOTA_CACHE = self._orig_quota_cache
+        quota_mod._quota_monitor = self._orig_quota_monitor
         routing_mod._routing_engine = None
 
     def _make_engine_with_agent(self, integration_class="fully_integrated",
                                  health="unknown", state="ready",
                                  fallback_priority="primary"):
-        """Build a RoutingEngine with one provider and one coder agent."""
+        """Build a RoutingEngine with one provider, subscription, quota, and coder agent."""
         from coder.control_center.models import (
             Agent, AgentRole, AgentState, FallbackPriority, HealthStatus,
-            IntegrationClass, Provider,
+            IntegrationClass, Provider, Subscription, SubscriptionState, AccessType,
         )
-        from coder.control_center.registry import AgentRegistry, ProviderRegistry
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+        from coder.control_center.quota import get_quota_monitor, TrustLevel
         from coder.control_center.routing import RoutingEngine
 
         pr = ProviderRegistry()
@@ -515,6 +523,17 @@ class TestRoutingEngine(unittest.TestCase):
         )
         pr.add(provider)
 
+        sr = SubscriptionRegistry()
+        sub = Subscription(
+            id="test-sub",
+            name="test-sub",
+            provider_id="test-provider",
+            access_type=AccessType.API_KEY,
+            state=SubscriptionState.ACTIVE,
+            enabled=True,
+        )
+        sr.add(sub)
+
         ar = AgentRegistry()
         agent = Agent(
             name="test-agent",
@@ -523,9 +542,20 @@ class TestRoutingEngine(unittest.TestCase):
             health_status=HealthStatus(health),
             fallback_priority=FallbackPriority(fallback_priority),
             preferred_provider_id="test-provider",
+            subscription_id="test-sub",
             enabled=True,
         )
         ar.add(agent)
+
+        # Set up quota with OFFICIAL trust so trust-level filter passes
+        monitor = get_quota_monitor()
+        monitor.update_quota(
+            subscription_id="test-sub",
+            current_usage=10.0,
+            max_quota=100.0,
+            remaining=90.0,
+            trust_level=TrustLevel.OFFICIAL,
+        )
 
         return RoutingEngine(), agent
 
@@ -567,9 +597,10 @@ class TestRoutingEngine(unittest.TestCase):
     def test_sort_primary_before_secondary(self):
         from coder.control_center.models import (
             Agent, AgentRole, AgentState, FallbackPriority, HealthStatus,
-            IntegrationClass, Provider,
+            IntegrationClass, Provider, Subscription, SubscriptionState, AccessType,
         )
-        from coder.control_center.registry import AgentRegistry, ProviderRegistry
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+        from coder.control_center.quota import get_quota_monitor, TrustLevel
         from coder.control_center.routing import RoutingEngine
 
         pr = ProviderRegistry()
@@ -579,18 +610,36 @@ class TestRoutingEngine(unittest.TestCase):
         )
         pr.add(provider)
 
+        sr = SubscriptionRegistry()
+        sub1 = Subscription(id="sub-sort-1", name="s1", provider_id="tp",
+                            access_type=AccessType.API_KEY,
+                            state=SubscriptionState.ACTIVE, enabled=True)
+        sub2 = Subscription(id="sub-sort-2", name="s2", provider_id="tp",
+                            access_type=AccessType.API_KEY,
+                            state=SubscriptionState.ACTIVE, enabled=True)
+        sr.add(sub1)
+        sr.add(sub2)
+
+        monitor = get_quota_monitor()
+        for sid in ("sub-sort-1", "sub-sort-2"):
+            monitor.update_quota(subscription_id=sid, current_usage=5.0,
+                                 max_quota=100.0, remaining=95.0,
+                                 trust_level=TrustLevel.OFFICIAL)
+
         ar = AgentRegistry()
         secondary = Agent(
             name="secondary-agent", role=AgentRole.CODER,
             state=AgentState.READY, health_status=HealthStatus.UNKNOWN,
             fallback_priority=FallbackPriority.SECONDARY,
-            preferred_provider_id="tp", enabled=True, priority=10,
+            preferred_provider_id="tp", subscription_id="sub-sort-1",
+            enabled=True, priority=10,
         )
         primary = Agent(
             name="primary-agent", role=AgentRole.CODER,
             state=AgentState.READY, health_status=HealthStatus.UNKNOWN,
             fallback_priority=FallbackPriority.PRIMARY,
-            preferred_provider_id="tp", enabled=True, priority=100,
+            preferred_provider_id="tp", subscription_id="sub-sort-2",
+            enabled=True, priority=100,
         )
         ar.add(secondary)
         ar.add(primary)
@@ -599,6 +648,393 @@ class TestRoutingEngine(unittest.TestCase):
         decision = engine.select_agent("coder")
         self.assertIsNotNone(decision)
         self.assertEqual(decision.agent.name, "primary-agent")
+
+
+# ---------------------------------------------------------------------------
+# Tests: OpenAI / Gemini / Grok adapter NO_TELEMETRY
+# ---------------------------------------------------------------------------
+
+class TestNoTelemetryAdapters(unittest.TestCase):
+    """Tests for adapters that return NO_TELEMETRY source."""
+
+    def test_openai_no_telemetry(self):
+        from coder.control_center.providers import OpenAIAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = OpenAIAdapter(api_key="sk-fake")
+        quota = adapter.get_quota()
+        self.assertEqual(quota.source, "no_telemetry")
+        self.assertEqual(quota.trust_level, TrustLevel.UNKNOWN)
+        self.assertEqual(quota.error, "no_telemetry")
+        self.assertIn("note", quota.usage)
+
+    def test_openai_no_key(self):
+        from coder.control_center.providers import OpenAIAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = OpenAIAdapter(api_key="")
+        quota = adapter.get_quota()
+        self.assertEqual(quota.source, "error")
+        self.assertEqual(quota.error, "no_api_key")
+
+    def test_gemini_no_telemetry(self):
+        from coder.control_center.providers import GeminiAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = GeminiAdapter(api_key="fake-gemini-key")
+        quota = adapter.get_quota()
+        self.assertEqual(quota.source, "no_telemetry")
+        self.assertEqual(quota.trust_level, TrustLevel.UNKNOWN)
+        self.assertEqual(quota.quota_type, "daily")
+
+    def test_grok_no_telemetry(self):
+        from coder.control_center.providers import GrokAdapter
+        from coder.control_center.quota import TrustLevel
+        adapter = GrokAdapter(api_key="fake-grok-key")
+        quota = adapter.get_quota()
+        self.assertEqual(quota.source, "no_telemetry")
+        self.assertEqual(quota.trust_level, TrustLevel.UNKNOWN)
+
+    def test_openai_no_telemetry_reason_documented(self):
+        from coder.control_center.providers import OpenAIAdapter
+        adapter = OpenAIAdapter(api_key="sk-x")
+        quota = adapter.get_quota()
+        note = quota.usage.get("note", "")
+        self.assertIn("OpenAI", note)
+
+    def test_gemini_no_telemetry_reason_documented(self):
+        from coder.control_center.providers import GeminiAdapter
+        adapter = GeminiAdapter()
+        quota = adapter.get_quota()
+        note = quota.usage.get("note", "")
+        self.assertIn("Gemini", note)
+
+    def test_grok_no_telemetry_reason_documented(self):
+        from coder.control_center.providers import GrokAdapter
+        adapter = GrokAdapter()
+        quota = adapter.get_quota()
+        note = quota.usage.get("note", "")
+        self.assertIn("Grok", note)
+
+
+# ---------------------------------------------------------------------------
+# Tests: Trust-Level routing enforcement
+# ---------------------------------------------------------------------------
+
+class TestRoutingTrustLevelEnforcement(unittest.TestCase):
+    """Tests that routing rejects agents with ESTIMATED/UNKNOWN quota trust."""
+
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.policy as pol_mod
+        import coder.control_center.routing as routing_mod
+        import coder.control_center.quota as quota_mod
+
+        self._orig_providers = reg_mod.CC_PROVIDERS
+        self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        self._orig_agents = reg_mod.CC_AGENTS
+        self._orig_config = reg_mod.CC_CONFIG
+        self._orig_policies = pol_mod.CC_POLICIES
+        self._orig_audit = pol_mod.CC_AUDIT
+        self._orig_quota_cache = quota_mod.QUOTA_CACHE
+        self._orig_quota_monitor = quota_mod._quota_monitor
+
+        from pathlib import Path
+        base = Path(self.tmpdir)
+        reg_mod.CC_PROVIDERS = base / "providers.json"
+        reg_mod.CC_SUBSCRIPTIONS = base / "subscriptions.json"
+        reg_mod.CC_AGENTS = base / "agents.json"
+        reg_mod.CC_CONFIG = base / "config.json"
+        pol_mod.CC_POLICIES = base / "policies.json"
+        pol_mod.CC_AUDIT = base / "audit.json"
+        quota_mod.QUOTA_CACHE = base / "quota_cache.json"
+        quota_mod._quota_monitor = None
+        routing_mod._routing_engine = None
+
+    def tearDown(self):
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.policy as pol_mod
+        import coder.control_center.routing as routing_mod
+        import coder.control_center.quota as quota_mod
+        reg_mod.CC_PROVIDERS = self._orig_providers
+        reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
+        reg_mod.CC_AGENTS = self._orig_agents
+        reg_mod.CC_CONFIG = self._orig_config
+        pol_mod.CC_POLICIES = self._orig_policies
+        pol_mod.CC_AUDIT = self._orig_audit
+        quota_mod.QUOTA_CACHE = self._orig_quota_cache
+        quota_mod._quota_monitor = self._orig_quota_monitor
+        routing_mod._routing_engine = None
+
+    def _setup_agent_with_quota(self, trust_level_val: str):
+        """Create provider, agent, and quota with given trust level."""
+        from coder.control_center.models import (
+            Agent, AgentRole, AgentState, FallbackPriority, HealthStatus,
+            IntegrationClass, Provider, Subscription, SubscriptionState, AccessType,
+        )
+        from coder.control_center.registry import (
+            AgentRegistry, ProviderRegistry, SubscriptionRegistry,
+        )
+        from coder.control_center.quota import get_quota_monitor, TrustLevel
+
+        pr = ProviderRegistry()
+        provider = Provider(
+            id="test-provider", name="tp", display_name="Test Provider",
+            integration_class=IntegrationClass.FULLY_INTEGRATED,
+        )
+        pr.add(provider)
+
+        sr = SubscriptionRegistry()
+        sub = Subscription(
+            id="sub-trust-test", name="trust-sub",
+            provider_id="test-provider",
+            access_type=AccessType.API_KEY,
+            state=SubscriptionState.ACTIVE,
+            enabled=True,
+        )
+        sr.add(sub)
+
+        ar = AgentRegistry()
+        agent = Agent(
+            name="trust-test-agent", role=AgentRole.CODER,
+            state=AgentState.READY, health_status=HealthStatus.HEALTHY,
+            fallback_priority=FallbackPriority.PRIMARY,
+            preferred_provider_id="test-provider",
+            subscription_id="sub-trust-test",
+            enabled=True, priority=100,
+        )
+        ar.add(agent)
+
+        monitor = get_quota_monitor()
+        monitor.update_quota(
+            subscription_id="sub-trust-test",
+            current_usage=10.0,
+            max_quota=100.0,
+            remaining=90.0,
+            trust_level=TrustLevel(trust_level_val),
+        )
+        return agent
+
+    def test_official_trust_routable(self):
+        from coder.control_center.routing import RoutingEngine
+        self._setup_agent_with_quota("official")
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+
+    def test_api_trust_routable(self):
+        from coder.control_center.routing import RoutingEngine
+        self._setup_agent_with_quota("api")
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+
+    def test_derived_trust_routable_with_warning(self):
+        from coder.control_center.routing import RoutingEngine
+        self._setup_agent_with_quota("derived")
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNotNone(decision)
+        self.assertTrue(any("DERIVED" in w.upper() or "derived" in w for w in decision.warnings))
+
+    def test_estimated_trust_blocked(self):
+        from coder.control_center.routing import RoutingEngine
+        self._setup_agent_with_quota("estimated")
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNone(decision)
+
+    def test_unknown_trust_blocked(self):
+        from coder.control_center.routing import RoutingEngine
+        self._setup_agent_with_quota("unknown")
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNone(decision)
+
+    def test_no_quota_data_blocked(self):
+        """Agent with subscription but no quota data in monitor → UNKNOWN → blocked."""
+        from coder.control_center.models import (
+            Agent, AgentRole, AgentState, FallbackPriority, HealthStatus,
+            IntegrationClass, Provider, Subscription, SubscriptionState, AccessType,
+        )
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+        from coder.control_center.routing import RoutingEngine
+
+        pr = ProviderRegistry()
+        pr.add(Provider(id="tp2", name="tp2", display_name="TP2",
+                        integration_class=IntegrationClass.FULLY_INTEGRATED))
+        sr = SubscriptionRegistry()
+        sr.add(Subscription(id="sub-no-quota", name="nq", provider_id="tp2",
+                            access_type=AccessType.API_KEY,
+                            state=SubscriptionState.ACTIVE, enabled=True))
+        ar = AgentRegistry()
+        ar.add(Agent(name="nq-agent", role=AgentRole.CODER, state=AgentState.READY,
+                     health_status=HealthStatus.HEALTHY,
+                     fallback_priority=FallbackPriority.PRIMARY,
+                     preferred_provider_id="tp2", subscription_id="sub-no-quota",
+                     enabled=True, priority=100))
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+        self.assertIsNone(decision)
+
+
+# ---------------------------------------------------------------------------
+# Tests: SystemMode
+# ---------------------------------------------------------------------------
+
+class TestSystemMode(unittest.TestCase):
+    """Tests for get_system_mode() and get_setup_status()."""
+
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.credentials as creds_mod
+        self._orig_providers = reg_mod.CC_PROVIDERS
+        self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        self._orig_agents = reg_mod.CC_AGENTS
+        self._orig_config = reg_mod.CC_CONFIG
+        self._orig_secrets = creds_mod.SECRETS_FILE
+        from pathlib import Path
+        base = Path(self.tmpdir)
+        reg_mod.CC_PROVIDERS = base / "providers.json"
+        reg_mod.CC_SUBSCRIPTIONS = base / "subscriptions.json"
+        reg_mod.CC_AGENTS = base / "agents.json"
+        reg_mod.CC_CONFIG = base / "config.json"
+        creds_mod.SECRETS_FILE = base / "secrets.json"
+        creds_mod._credential_store = None
+
+    def tearDown(self):
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.credentials as creds_mod
+        reg_mod.CC_PROVIDERS = self._orig_providers
+        reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
+        reg_mod.CC_AGENTS = self._orig_agents
+        reg_mod.CC_CONFIG = self._orig_config
+        creds_mod.SECRETS_FILE = self._orig_secrets
+        creds_mod._credential_store = None
+
+    def test_blocked_when_not_initialized(self):
+        from coder.control_center.setup import get_system_mode, SystemMode
+        mode = get_system_mode()
+        self.assertEqual(mode, SystemMode.BLOCKED)
+
+    def test_degraded_when_initialized_no_credentials(self):
+        from coder.control_center.registry import set_control_center_initialized
+        from coder.control_center.setup import get_system_mode, SystemMode, run_setup_wizard
+        run_setup_wizard(interactive=False, provider_id="anthropic")
+        mode = get_system_mode()
+        # No credentials → DEGRADED
+        self.assertEqual(mode, SystemMode.DEGRADED)
+
+    def test_ready_when_valid_credential(self):
+        from coder.control_center.setup import get_system_mode, SystemMode, run_setup_wizard
+        from coder.control_center.credentials import get_credential_store, CredentialStatus
+        run_setup_wizard(interactive=False, provider_id="anthropic")
+        store = get_credential_store()
+        cred = store.create_secret("test-key", "sk-valid-key", provider_id="anthropic")
+        store.update_secret(cred.id, status=CredentialStatus.VALID)
+        mode = get_system_mode()
+        self.assertEqual(mode, SystemMode.READY)
+
+    def test_setup_status_includes_mode(self):
+        from coder.control_center.setup import get_setup_status
+        status = get_setup_status()
+        self.assertIn("system_mode", status)
+        self.assertEqual(status["system_mode"], "BLOCKED")
+
+
+# ---------------------------------------------------------------------------
+# Tests: AuditEvent source field
+# ---------------------------------------------------------------------------
+
+class TestAuditEventSource(unittest.TestCase):
+    """Tests for the new source field on AuditEvent."""
+
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.policy as pol_mod
+        self._orig_audit = pol_mod.CC_AUDIT
+        pol_mod.CC_AUDIT = Path(self.tmpdir) / "audit.json"
+
+    def tearDown(self):
+        import coder.control_center.policy as pol_mod
+        pol_mod.CC_AUDIT = self._orig_audit
+
+    def test_source_field_defaults_empty(self):
+        from coder.control_center.policy import AuditEvent, EventType
+        event = AuditEvent(id="x", event_type=EventType.QUOTA_SYNCED)
+        self.assertEqual(event.source, "")
+
+    def test_source_field_persisted(self):
+        from coder.control_center.policy import AuditLogger, EventType
+        logger = AuditLogger()
+        event = logger.log(
+            event_type=EventType.QUOTA_SYNCED,
+            entity_type="subscription",
+            entity_id="sub1",
+            message="test",
+            source="quota",
+        )
+        self.assertEqual(event.source, "quota")
+
+    def test_source_field_round_trips_to_dict(self):
+        from coder.control_center.policy import AuditEvent, EventType, EventSeverity
+        import uuid
+        event = AuditEvent(
+            id=str(uuid.uuid4()),
+            event_type=EventType.FALLBACK_TRIGGERED,
+            source="routing",
+        )
+        d = event.to_dict()
+        self.assertEqual(d["source"], "routing")
+        restored = AuditEvent.from_dict(d)
+        self.assertEqual(restored.source, "routing")
+
+    def test_source_field_missing_in_old_data(self):
+        """from_dict should handle data without 'source' (backwards compat)."""
+        from coder.control_center.policy import AuditEvent, EventType
+        import uuid
+        data = {
+            "id": str(uuid.uuid4()),
+            "event_type": EventType.QUOTA_SYNCED.value,
+            "entity_type": "subscription",
+            "entity_id": "sub1",
+        }
+        event = AuditEvent.from_dict(data)
+        self.assertEqual(event.source, "")
+
+
+# ---------------------------------------------------------------------------
+# Tests: QuotaMonitor error counter and last sync
+# ---------------------------------------------------------------------------
+
+class TestQuotaMonitorErrorCounter(unittest.TestCase):
+    """Tests for error counting and last sync tracking in QuotaMonitor."""
+
+    def setUp(self):
+        import tempfile
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.quota as quota_mod
+        self._orig_cache = quota_mod.QUOTA_CACHE
+        self._orig_monitor = quota_mod._quota_monitor
+        quota_mod.QUOTA_CACHE = Path(self.tmpdir) / "quota_cache.json"
+        quota_mod._quota_monitor = None
+
+    def tearDown(self):
+        import coder.control_center.quota as quota_mod
+        quota_mod.QUOTA_CACHE = self._orig_cache
+        quota_mod._quota_monitor = self._orig_monitor
+
+    def test_error_count_starts_zero(self):
+        from coder.control_center.quota import get_quota_monitor
+        monitor = get_quota_monitor()
+        self.assertEqual(monitor.get_error_count("sub-x"), 0)
+
+    def test_last_sync_starts_none(self):
+        from coder.control_center.quota import get_quota_monitor
+        monitor = get_quota_monitor()
+        self.assertIsNone(monitor.get_last_sync("sub-x"))
 
 
 if __name__ == "__main__":
