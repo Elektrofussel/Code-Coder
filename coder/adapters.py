@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import json
+import sys
 import tempfile
 import time
 import urllib.error
@@ -14,6 +15,8 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from .provider_matrix import DEFAULT_CLAUDE_MODEL, agent_default_model
+
+CLAUDE_WRAPPER_MARKER = 'CODE_CODER_CLAUDE_WRAPPER'
 
 
 @dataclass(frozen=True)
@@ -53,7 +56,31 @@ class AgentSpec:
 
 
 def is_available(cmd: str) -> bool:
-    return bool(shutil.which(cmd))
+    return _resolve_cmd_path(cmd) is not None
+
+
+def _resolve_cmd_path(cmd: str) -> str | None:
+    resolved = shutil.which(cmd)
+    if resolved:
+        return resolved
+    candidate = Path(cmd).expanduser()
+    if candidate.exists() and os.access(candidate, os.X_OK):
+        return str(candidate)
+    return None
+
+
+def _is_code_coder_claude_wrapper(cmd: str) -> bool:
+    resolved = _resolve_cmd_path(cmd)
+    if not resolved:
+        return False
+    try:
+        return CLAUDE_WRAPPER_MARKER in Path(resolved).read_text(encoding='utf-8', errors='ignore')
+    except Exception:
+        return False
+
+
+def claude_runs_as_root(cmd: str) -> bool:
+    return os.geteuid() == 0 and not _is_code_coder_claude_wrapper(cmd)
 
 
 def login_hint(agent: str, cmd: str) -> str:
@@ -74,7 +101,8 @@ def build_cmd(agent: AgentSpec) -> list[str]:
     flags = flag_list(agent.yolo_flags)
     model = agent.model or (DEFAULT_CLAUDE_MODEL if agent.name == 'claude' else '')
     permission_mode = agent.permission_mode
-    if agent.name == 'claude' and os.geteuid() == 0:
+    claude_as_root = agent.name == 'claude' and claude_runs_as_root(agent.cmd)
+    if claude_as_root:
         if '--dangerously-skip-permissions' in flags:
             flags = [f for f in flags if f != '--dangerously-skip-permissions']
         if permission_mode == 'bypassPermissions':
@@ -110,7 +138,7 @@ def build_cmd(agent: AgentSpec) -> list[str]:
         cmd.extend(['--model', model])
     if permission_mode:
         cmd.extend(['--permission-mode', permission_mode])
-    if agent.allow_dangerously_skip_permissions and not (agent.name == 'claude' and os.geteuid() == 0):
+    if agent.allow_dangerously_skip_permissions and not claude_as_root:
         cmd.append('--allow-dangerously-skip-permissions')
     if agent.setting_sources:
         cmd.extend(['--setting-sources', agent.setting_sources])
@@ -499,7 +527,8 @@ def _openai_request_worker(url: str, data: bytes, headers: dict[str, str], timeo
 
 
 def _openai_request(url: str, data: bytes, headers: dict[str, str], timeout: int) -> str:
-    ctx = multiprocessing.get_context('fork')
+    ctx_name = 'fork' if sys.platform.startswith('linux') else 'spawn'
+    ctx = multiprocessing.get_context(ctx_name)
     queue = ctx.Queue()
     proc = ctx.Process(target=_openai_request_worker, args=(url, data, headers, timeout, queue))
     proc.start()
@@ -620,8 +649,9 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
     last_raw = ''
     last_err = ''
     for idx, payload in enumerate(attempts, start=1):
+        model_name = agent.model or agent_default_model(agent.profile or agent.name or 'zai')
         body = {
-            'model': agent.model or agent_default_model('zai'),
+            'model': model_name,
             'messages': payload['messages'],
             'max_tokens': payload['max_tokens'],
         }

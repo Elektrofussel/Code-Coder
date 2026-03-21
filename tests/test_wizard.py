@@ -159,8 +159,32 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(status, 'installed')
         run_mock.assert_called_once_with(
-            ['bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash'],
+            ['bash', str(Path(__file__).resolve().parents[1] / 'install-coder.sh'), '--non-interactive', '--agents-only'],
             'Installing claude CLI (silent)',
+        )
+
+    @patch('coder.wizard._installed_npm_packages', return_value=['@openai/codex'])
+    @patch('coder.wizard._resolve_cli_path', return_value='/usr/local/bin/claude')
+    @patch('coder.wizard.run_with_loader', return_value=0)
+    @patch('coder.wizard.choose', return_value='agents')
+    @patch('coder.wizard.print_header')
+    @patch('coder.wizard.load_cfg', return_value={})
+    def test_update_wizard_uses_central_installer_for_agent_updates(
+        self,
+        load_cfg_mock,
+        print_header_mock,
+        choose_mock,
+        run_mock,
+        resolve_mock,
+        installed_pkgs_mock,
+    ) -> None:
+        from coder.wizard import run_update_wizard
+
+        run_update_wizard()
+
+        run_mock.assert_called_once_with(
+            ['bash', str(Path(__file__).resolve().parents[1] / 'install-coder.sh'), '--non-interactive', '--agents-only', '--with-codex'],
+            'Agent-CLIs werden aktualisiert',
         )
 
     @patch('coder.wizard.shutil.which')

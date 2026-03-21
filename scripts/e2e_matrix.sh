@@ -27,7 +27,7 @@ run_case() {
   fi
 }
 
-run_case syntax python3 -m py_compile coder/*.py
+run_case syntax python3 -m compileall -q coder
 run_case unit python3 -m unittest discover -s tests
 run_case e2e_handoffs python3 -m unittest tests.test_e2e_flow.EndToEndFlowTest.test_init_and_run_multi_loop_handoffs
 run_case e2e_recover python3 -m unittest tests.test_e2e_flow.EndToEndFlowTest.test_run_auto_recovers_blocked_boss_review_inline

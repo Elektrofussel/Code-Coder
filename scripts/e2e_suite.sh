@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 echo "[e2e] syntax"
-python3 -m py_compile coder/*.py
+python3 -m compileall -q coder
 
 echo "[e2e] tests"
 python3 -m unittest discover -s tests

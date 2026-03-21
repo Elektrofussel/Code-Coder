@@ -66,6 +66,32 @@ class AdapterHelpersTest(TestCase):
         self.assertIn('--append-system-prompt-file', cmd)
         self.assertIn(str(prompt_file), cmd)
 
+    @patch('coder.adapters.os.geteuid', return_value=0)
+    def test_build_cmd_preserves_dangerous_permissions_for_installer_wrapper(self, geteuid_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / 'claude'
+            wrapper.write_text(
+                '#!/usr/bin/env bash\n'
+                '# CODE_CODER_CLAUDE_WRAPPER\n'
+                'exit 0\n',
+                encoding='utf-8',
+            )
+            wrapper.chmod(0o755)
+            agent = AgentSpec(
+                name='claude',
+                cmd=str(wrapper),
+                yolo_flags='--dangerously-skip-permissions',
+                permission_mode='bypassPermissions',
+                allow_dangerously_skip_permissions=True,
+            )
+
+            cmd = build_cmd(agent)
+
+        self.assertIn('--dangerously-skip-permissions', cmd)
+        self.assertIn('--permission-mode', cmd)
+        self.assertIn('bypassPermissions', cmd)
+        self.assertIn('--allow-dangerously-skip-permissions', cmd)
+
     @patch('coder.adapters.build_cmd', return_value=['codex'])
     @patch('coder.adapters.build_env', return_value={})
     @patch('coder.adapters.subprocess.run')

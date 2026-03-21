@@ -1,4 +1,7 @@
+import tempfile
+from pathlib import Path
 from unittest import TestCase
+from unittest.mock import patch
 
 from coder.config import _migrate_cfg, _migrate_state
 from coder.release import APP_VERSION, CONFIG_VERSION, STATE_VERSION
@@ -31,3 +34,29 @@ class ConfigMigrationTest(TestCase):
         self.assertTrue(changed)
         self.assertEqual(state['stateVersion'], STATE_VERSION)
         self.assertEqual(state['appVersion'], APP_VERSION)
+
+    def test_migrate_cfg_repairs_identical_roles_and_root_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / 'home'
+            home.mkdir()
+            workspace = home / 'code-coder-workspace'
+            with patch('coder.config.Path.home', return_value=home):
+                cfg, changed = _migrate_cfg(
+                    {
+                        'agents': {
+                            'claude': {'cmd': 'claude'},
+                            'codex': {'cmd': 'codex'},
+                            'minimax': {'cmd': 'claude'},
+                        },
+                        'roles': {'boss': 'claude', 'coder': 'claude', 'verifier': 'claude'},
+                        'workspace': '/root',
+                        'lastProjectRoot': '/root',
+                    }
+                )
+
+        self.assertTrue(changed)
+        self.assertEqual(cfg['roles']['boss'], 'claude')
+        self.assertEqual(cfg['roles']['coder'], 'codex')
+        self.assertEqual(cfg['roles']['verifier'], 'minimax')
+        self.assertEqual(cfg['workspace'], str(workspace))
+        self.assertEqual(cfg['lastProjectRoot'], str(workspace))

@@ -7,6 +7,12 @@ BIN_LINK="${CODER_BIN_LINK:-/usr/local/bin/coder}"
 CONTROL_BIN_LINK="${CODER_CONTROL_BIN_LINK:-/usr/local/bin/code-coder-control}"
 BRANCH="${CODER_BRANCH:-main}"
 TTY_PATH="${CODER_INSTALLER_TTY_PATH:-/dev/tty}"
+CLAUDE_RUNNER_USER="${CODER_CLAUDE_RUNNER_USER:-claude-code}"
+CLAUDE_RUNNER_HOME="${CODER_CLAUDE_RUNNER_HOME:-/home/$CLAUDE_RUNNER_USER}"
+CLAUDE_WRAPPER_DIR="${CODER_CLAUDE_WRAPPER_DIR:-/usr/local/lib/code-coder}"
+CLAUDE_WRAPPER_EXEC="${CODER_CLAUDE_WRAPPER_EXEC:-$CLAUDE_WRAPPER_DIR/claude-exec}"
+CLAUDE_WRAPPER_BIN="${CODER_CLAUDE_WRAPPER_BIN:-/usr/local/bin/claude}"
+CLAUDE_SUDOERS_PATH="${CODER_CLAUDE_SUDOERS_PATH:-/etc/sudoers.d/code-coder-claude}"
 
 DRY_RUN=0
 DRY_RUN_SET=0
@@ -249,6 +255,12 @@ tty_prompt_confirm() {
   local normalized=""
 
   setup_tty
+  case "$default_value" in
+    0|1) ;;
+    *)
+      die "tty_prompt_confirm erwartet 0 oder 1 als Defaultwert, bekam: $default_value"
+      ;;
+  esac
   if [ "$default_value" -eq 1 ]; then
     suffix="[Y/n]"
   fi
@@ -627,7 +639,10 @@ apply_profile_selection() {
 }
 
 normalize_requested_actions() {
-  :
+  if [ "$INSTALL_CODE_CODER" -eq 0 ] && [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ]; then
+    INSTALL_SYSTEM_DEPS=0
+    INSTALL_SHELL_HOOK=0
+  fi
 }
 
 run_interactive_wizard() {
@@ -733,6 +748,10 @@ show_plan() {
   if [ "$INSTALL_SYSTEM_DEPS" -eq 1 ]; then
     log "- pkg-manager: ${PACKAGE_MANAGER:-manual}"
   fi
+  if [ "$INSTALL_CLAUDE" -eq 1 ]; then
+    log "- claude-user: $CLAUDE_RUNNER_USER"
+    log "- claude-home: $CLAUDE_RUNNER_HOME"
+  fi
   log "- shell-hook : $([ "$INSTALL_SHELL_HOOK" -eq 1 ] && echo yes || echo no)"
   log "- dry-run    : $([ "$DRY_RUN" -eq 1 ] && echo yes || echo no)"
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
@@ -763,7 +782,9 @@ install_or_update_repo() {
       if [ "$ALLOW_OVERWRITE" -eq 1 ]; then
         warn "Local modifications detected in $INSTALL_DIR"
         log "Stashing changes before update..."
-        run_privileged_cmd git -C "$INSTALL_DIR" stash --include-untracked
+        if ! run_privileged_cmd git -C "$INSTALL_DIR" stash --include-untracked; then
+          die "git stash im Install-Checkout ist fehlgeschlagen."
+        fi
       else
         die "Lokale Aenderungen in $INSTALL_DIR gefunden. Bereinige sie oder starte ohne --no-hard-reset."
       fi
@@ -797,7 +818,7 @@ install_system_dependencies() {
     logical_packages+=(git python3 ca-certificates)
   fi
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
-    logical_packages+=(curl ca-certificates)
+    logical_packages+=(curl ca-certificates sudo)
   fi
   if [ "$INSTALL_CODEX" -eq 1 ]; then
     logical_packages+=(nodejs npm ca-certificates)
@@ -842,18 +863,139 @@ install_system_dependencies() {
   fi
 }
 
-install_or_update_claude() {
-  log "Installing/updating Claude Code via https://claude.ai/install.sh ..."
-  log "NOTE: This downloads and executes a remote script. Review at https://claude.ai/install.sh"
-  if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash"
+ensure_claude_runner_user() {
+  local runner_group=""
+
+  if [ "$INSTALL_CLAUDE" -ne 1 ]; then
     return 0
   fi
-  if curl -fsSL https://claude.ai/install.sh | bash; then
-    log "Claude Code installed/updated successfully."
-  else
+
+  if ! id -u "$CLAUDE_RUNNER_USER" >/dev/null 2>&1; then
+    run_privileged_cmd useradd --create-home --home-dir "$CLAUDE_RUNNER_HOME" --shell /bin/bash "$CLAUDE_RUNNER_USER"
+  fi
+  runner_group="$(id -gn "$CLAUDE_RUNNER_USER" 2>/dev/null || echo "$CLAUDE_RUNNER_USER")"
+  run_privileged_cmd install -d -m 755 -o "$CLAUDE_RUNNER_USER" -g "$runner_group" "$CLAUDE_RUNNER_HOME"
+}
+
+run_as_claude_runner_shell() {
+  local script="$1"
+  local runner_script=""
+
+  runner_script="$(cat <<EOF
+export HOME=$(printf '%q' "$CLAUDE_RUNNER_HOME")
+export USER=$(printf '%q' "$CLAUDE_RUNNER_USER")
+export LOGNAME=$(printf '%q' "$CLAUDE_RUNNER_USER")
+export PATH=$(printf '%q' "$CLAUDE_RUNNER_HOME/.local/bin:$CLAUDE_RUNNER_HOME/bin:/usr/local/bin:/usr/bin:/bin")
+$script
+EOF
+)"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ "${#SUDO_CMD[@]}" -gt 0 ]; then
+      log "DRY-RUN: $(quote_cmd "${SUDO_CMD[@]}" -H -u "$CLAUDE_RUNNER_USER" bash -lc "$runner_script")"
+    elif command -v runuser >/dev/null 2>&1; then
+      log "DRY-RUN: $(quote_cmd runuser -u "$CLAUDE_RUNNER_USER" -- bash -lc "$runner_script")"
+    else
+      log "DRY-RUN: $(quote_cmd su -s /bin/bash "$CLAUDE_RUNNER_USER" -c "$runner_script")"
+    fi
+    return 0
+  fi
+
+  if [ "${#SUDO_CMD[@]}" -gt 0 ]; then
+    "${SUDO_CMD[@]}" -H -u "$CLAUDE_RUNNER_USER" bash -lc "$runner_script"
+    return $?
+  fi
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$CLAUDE_RUNNER_USER" -- bash -lc "$runner_script"
+    return $?
+  fi
+  su -s /bin/bash "$CLAUDE_RUNNER_USER" -c "$runner_script"
+  return $?
+}
+
+install_claude_wrappers() {
+  local exec_wrapper=""
+  local global_wrapper=""
+  local sudoers_content=""
+
+  exec_wrapper="$(cat <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+# CODE_CODER_CLAUDE_WRAPPER_EXEC
+export HOME=$(printf '%q' "$CLAUDE_RUNNER_HOME")
+export USER=$(printf '%q' "$CLAUDE_RUNNER_USER")
+export LOGNAME=$(printf '%q' "$CLAUDE_RUNNER_USER")
+export PATH=$(printf '%q' "$CLAUDE_RUNNER_HOME/.local/bin:$CLAUDE_RUNNER_HOME/bin:/usr/local/bin:/usr/bin:/bin")
+REAL_CLAUDE=$(printf '%q' "$CLAUDE_RUNNER_HOME/.local/bin/claude")
+if [ ! -x "\$REAL_CLAUDE" ]; then
+  echo "Claude Code binary not found at \$REAL_CLAUDE" >&2
+  exit 1
+fi
+exec "\$REAL_CLAUDE" "\$@"
+EOF
+)"
+
+  global_wrapper="$(cat <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+# CODE_CODER_CLAUDE_WRAPPER
+if [ "\$(id -un 2>/dev/null || true)" = $(printf '%q' "$CLAUDE_RUNNER_USER") ]; then
+  exec $(printf '%q' "$CLAUDE_WRAPPER_EXEC") "\$@"
+fi
+exec sudo -n -H -u $(printf '%q' "$CLAUDE_RUNNER_USER") $(printf '%q' "$CLAUDE_WRAPPER_EXEC") "\$@"
+EOF
+)"
+
+  sudoers_content="$(cat <<EOF
+$CLAUDE_RUNNER_USER ALL=(ALL) NOPASSWD:ALL
+ALL ALL=($CLAUDE_RUNNER_USER) NOPASSWD: $CLAUDE_WRAPPER_EXEC
+EOF
+)"
+
+  run_privileged_cmd mkdir -p "$CLAUDE_WRAPPER_DIR"
+  write_text_file "$CLAUDE_WRAPPER_EXEC" "$exec_wrapper"
+  run_privileged_cmd chmod 755 "$CLAUDE_WRAPPER_EXEC"
+  write_text_file "$CLAUDE_WRAPPER_BIN" "$global_wrapper"
+  run_privileged_cmd chmod 755 "$CLAUDE_WRAPPER_BIN"
+  write_text_file "$CLAUDE_SUDOERS_PATH" "$sudoers_content"
+  run_privileged_cmd chmod 440 "$CLAUDE_SUDOERS_PATH"
+  validate_sudoers_fragment
+}
+
+validate_sudoers_fragment() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: validate sudoers via $(quote_cmd visudo -cf "$CLAUDE_SUDOERS_PATH")"
+    return 0
+  fi
+  if ! command -v visudo >/dev/null 2>&1; then
+    warn "visudo nicht gefunden. Sudoers-Fragment $CLAUDE_SUDOERS_PATH wurde nicht validiert."
+    return 0
+  fi
+  if [ "${#SUDO_CMD[@]}" -gt 0 ]; then
+    if ! "${SUDO_CMD[@]}" visudo -cf "$CLAUDE_SUDOERS_PATH" >/dev/null; then
+      die "Sudoers-Fragment fuer Claude Runner ist ungueltig: $CLAUDE_SUDOERS_PATH"
+    fi
+    return 0
+  fi
+  if ! visudo -cf "$CLAUDE_SUDOERS_PATH" >/dev/null; then
+    die "Sudoers-Fragment fuer Claude Runner ist ungueltig: $CLAUDE_SUDOERS_PATH"
+  fi
+}
+
+install_or_update_claude() {
+  log "Installing/updating Claude Code via https://claude.ai/install.sh for dedicated runner user '$CLAUDE_RUNNER_USER' ..."
+  log "NOTE: This downloads and executes a remote script. Review at https://claude.ai/install.sh"
+  ensure_claude_runner_user
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash"
+    install_claude_wrappers
+    return 0
+  fi
+  if ! run_as_claude_runner_shell "curl -fsSL https://claude.ai/install.sh | bash"; then
     die "Claude Code install failed."
   fi
+  install_claude_wrappers
+  log "Claude Code installed/updated successfully."
 }
 
 install_or_update_codex() {
@@ -890,7 +1032,19 @@ command_candidates() {
     code-coder-control)
       printf '%s\n' "$CONTROL_BIN_LINK" "$INSTALL_DIR/coder-control.sh"
       ;;
-    claude|codex)
+    claude)
+      printf '%s\n' \
+        "$CLAUDE_WRAPPER_BIN" \
+        "$CLAUDE_RUNNER_HOME/.local/bin/claude" \
+        "$CLAUDE_RUNNER_HOME/bin/claude" \
+        "$TARGET_HOME/.local/bin/$name" \
+        "$TARGET_HOME/bin/$name" \
+        "$HOME/.local/bin/$name" \
+        "$HOME/bin/$name" \
+        "/usr/local/bin/$name" \
+        "/usr/bin/$name"
+      ;;
+    codex)
       printf '%s\n' \
         "$TARGET_HOME/.local/bin/$name" \
         "$TARGET_HOME/bin/$name" \
@@ -1065,6 +1219,10 @@ print_summary() {
   fi
   echo "- claude: $([ "$INSTALL_CLAUDE" -eq 1 ] && echo selected || echo skipped)"
   echo "- codex : $([ "$INSTALL_CODEX" -eq 1 ] && echo selected || echo skipped)"
+  if [ "$INSTALL_CLAUDE" -eq 1 ]; then
+    echo "- claude-user: $CLAUDE_RUNNER_USER"
+    echo "- claude-wrapper: $CLAUDE_WRAPPER_BIN"
+  fi
   if [ "$INSTALL_SHELL_HOOK" -eq 1 ] && [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     echo "- bashrc hook: $BASHRC_TARGET"
   fi

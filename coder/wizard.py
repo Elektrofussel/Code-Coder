@@ -132,6 +132,8 @@ def _masked_input(prompt: str) -> str:
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     return ''.join(chars).strip()
+
+
 def ask_secret(prompt: str) -> str:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return ask(prompt)
@@ -198,7 +200,6 @@ def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
     except Exception:
         pass
 
-    idx = choices.index(default) if default in choices else 0
     hint = 'Pfeiltasten waehlen, Enter bestaetigt.'
     lines = 2 + len(choices)
     fd = sys.stdin.fileno()
@@ -466,15 +467,38 @@ def _resolve_cli_path(cmd: str) -> str | None:
     resolved = shutil.which(cmd)
     if resolved:
         return resolved
-    for candidate in (
+    candidates = []
+    if cmd == 'claude':
+        wrapper_override = os.environ.get('CODER_CLAUDE_WRAPPER_BIN', '').strip()
+        if wrapper_override:
+            candidates.append(Path(wrapper_override).expanduser())
+    candidates.extend([
         Path.home() / '.local' / 'bin' / cmd,
         Path.home() / 'bin' / cmd,
         Path('/usr/local/bin') / cmd,
         Path('/usr/bin') / cmd,
-    ):
+    ])
+    for candidate in candidates:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def _installer_script() -> Path:
+    return _repo_root() / 'install-coder.sh'
+
+
+def _run_agent_installer(title: str, *, install_claude: bool = True, install_codex: bool = False) -> int:
+    script = _installer_script()
+    if not script.exists():
+        print(f'Installer nicht gefunden: {script}')
+        return 1
+    cmd = ['bash', str(script), '--non-interactive', '--agents-only']
+    if not install_claude:
+        cmd.append('--skip-claude')
+    if install_codex:
+        cmd.append('--with-codex')
+    return run_with_loader(cmd, title)
 
 
 def ensure_cli(agent: str, cmd: str, auto_install: bool) -> tuple[bool, str]:
@@ -483,12 +507,11 @@ def ensure_cli(agent: str, cmd: str, auto_install: bool) -> tuple[bool, str]:
     if not auto_install:
         return False, 'missing'
     if agent == 'claude':
-        inst = ['bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash']
+        rc = _run_agent_installer('Installing claude CLI (silent)', install_claude=True, install_codex=False)
     elif agent == 'codex':
-        inst = ['npm', 'install', '-g', '@openai/codex']
+        rc = _run_agent_installer('Installing codex CLI (silent)', install_claude=False, install_codex=True)
     else:
         return False, 'no-installer'
-    rc = run_with_loader(inst, f'Installing {agent} CLI (silent)')
     return (rc == 0 and _resolve_cli_path(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
 
 
@@ -1491,13 +1514,20 @@ def run_update_wizard() -> None:
             print('Bash completion aktualisiert:', ', '.join(str(path) for path in completion_paths))
 
     if target in ('agents', 'all'):
-        if _resolve_cli_path('claude'):
-            print('Aktualisiere Claude CLI via offiziellem Installer')
-            run_with_loader(['bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash'], 'Claude CLI wird aktualisiert')
-        pkgs = _installed_npm_packages()
-        if pkgs:
-            print(f'Aktualisiere Agent-CLIs: {", ".join(pkgs)}')
-            run_with_loader(['npm', 'install', '-g', *pkgs], 'Agent-CLIs werden aktualisiert')
+        has_claude = _resolve_cli_path('claude') is not None
+        has_codex = bool(_installed_npm_packages())
+        if has_claude or has_codex:
+            selected = []
+            if has_claude:
+                selected.append('Claude')
+            if has_codex:
+                selected.append('Codex')
+            print(f'Aktualisiere Agent-CLIs ueber den zentralen Installer: {", ".join(selected)}')
+            _run_agent_installer(
+                'Agent-CLIs werden aktualisiert',
+                install_claude=has_claude,
+                install_codex=has_codex,
+            )
 
     if target in ('workspace', 'all'):
         default_project = cfg.get('lastProjectFile', 'Projekt.md')
@@ -1558,7 +1588,8 @@ def run_uninstall_wizard() -> None:
             _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
         if 'cli' in selected:
             if agent_name == 'claude':
-                print('Claude CLI wird nicht per npm entfernt. Falls noetig: rm -f ~/.local/bin/claude')
+                print('Claude CLI wird ueber den Installer als globaler Wrapper + Runner-User verwaltet.')
+                print('Falls noetig manuell entfernen: sudo rm -f /usr/local/bin/claude /usr/local/lib/code-coder/claude-exec /etc/sudoers.d/code-coder-claude && sudo userdel -r claude-code')
             elif shutil.which('npm'):
                 run_with_loader(['npm', 'uninstall', '-g', '@openai/codex'], f'{agent_name} CLI wird entfernt')
         print(f'Agent bearbeitet: {agent_name}')
@@ -1625,7 +1656,8 @@ def run_uninstall_wizard() -> None:
         if shutil.which('npm') and shutil.which('codex'):
             run_with_loader(['npm', 'uninstall', '-g', '@openai/codex'], 'Codex CLI wird entfernt')
         if _resolve_cli_path('claude'):
-            print('Claude CLI wird nicht per npm entfernt. Falls noetig: rm -f ~/.local/bin/claude')
+            print('Claude CLI wird ueber den Installer als globaler Wrapper + Runner-User verwaltet.')
+            print('Falls noetig manuell entfernen: sudo rm -f /usr/local/bin/claude /usr/local/lib/code-coder/claude-exec /etc/sudoers.d/code-coder-claude && sudo userdel -r claude-code')
     if 'workspace' in selected:
         _guarded_delete_path(workspace, 'Workspace', repo_root)
     if 'last_project' in selected and last_root and last_root.exists():

@@ -28,6 +28,7 @@ from coder.orchestrator import (
     collect_pending_items,
     coder_recovery_policy,
     _agent_spec_fingerprint,
+    _configured_project_root,
     ensure_warmup_profiles,
     export_config_bundle,
     doctor_exit_code,
@@ -152,6 +153,12 @@ class OrchestratorHelpersTest(TestCase):
         support = runtime_support_profile(cfg)
         self.assertEqual(support['status'], 'stable')
         self.assertEqual(support['label'], 'Stable Path')
+
+    @patch('coder.orchestrator._default_workspace_dir', return_value='/tmp/code-coder-workspace')
+    def test_configured_project_root_uses_workspace_default_instead_of_root(self, default_workspace_mock) -> None:
+        project_root = _configured_project_root({}, state={})
+
+        self.assertEqual(project_root, Path('/tmp/code-coder-workspace'))
 
     def test_role_validation_rejects_invalid_verifier(self) -> None:
         # With free role choice, codex is now valid as verifier

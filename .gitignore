@@ -1,4 +1,8 @@
 __pycache__/
 *.pyc
+*.pyo
+*.egg-info/
 .coder/
 .artifacts/
+.pytest_cache/
+ai_models.json

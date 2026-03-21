@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +25,73 @@ STATE = BASE / 'state.json'
 
 def ensure() -> None:
     BASE.mkdir(parents=True, exist_ok=True)
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _default_workspace_dir() -> str:
+    return str((Path.home() / 'code-coder-workspace').expanduser())
+
+
+def _nearest_existing_parent(path: Path) -> Path:
+    current = path
+    while not current.exists() and current != current.parent:
+        current = current.parent
+    return current
+
+
+def _workspace_needs_repair(value: object) -> bool:
+    text = str(value or '').strip()
+    if not text:
+        return False
+    try:
+        resolved = Path(text).expanduser().resolve(strict=False)
+    except Exception:
+        return True
+    protected = {Path('/').resolve()}
+    home_root = None
+    try:
+        home_root = Path.home().expanduser().resolve()
+    except Exception:
+        home_root = None
+    if home_root != Path('/root').resolve():
+        root_home = Path('/root').resolve()
+        if resolved == root_home or root_home in resolved.parents:
+            return True
+    for candidate in (Path.home(), _repo_root()):
+        try:
+            protected.add(candidate.expanduser().resolve())
+        except Exception:
+            continue
+    if resolved in protected:
+        return True
+    parent = _nearest_existing_parent(resolved)
+    return not os.access(parent, os.W_OK | os.X_OK)
+
+
+def _repair_roles(roles: dict, available_agents: list[str]) -> bool:
+    changed = False
+    defaults = {
+        'boss': 'claude',
+        'coder': 'codex',
+        'verifier': 'minimax',
+    }
+    if roles.get('boss') == roles.get('coder') == roles.get('verifier'):
+        used: set[str] = set()
+        for role_key in ('boss', 'coder', 'verifier'):
+            choices = [name for name in agents_for_role(available_agents, role_key) if name not in used]
+            if not choices:
+                choices = agents_for_role(available_agents, role_key)
+            preferred = defaults[role_key]
+            replacement = preferred if preferred in choices else (choices[0] if choices else '')
+            if roles.get(role_key) != replacement:
+                roles[role_key] = replacement
+                changed = True
+            if replacement:
+                used.add(replacement)
+    return changed
 
 
 def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
@@ -77,12 +145,27 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
             if roles.get(role_key) != replacement:
                 roles[role_key] = replacement
                 changed = True
+    if _repair_roles(roles, available_agents):
+        changed = True
 
     fallback = str(fallbacks.get('coder') or '')
     valid_fallbacks = [name for name in agents_for_role(available_agents, 'coder') if name != roles.get('coder')]
     if fallback and fallback not in valid_fallbacks:
         fallbacks.pop('coder', None)
         changed = True
+
+    workspace = str(data.get('workspace') or '').strip()
+    if _workspace_needs_repair(workspace):
+        replacement = _default_workspace_dir()
+        if data.get('workspace') != replacement:
+            data['workspace'] = replacement
+            changed = True
+    last_project_root = str(data.get('lastProjectRoot') or '').strip()
+    if _workspace_needs_repair(last_project_root):
+        replacement = str(data.get('workspace') or _default_workspace_dir())
+        if data.get('lastProjectRoot') != replacement:
+            data['lastProjectRoot'] = replacement
+            changed = True
 
     config_version = int(data.get('configVersion') or 0)
     if config_version != CONFIG_VERSION:

@@ -110,6 +110,9 @@ class InstallerScriptTest(TestCase):
         self.assertIn("DRY-RUN: npm install -g @openai/codex", stdout)
         self.assertIn("DRY-RUN: refresh bash completion via", stdout)
         self.assertIn("coder-user-local-bin-path", stdout)
+        self.assertIn("- claude-user: claude-code", stdout)
+        self.assertIn("DRY-RUN: write /usr/local/bin/claude", stdout)
+        self.assertIn("DRY-RUN: validate sudoers via visudo -cf /etc/sudoers.d/code-coder-claude", stdout)
         self.assertLess(
             stdout.index("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install"),
             stdout.index("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git"),
@@ -211,18 +214,26 @@ class InstallerScriptTest(TestCase):
         self.addCleanup(tmpdir.cleanup)
         root = Path(tmpdir.name)
         fakebin = root / "fakebin"
+        runner_home = root / "runner-home"
         self._write_executable(
             fakebin / "sudo",
             "#!/usr/bin/env bash\nset -euo pipefail\nexec \"$@\"\n",
         )
         self._write_executable(
-            fakebin / "curl",
-            "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' '#!/usr/bin/env bash' 'exit 23'\n",
+            fakebin / "runuser",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexit 23\n",
         )
-        env = self._build_env(root, path_prefix=fakebin)
+        env = self._build_env(
+            root,
+            path_prefix=fakebin,
+            env_extra={
+                "CODER_CLAUDE_RUNNER_USER": "root",
+                "CODER_CLAUDE_RUNNER_HOME": str(runner_home),
+            },
+        )
 
         result = subprocess.run(
-            ["bash", str(INSTALLER), "--non-interactive", "--agents-only", "--skip-system-deps"],
+            ["/bin/bash", str(INSTALLER), "--non-interactive", "--agents-only", "--skip-system-deps"],
             cwd=REPO_ROOT,
             env=env,
             capture_output=True,
@@ -285,6 +296,54 @@ exit 1
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("Verified codex at", result.stdout)
+
+    def test_codex_post_install_check_does_not_accept_claude_wrapper(self) -> None:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        root = Path(tmpdir.name)
+        fakebin = root / "fakebin"
+        claude_wrapper = root / "bin" / "claude"
+        self._write_executable(
+            fakebin / "sudo",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexec \"$@\"\n",
+        )
+        self._write_executable(
+            fakebin / "npm",
+            "#!/bin/bash\nset -euo pipefail\nexit 0\n",
+        )
+        self._write_executable(
+            fakebin / "codex",
+            "#!/bin/bash\nset -euo pipefail\nif [ \"${1:-}\" = \"--version\" ]; then exit 17; fi\nexit 17\n",
+        )
+        self._write_executable(
+            claude_wrapper,
+            "#!/bin/bash\nset -euo pipefail\nexit 0\n",
+        )
+        env = self._build_env(
+            root,
+            env_extra={"CODER_CLAUDE_WRAPPER_BIN": str(claude_wrapper)},
+        )
+        env["PATH"] = f"{fakebin}:/usr/bin"
+
+        result = subprocess.run(
+            [
+                "/bin/bash",
+                str(INSTALLER),
+                "--non-interactive",
+                "--agents-only",
+                "--skip-claude",
+                "--skip-system-deps",
+                "--with-codex",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Codex CLI installed/updated successfully.", result.stdout)
+        self.assertIn("Probe ist fehlgeschlagen", result.stderr)
 
     def test_repo_install_verifies_coder_binaries(self) -> None:
         tmpdir = tempfile.TemporaryDirectory()

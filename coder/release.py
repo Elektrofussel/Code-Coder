@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-APP_VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8', errors='ignore').strip() or '0.0.0'
+try:
+    APP_VERSION = (Path(__file__).resolve().parents[1] / 'VERSION').read_text(
+        encoding='utf-8',
+        errors='ignore',
+    ).strip() or '0.0.0'
+except Exception:
+    APP_VERSION = '0.0.0'
 CONFIG_VERSION = 2
 STATE_VERSION = 1
 

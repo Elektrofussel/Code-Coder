@@ -58,7 +58,7 @@ Implementation notes
 
 Example usage::
 
-    python model_capabilities.py
+    python scripts/model_capabilities.py
 
 The script will print a summary of the collected model counts and the
 location of the saved JSON file when finished.

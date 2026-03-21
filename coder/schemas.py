@@ -348,11 +348,10 @@ def is_safe_payload(stage: str, payload: dict, project_root: str | None = None) 
 # validate_output – main entry point
 # ---------------------------------------------------------------------------
 
+from .json_utils import extract_json
+
 def validate_output(stage: str, raw_text: str, loop: int = 0) -> ValidationResult:
     """Extract JSON from raw text, normalize, validate, and return a ValidationResult."""
-    # Dynamic import to avoid circular deps with orchestrator
-    from coder.orchestrator import extract_json
-
     parsed = extract_json(raw_text)
     if parsed is None:
         return ValidationResult(

@@ -144,9 +144,9 @@ def export_metrics_prometheus(path: str | Path | None = None) -> str:
     return prom_str
 
 
-def metrics_command(format: str = 'json') -> None:
+def metrics_command(output_format: str = 'json') -> None:
     """CLI command to print metrics."""
-    if format == 'prometheus' or format == 'prom':
+    if output_format == 'prometheus' or output_format == 'prom':
         print(export_metrics_prometheus())
     else:
         print(export_metrics_json())

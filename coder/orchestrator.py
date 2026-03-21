@@ -13,8 +13,9 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from .benchmark import main as benchmark_main
-from .config import load_cfg, save_cfg, append_log, set_state, get_state
-from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd
+from .config import load_cfg, save_cfg, append_log, set_state, get_state, _default_workspace_dir
+from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd, claude_runs_as_root
+from .json_utils import extract_json as shared_extract_json
 from .provider_matrix import (
     agent_execution_mode,
     agents_for_role,
@@ -580,6 +581,26 @@ def default_claude_allowed_tools() -> str:
     return 'Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS'
 
 
+def _configured_workspace_root(cfg: dict | None = None) -> Path:
+    cfg = cfg or {}
+    raw = str(cfg.get('workspace') or _default_workspace_dir())
+    return Path(raw).expanduser().resolve()
+
+
+def _configured_project_root(
+    cfg: dict | None = None,
+    *,
+    state: dict | None = None,
+    explicit: str | Path | None = None,
+) -> Path:
+    cfg = cfg or {}
+    if explicit is not None:
+        raw = str(explicit)
+    else:
+        raw = str((state or {}).get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace') or _default_workspace_dir())
+    return Path(raw).expanduser().resolve()
+
+
 def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None, role_key: str = '') -> AgentSpec:
     a = cfg['agents'][agent_name]
     model = a.get('model', '')
@@ -589,11 +610,11 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
     permission_mode = a.get('permissionMode', '')
     allowed_tools = a.get('allowedTools', '')
     setting_sources = a.get('settingSources', '')
-    if agent_name == 'claude' and os.geteuid() == 0 and not yolo_flags and not permission_mode:
+    if agent_name == 'claude' and claude_runs_as_root(a['cmd']) and not yolo_flags and not permission_mode:
         permission_mode = 'acceptEdits'
     if agent_name == 'claude' and not allowed_tools:
         allowed_tools = default_claude_allowed_tools()
-    if agent_name == 'claude' and os.geteuid() == 0 and not setting_sources:
+    if agent_name == 'claude' and claude_runs_as_root(a['cmd']) and not setting_sources:
         setting_sources = 'user'
     append_system_prompt_file = a.get('appendSystemPromptFile', '')
     if agent_name == 'claude' and role_key == 'boss' and project_root is not None:
@@ -2184,11 +2205,7 @@ def reconcile_runtime_state(cfg: dict | None = None, repair: bool = True) -> dic
     state = get_state()
     if str(state.get('status', 'idle')) != 'running':
         return state
-    project_root = Path(
-        state.get('projectRoot')
-        or cfg.get('lastProjectRoot')
-        or cfg.get('workspace', '/root')
-    ).expanduser().resolve()
+    project_root = _configured_project_root(cfg, state=state)
     run_meta = load_current_run(project_root) if project_root.exists() else {}
     run_pid = int(state.get('runPid') or run_meta.get('pid') or 0)
     if run_pid and _pid_alive(run_pid):
@@ -2223,11 +2240,7 @@ def reconcile_runtime_state(cfg: dict | None = None, repair: bool = True) -> dic
 def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) -> dict:
     cfg = load_cfg()
     state = get_state()
-    project_root = project_root or Path(
-        state.get('projectRoot')
-        or cfg.get('lastProjectRoot')
-        or cfg.get('workspace', '/root')
-    ).expanduser().resolve()
+    project_root = project_root or _configured_project_root(cfg, state=state)
     run_meta = load_current_run(project_root) if project_root.exists() else {}
     keep: set[int] = set()
     target_pids: set[int] = set()
@@ -2317,11 +2330,7 @@ def maybe_apply_pause_request(
 def pause_run(reason: str = '') -> None:
     cfg = load_cfg()
     state = reconcile_runtime_state(cfg, repair=True)
-    project_root = Path(
-        state.get('projectRoot')
-        or cfg.get('lastProjectRoot')
-        or cfg.get('workspace', '/root')
-    ).expanduser().resolve()
+    project_root = _configured_project_root(cfg, state=state)
     if not project_root.exists():
         raise SystemExit(f'Projekt-Root nicht gefunden: {project_root}')
     current = load_current_run(project_root)
@@ -3337,105 +3346,8 @@ def coder_fallback_name(cfg: dict) -> str | None:
     return fallback
 
 
-def _extract_balanced_object(text: str) -> str | None:
-    depth = 0
-    in_string = False
-    escape = False
-    start: int | None = None
-    for idx, ch in enumerate(text):
-        if in_string:
-            if escape:
-                escape = False
-            elif ch == '\\':
-                escape = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if ch == '"':
-            in_string = True
-        elif ch == '{':
-            if depth == 0:
-                start = idx
-            depth += 1
-        elif ch == '}':
-            if depth == 0:
-                continue
-            depth -= 1
-            if depth == 0 and start is not None:
-                return text[start : idx + 1]
-    return None
-
-
-def _repair_jsonish(text: str) -> str:
-    out: list[str] = []
-    in_string = False
-    escape = False
-    for ch in text:
-        if in_string:
-            if escape:
-                out.append(ch)
-                escape = False
-                continue
-            if ch == '\\':
-                out.append(ch)
-                escape = True
-                continue
-            if ch == '"':
-                out.append(ch)
-                in_string = False
-                continue
-            if ch == '\n':
-                out.append('\\n')
-                continue
-            if ch == '\r':
-                out.append('\\r')
-                continue
-            if ch == '\t':
-                out.append('\\t')
-                continue
-            if ch == '\x00':
-                continue
-            out.append(ch)
-            continue
-        if ch == '"':
-            in_string = True
-        out.append(ch)
-    return ''.join(out)
-
-
 def extract_json(text: str) -> dict | None:
-    candidates: list[str] = []
-    fenced = re.search(r"```json\s*(.*?)```", text, flags=re.S | re.I)
-    if fenced and fenced.group(1).strip():
-        candidates.append(fenced.group(1).strip())
-    stripped = text.strip()
-    if stripped:
-        candidates.append(stripped)
-    balanced = _extract_balanced_object(stripped)
-    if balanced:
-        candidates.append(balanced)
-    seen: set[str] = set()
-    for candidate in candidates:
-        if candidate in seen:
-            continue
-        seen.add(candidate)
-        variants = [candidate]
-        candidate_balanced = _extract_balanced_object(candidate)
-        if candidate_balanced and candidate_balanced not in variants:
-            variants.append(candidate_balanced)
-        repaired = _repair_jsonish(candidate)
-        if repaired not in variants:
-            variants.append(repaired)
-        if candidate_balanced:
-            repaired_balanced = _repair_jsonish(candidate_balanced)
-            if repaired_balanced not in variants:
-                variants.append(repaired_balanced)
-        for variant in variants:
-            try:
-                return json.loads(variant)
-            except Exception:
-                continue
-    return None
+    return shared_extract_json(text)
 
 
 def _normalize_text_value(value: object, fallback: str = '') -> str:
@@ -5250,7 +5162,7 @@ def concept_chat(project_root: Path | None = None) -> None:
 
     # Determine project root
     if project_root is None:
-        project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+        project_root = _configured_project_root(cfg)
 
     # Create concept session directory
     concept_dir = project_root / '.coder' / 'concept'
@@ -5357,11 +5269,7 @@ Start das Gespräch mit einer Begrüßung und der ersten Frage!
 
 def stop() -> None:
     cfg = load_cfg()
-    project_root = Path(
-        get_state().get('projectRoot')
-        or cfg.get('lastProjectRoot')
-        or cfg.get('workspace', '/root')
-    ).expanduser().resolve()
+    project_root = _configured_project_root(cfg, state=get_state())
     result = stop_active_run(project_root, stop_boss=True)
     killed = ', '.join(str(pid) for pid in result.get('killedPids', [])) or '-'
     print(f"Lauf gestoppt | project={result.get('projectRoot')} | pids={killed}")
@@ -5378,7 +5286,7 @@ def _execute_runtime_recovery_request(
     reason: str = '',
 ) -> None:
     cfg = load_cfg()
-    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    project_root = _configured_project_root(cfg)
     plan = resolve_runtime_recovery_action(project_root, action, actor=actor, loop=loop)
     if not plan.get('ok'):
         raise SystemExit(str(plan.get('message') or 'Recovery nicht moeglich'))
@@ -5421,7 +5329,7 @@ def restart_loop_run(loop: int = 0, max_loops: int = 1, no_agents: bool = False,
 
 def recover_run(max_loops: int = 1, no_agents: bool = False, live: bool = True, dry_run: bool = False) -> None:
     cfg = load_cfg()
-    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    project_root = _configured_project_root(cfg)
     recommendation = recommend_runtime_recovery(project_root, cfg=cfg)
     if not recommendation.get('ok'):
         raise SystemExit(str(recommendation.get('message') or 'Keine automatische Recovery moeglich'))
@@ -6119,7 +6027,7 @@ def status() -> None:
     print_kv('Version', [('app', APP_VERSION), ('configVersion', str(cfg.get('configVersion') or '-')), ('stateVersion', str(st.get('stateVersion') or get_state().get('stateVersion') or '-'))])
     support = runtime_support_profile(cfg)
     print_kv('Support Path', [('label', str(support.get('label') or '-')), ('status', str(support.get('status') or '-')), ('notes', '; '.join(support.get('notes') or []) or '-')])
-    pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    pr = _configured_project_root(cfg, state=st)
     if pr.exists():
         snap = supervisor_snapshot(pr, cfg=cfg, persist=True)
         parallel = parallel_runtime_snapshot(pr, cfg)
@@ -6182,7 +6090,7 @@ def logs(lines: int = 80) -> None:
 
 def agent_status(which: str, tail: int = 120) -> None:
     cfg = load_cfg()
-    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    project_root = _configured_project_root(cfg)
     log_file = project_root / '.coder' / (f"{which}_live.log")
     print_header(f'agent-status: {which}', str(log_file))
     lines = tail_lines(log_file, tail)
@@ -6319,7 +6227,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     if runtime_state.get('staleRuntime'):
         warnings.append(f"stale runtime recovered: {runtime_state.get('staleReason', '-')}")
 
-    workspace = Path(cfg.get('workspace','')).expanduser()
+    workspace = _configured_workspace_root(cfg)
     print(f"workspace: {workspace} | {'OK' if workspace.exists() else 'MISSING'}")
     if not workspace.exists():
         issues.append('workspace missing')
@@ -6390,7 +6298,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         if parallel_max > 5:
             warnings.append(f'parallel.maxWorkers={parallel_max} exceeds recommended maximum of 5')
 
-    pr = Path(cfg.get('lastProjectRoot','') or '/root').expanduser().resolve()
+    pr = _configured_project_root(cfg)
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")
     if pr.exists():
         supervisor = supervisor_snapshot(pr, cfg=cfg, persist=True)
@@ -6571,7 +6479,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             + json.dumps(diag, ensure_ascii=False, indent=2)
         )
         try:
-            out = run_agent(boss, prompt, pr if pr.exists() else Path('/root'), timeout=900)
+            repair_root = pr if pr.exists() else (workspace if workspace.exists() else Path('/tmp'))
+            out = run_agent(boss, prompt, repair_root, timeout=900)
             parsed = extract_json(out)
             print('REPAIR analysis:')
             print(out[:1200])
@@ -6595,7 +6504,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
                         print('-', c)
                 else:
                     for c in planned:
-                        subprocess.run(['bash', '-lc', c], cwd=str(pr if pr.exists() else Path('/root')), check=False)
+                        subprocess.run(['bash', '-lc', c], cwd=str(repair_root), check=False)
                     print('REPAIR executed suggested commands (where safe).')
         except Exception as e:
             print(f'REPAIR failed: {e}')
@@ -6619,7 +6528,7 @@ def dashboard(tail: int = 40) -> None:
     if not cfg:
         print('No config. Run: coder setup --wizard')
         return
-    pr = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    pr = _configured_project_root(cfg)
     agents = cfg.get('agents', {})
     print_agent_table(agents)
     proto = protocol_path(pr)
@@ -6712,9 +6621,11 @@ def main() -> None:
     if a.cmd == 'restart-loop':
         restart_loop_run(a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
     if a.cmd == 'boss':
-        cfg = load_cfg(); pr = Path(cfg.get('lastProjectRoot') or '/root').expanduser().resolve(); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
+        cfg = load_cfg(); pr = _configured_project_root(cfg); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
     if a.cmd == 'concept':
-        cfg = load_cfg(); pr = Path(a.project_root or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve() if cfg else Path('/root'); concept_chat(pr); return
+        cfg = load_cfg()
+        pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
+        concept_chat(pr); return
     if a.cmd == 'attach':
         boss_attach(); return
     if a.cmd == 'stop':

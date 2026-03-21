@@ -113,7 +113,9 @@ Was passiert:
 - symlink `/usr/local/bin/coder`
 - symlink `/usr/local/bin/code-coder-control`
 - installiert System-Abhaengigkeiten automatisch ueber `apt-get`, `dnf` oder `pacman`, wenn einer davon verfuegbar ist
-- installiert/aktualisiert standardmäßig Claude Code
+- installiert/aktualisiert standardmäßig Claude Code fuer einen dedizierten Runner-User `claude-code`
+- richtet einen globalen Wrapper `/usr/local/bin/claude` ein, damit `claude` fuer alle Benutzer aufrufbar bleibt
+- hinterlegt fuer den Runner-User ein sudoers-Fragment, damit `claude` auch mit `--dangerously-skip-permissions` sauber nutzbar ist
 - kann optional auch die Codex CLI aktualisieren
 - schreibt bei Agent-Installationen auf Wunsch auch einen PATH-Hook fuer `~/.local/bin` in die `.bashrc`
 - prueft am Ende verbindlich `git`, `python3`, `coder` sowie optional `claude` und `codex`
@@ -146,6 +148,11 @@ Wichtige Flags:
 - `--code-coder-only`: aktualisiert nur das Code-Coder-Repo
 - `--skip-system-deps`: ueberspringt automatische Paketinstallation; fehlende Kern-Commands fuehren dann spaeter zum Abbruch
 - `--no-hard-reset`: bricht bei lokalen Änderungen im Install-Checkout ab statt sie zu überschreiben
+
+Wichtig fuer Claude:
+- Claude wird nicht per `npm` verwaltet
+- `coder admin`, `coder update --wizard` und der Installer nutzen denselben globalen `claude`-Wrapper
+- der eigentliche Claude-Login und die CLI-Dateien leben beim dedizierten Runner-User, nicht zwingend im Home des aufrufenden Users
 
 ---
 
@@ -587,7 +594,8 @@ bash install-coder.sh --with-codex
 ```
 - `workspace`: Projekt-Workspace neu initialisieren
 - `coder`: Repo auf `origin/main` aktualisieren
-- `agents`: globale Agent-CLIs per `npm -g` aktualisieren
+- `agents`: Agent-CLIs ueber den zentralen Installer aktualisieren
+- Claude bleibt dabei am dedizierten Runner-User haengen, Codex wird weiter per `npm -g` gepflegt
 - `all`: kombiniert alle Schritte
 - der Installer ist die direkte Alternative fuer Repo-Updates plus Claude-Code-/Codex-CLI-Updates
 
@@ -613,6 +621,7 @@ coder uninstall --wizard
 - zeigt vor destruktiven Schritten eine Vorschau und verlangt eine explizite Bestätigung
 - schützt kritische Pfade wie `/`, `/root`, Home und Repo-Root vor versehentlichem Löschen
 - kann die Coder-Installation komplett zurücksetzen
+- weist bei Claude auf Wrapper, sudoers und Runner-User hin statt fälschlich einen `npm`-Pfad zu suggerieren
 
 ### Code / Run
 ```bash

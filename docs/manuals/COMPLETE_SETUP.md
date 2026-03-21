@@ -109,7 +109,9 @@ Im Standardfall:
 - klont oder aktualisiert Code-Coder nach `/opt/code-coder`
 - legt `/usr/local/bin/coder` an
 - legt `/usr/local/bin/code-coder-control` an
-- installiert oder aktualisiert standardmaessig Claude Code
+- installiert oder aktualisiert standardmaessig Claude Code fuer einen dedizierten Runner-User `claude-code`
+- legt einen globalen Wrapper `/usr/local/bin/claude` an, damit `claude` fuer alle Benutzer gleich aufrufbar bleibt
+- hinterlegt fuer diesen Runner-User ein sudoers-Fragment, damit Claude mit Root-Rechten arbeiten kann, ohne als Root-Benutzer installiert zu sein
 - installiert Runtime-Abhaengigkeiten wie `tmux`, `python3-rich`, `python3-cryptography`, `bash-completion`
 - richtet Bash-Completion ein
 
@@ -152,6 +154,8 @@ Wichtig zum aktuellen Installer-Verhalten:
 - Automatische System-Dependencies laufen auf unterstuetzten Systemen ueber `apt-get`, `dnf` oder `pacman`
 - wenn kein unterstuetzter Paketmanager gefunden wird, musst du die benoetigten Pakete selbst installieren
 - fuer Agent-CLIs schreibt der Installer auf Wunsch auch einen PATH-Hook fuer `~/.local/bin` in die `.bashrc`
+- Claude wird bewusst nicht per `npm` installiert oder aktualisiert
+- `coder admin` und `coder update --wizard` finden und nutzen denselben globalen `claude`-Wrapper
 - fehlgeschlagene Agent-Installationen brechen den Lauf jetzt hart ab
 - am Ende prueft der Installer verbindlich `git`, `python3`, `coder` sowie optional `claude` und `codex`
 
@@ -229,7 +233,15 @@ Wenn du Claude ausgewaehlt hast:
 
 ```bash
 claude --version
+which claude
+getent passwd claude-code
 ```
+
+Erwartung:
+
+- `which claude` zeigt auf `/usr/local/bin/claude`
+- `getent passwd claude-code` zeigt den dedizierten Runner-User
+- `claude` ist global aufrufbar, obwohl die eigentliche Claude-Installation beim Runner-User liegt
 
 Wenn du Codex ausgewaehlt hast:
 
@@ -254,6 +266,18 @@ oder direkt:
 
 ```bash
 bash /opt/code-coder/install-coder.sh --non-interactive --with-codex
+```
+
+Wenn `coder admin` spaeter `claude` nicht finden sollte, ist fast immer eines dieser Dinge kaputt:
+
+- der globale Wrapper `/usr/local/bin/claude` fehlt
+- der Runner-User `claude-code` wurde manuell veraendert oder geloescht
+- der Installer lief unvollstaendig durch
+
+Dann nicht manuell mit `npm` herumprobieren, sondern den Installer erneut ausfuehren:
+
+```bash
+bash /opt/code-coder/install-coder.sh --interactive
 ```
 
 ---

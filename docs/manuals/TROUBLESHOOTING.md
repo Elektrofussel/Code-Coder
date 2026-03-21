@@ -55,11 +55,40 @@ Hinweise zum Installer:
 - bei Agent-Installationen kann der Installer `~/.local/bin` automatisch in deine `.bashrc` aufnehmen
 - mit `--skip-system-deps` ueberspringst du genau diesen Teil; fehlende Kern-Commands fuehren dann spaeter zum harten Abbruch
 - fehlgeschlagene `claude`- oder `codex`-Installationen laufen nicht mehr still weiter
+- Claude wird ueber einen dedizierten Runner-User plus globalen Wrapper `/usr/local/bin/claude` verwaltet, nicht per `npm`
 
 Hinweise zu `coder admin`:
 
 - im ersten Provider-Prompt genau einen Provider waehlen, nicht mehrere IDs auf einmal
 - weitere Provider danach ueber `Weiteren Provider einrichten?` oder spaeter erneut mit `coder admin --setup`
+
+## `coder admin` findet `claude` nicht
+
+Pruefen:
+
+```bash
+which claude
+getent passwd claude-code
+ls -l /usr/local/bin/claude
+```
+
+Erwartung:
+
+- `which claude` zeigt auf `/usr/local/bin/claude`
+- `claude-code` existiert als dedizierter Runner-User
+- der Wrapper ist ausfuehrbar
+
+Wenn etwas davon fehlt:
+
+```bash
+bash /opt/code-coder/install-coder.sh --interactive
+```
+
+Wichtig:
+
+- Claude nicht mit `npm install -g` nachinstallieren
+- der Installer richtet Wrapper, Runner-User und sudoers gemeinsam ein
+- `coder update --wizard` nutzt denselben zentralen Installerpfad fuer Agent-Updates
 
 ## Agent antwortet nicht
 

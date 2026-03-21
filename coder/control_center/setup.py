@@ -5,6 +5,7 @@ import json
 from enum import Enum
 from pathlib import Path
 
+from ..provider_matrix import agent_default_model
 from .models import (
     AccessType,
     Agent,
@@ -348,13 +349,28 @@ def _oauth_login_commands(provider_id: str) -> dict:
     return commands.get(provider_id, {})
 
 
+def _provider_default_model(provider_id: str) -> str:
+    provider_to_agent = {
+        "anthropic": "claude",
+        "openai": "codex",
+    }
+    return agent_default_model(provider_to_agent.get(provider_id, provider_id))
+
+
 def _candidate_cli_paths(cli_name: str) -> list[Path]:
-    candidates = [
+    import os
+
+    candidates = []
+    if cli_name == "claude":
+        wrapper_override = os.environ.get("CODER_CLAUDE_WRAPPER_BIN", "").strip()
+        if wrapper_override:
+            candidates.append(Path(wrapper_override).expanduser())
+    candidates.extend([
         Path.home() / ".local" / "bin" / cli_name,
         Path.home() / "bin" / cli_name,
         Path("/usr/local/bin") / cli_name,
         Path("/usr/bin") / cli_name,
-    ]
+    ])
     if cli_name == "codex":
         import subprocess
 
@@ -370,7 +386,11 @@ def _candidate_cli_paths(cli_name: str) -> list[Path]:
             npm_prefix = ""
         if npm_prefix:
             candidates.append(Path(npm_prefix) / "bin" / "codex")
-    return candidates
+    deduped: list[Path] = []
+    for candidate in candidates:
+        if candidate not in deduped:
+            deduped.append(candidate)
+    return deduped
 
 
 def _resolve_cli_path(cli_name: str) -> str | None:
@@ -620,16 +640,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
     agent_role = Prompt.ask("Agenten-Rolle", default=default_role)
 
     # Default model by provider
-    default_models = {
-        "anthropic": "claude-opus-4-6",
-        "openai": "gpt-4o",
-        "minimax": "MiniMax-M2",
-        "zai": "glm-4.5",
-        "kimi": "moonshot-v1-128k",
-        "gemini": "gemini-2.0-flash",
-        "grok": "grok-3",
-    }
-    default_model = default_models.get(selected_provider_id, "claude-opus-4-6")
+    default_model = _provider_default_model(selected_provider_id) or "claude-opus-4-6"
     model = Prompt.ask("Modell", default=default_model)
 
     # Parallel-Coder settings (only ask after all providers are configured)
