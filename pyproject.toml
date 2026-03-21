@@ -16,6 +16,10 @@ dependencies = [
 dev = [
     "pytest>=7.0",
 ]
+scripts = [
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+]
 
 [tool.setuptools.packages.find]
 include = ["coder*"]
