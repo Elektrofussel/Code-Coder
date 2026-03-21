@@ -79,7 +79,7 @@ coder status
 coder doctor
 
 # Parallel-Pool interaktiv konfigurieren
-coder config --wizard
+coder admin --setup
 ```
 
 ## Sicherheitshinweise

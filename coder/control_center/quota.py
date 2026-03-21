@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
+
+logger = logging.getLogger(__name__)
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -216,8 +219,8 @@ class QuotaMonitor:
             for cb in self._callbacks:
                 try:
                     cb(quota)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Quota callback failed: %s", exc)
 
             return quota
 
@@ -257,8 +260,8 @@ class QuotaMonitor:
                 provider = ProviderRegistry().get(provider_id)
                 if provider and provider.polling_interval_seconds > 0:
                     return provider.polling_interval_seconds
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Provider polling interval lookup failed: %s", exc)
 
         # Fall back to usage mode
         mode = self._subscription_usage.get(subscription_id, PollingMode.PASSIVE)

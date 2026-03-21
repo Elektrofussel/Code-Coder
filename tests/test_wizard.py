@@ -91,58 +91,11 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertFalse(deleted)
         rmtree_mock.assert_not_called()
 
-    @patch('coder.wizard.print_kv')
-    @patch('coder.wizard.print_agent_table')
-    @patch('coder.wizard.write_boss_role_brief', return_value=Path('/tmp/BOSS_ROLE.md'))
-    @patch('coder.wizard.save_cfg')
-    @patch('coder.wizard._install_bash_completion', return_value=[])
-    @patch('coder.wizard._confirm_preview', return_value=True)
-    @patch('coder.wizard.choose')
-    @patch('coder.wizard.choose_many_with_arrows', return_value=['roles'])
-    @patch('coder.wizard.ask_yes_no', return_value=True)
-    @patch('coder.wizard.load_cfg')
-    @patch('coder.wizard.print_header')
-    def test_run_wizard_selective_edit_only_changes_roles(
-        self,
-        print_header_mock,
-        load_cfg_mock,
-        ask_yes_no_mock,
-        choose_many_mock,
-        choose_mock,
-        confirm_mock,
-        install_completion_mock,
-        save_cfg_mock,
-        write_brief_mock,
-        print_agent_table_mock,
-        print_kv_mock,
-    ) -> None:
-        cfg = {
-            'workspace': '/work/demo',
-            'agents': {
-                'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6', 'oauthReady': True, 'available': True},
-                'codex': {'cmd': 'codex', 'model': '', 'oauthReady': True, 'available': True},
-                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1', 'oauthReady': True, 'available': True},
-                'zai': {'cmd': 'codex', 'model': 'glm-4.7', 'oauthReady': True, 'available': True},
-            },
-            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
-            'fallbacks': {'coder': 'zai'},
-        }
-        load_cfg_mock.return_value = cfg
-        choose_mock.side_effect = ['codex', 'zai', 'claude', '-']
-
-        run_wizard(strict=True)
-
-        save_cfg_mock.assert_called_once()
-        saved_cfg = save_cfg_mock.call_args[0][0]
-        self.assertEqual(saved_cfg['workspace'], '/work/demo')
-        self.assertEqual(saved_cfg['roles'], {'boss': 'codex', 'coder': 'zai', 'verifier': 'claude'})
-        self.assertEqual(saved_cfg['fallbacks'], {})
-        self.assertEqual(saved_cfg['agents']['claude']['cmd'], 'claude')
-        self.assertEqual(saved_cfg['agents']['codex']['cmd'], 'codex')
-        self.assertEqual(saved_cfg['agents']['zai']['model'], 'glm-4.7')
-        self.assertEqual(saved_cfg['agents']['minimax']['model'], 'MiniMax-M2.1')
-        choose_many_mock.assert_called_once()
-        confirm_mock.assert_called_once()
+    def test_run_wizard_redirects_to_control_center(self) -> None:
+        """run_wizard is a deprecated stub that redirects to CC setup."""
+        with patch('coder.control_center.setup.run_interactive_setup_wizard') as mock_cc:
+            run_wizard(strict=True)
+            mock_cc.assert_called_once()
 
     @patch('coder.wizard._whiptail_capture', return_value='glm-4.7')
     @patch('coder.wizard.has_whiptail', return_value=True)

@@ -49,7 +49,7 @@ Typische Ursachen:
 
 Gegenmassnahmen:
 - `coder doctor`
-- `coder config --wizard`
+- `coder admin --setup` (Provider neu einrichten)
 - Login oder API-Key neu setzen
 - Modell wechseln
 - pruefen, ob du auf einem `Experimental Path` unterwegs bist
@@ -152,7 +152,7 @@ Hilfreich:
 Sinnvolle Reihenfolge:
 
 1. `coder doctor`
-2. `coder config --wizard`
+2. `coder admin --setup`
 3. `coder update --wizard`
 4. `coder stop`
 5. neuer Testlauf mit `coder code --no-live`

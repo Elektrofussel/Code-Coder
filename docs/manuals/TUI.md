@@ -122,7 +122,7 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 
 ## Projektsteuerung aus der TUI
 
-- `g`: `coder setup --wizard`
+- `g`: AI Control Center Setup (Provider einrichten)
 - `i`: `coder init --wizard`
 - `w`: startet den kompletten `coder code`-Lauf im Hintergrund
 - `W`: startet `coder code --warmup`
@@ -134,7 +134,7 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `e`: startet `coder resume`
 - `y`: startet gezielt `coder retry boss|coder|verifier`
 - `l`: startet `coder restart-loop`
-- `c`: `coder config --wizard`
+- `c`: `coder admin --setup` (Config aendern)
 - `u`: `coder update --wizard`
 - `n`: `coder uninstall --wizard`
 
@@ -192,6 +192,19 @@ Moegliche Aktionen:
 Wichtig:
 - Tokens werden in `~/.coder/control_center/secrets.json` gespeichert
 - vor `pull` warnt die TUI bei dirty tree
+
+## Worker-Logs Panel (Parallelmodus)
+
+Im Parallelmodus zeigt die TUI ein zusaetzliches **Worker Logs** Panel.
+Es sammelt die Live-Logs aller aktiven Worker aus dem letzten Run und stellt sie zusammen dar.
+
+Anzeige:
+- Worker-ID als Praefix (`[task-001]`)
+- Fehlerzeilen farbig hervorgehoben
+- Maximal 30 Zeilen (aktuellste zuerst)
+
+Das Panel erscheint nur, wenn ein paralleler Run existiert und Logs vorhanden sind.
+Logs liegen unter `<workspace>/.coder/parallel/runs/<run>/<loop>/*/workspace/.coder/coder_live.log`.
 
 ## Benchmark in der TUI
 

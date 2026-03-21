@@ -275,6 +275,32 @@ def run_setup_wizard(
     return result
 
 
+def _save_parallel_settings(settings: dict) -> None:
+    """Save parallel-coder settings to CC config."""
+    from .registry import CC_CONFIG, ensure_cc_dir
+    ensure_cc_dir()
+    cc_cfg = {}
+    if CC_CONFIG.exists():
+        try:
+            cc_cfg = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    cc_cfg["parallel"] = settings
+    CC_CONFIG.write_text(json.dumps(cc_cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _load_parallel_settings() -> dict:
+    """Load parallel-coder settings from CC config."""
+    from .registry import CC_CONFIG
+    if CC_CONFIG.exists():
+        try:
+            cc_cfg = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+            return cc_cfg.get("parallel", {})
+        except Exception:
+            pass
+    return {}
+
+
 def _oauth_login_commands(provider_id: str) -> dict:
     """Return CLI login commands and probe commands for OAuth providers."""
     commands = {
@@ -365,7 +391,7 @@ def _run_oauth_login(console, provider_id: str) -> bool:
         console.print(f"[green]Login erfolgreich verifiziert.[/green]")
     else:
         console.print(f"[yellow]Login-Probe fehlgeschlagen (rc={rc}): {probe_out[:200]}[/yellow]")
-        console.print("[dim]Du kannst den Login spaeter mit 'coder setup --wizard' oder 'coder doctor --fix' nachholen.[/dim]")
+        console.print("[dim]Du kannst den Login spaeter mit 'coder admin --setup' oder 'coder doctor --fix' nachholen.[/dim]")
 
     return probe_ok
 
@@ -467,7 +493,7 @@ def run_interactive_setup_wizard() -> dict:
         if Confirm.ask("OAuth-Login jetzt starten?", default=True):
             oauth_ok = _run_oauth_login(console, selected_provider_id)
         else:
-            console.print("[dim]Login uebersprungen. Spaeter nachholen mit: coder setup --wizard[/dim]")
+            console.print("[dim]Login uebersprungen. Spaeter nachholen mit: coder admin --setup[/dim]")
 
     elif supports_api_key:
         # API-Key only (MiniMax, z.ai, Kimi, Gemini, Grok)
@@ -513,11 +539,31 @@ def run_interactive_setup_wizard() -> dict:
     default_model = default_models.get(selected_provider_id, "claude-opus-4-6")
     model = Prompt.ask("Modell", default=default_model)
 
+    # Parallel-Coder settings (only ask after all providers are configured)
+    parallel_settings = None
+    if agent_role == "coder":
+        console.print("\n[bold yellow]Parallel-Coder Einstellungen:[/bold yellow]")
+        if Confirm.ask("Parallel-Coder Modus aktivieren?", default=False):
+            max_workers = int(Prompt.ask("Max parallele Coder", default="2"))
+            max_workers = max(1, min(5, max_workers))
+            backlog = int(Prompt.ask("Verifier Backlog Schwellwert", default="2"))
+            backlog = max(1, backlog)
+            parallel_settings = {
+                "enabled": True,
+                "maxWorkers": max_workers,
+                "verifierBacklogThreshold": backlog,
+            }
+            console.print(f"  [green]Parallel: {max_workers} Worker, Backlog-Schwelle: {backlog}[/green]")
+        else:
+            parallel_settings = {"enabled": False}
+
     # Show summary
     console.print("\n[bold cyan]Zusammenfassung:[/bold cyan]")
     console.print(f"  Provider:     [green]{selected_provider_id}[/green]")
     console.print(f"  Subscription: [green]{subscription_name}[/green]")
     console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model})")
+    if parallel_settings and parallel_settings.get("enabled"):
+        console.print(f"  Parallel:     [green]{parallel_settings['maxWorkers']} Worker[/green]")
     if oauth_ok:
         cred_display = "[green]OAuth-Login erfolgreich[/green]"
     elif api_key:
@@ -531,7 +577,7 @@ def run_interactive_setup_wizard() -> dict:
             "\n[yellow]Warnung: Kein Credential gesetzt.[/yellow] "
             "Das Control Center wird initialisiert, aber ohne gueltige Zugangsdaten "
             "koennen keine Provider-Requests ausgefuehrt werden.\n"
-            "Spaeter nachholen mit: [cyan]coder setup --wizard[/cyan] oder [cyan]coder admin[/cyan]"
+            "Spaeter nachholen mit: [cyan]coder admin --setup[/cyan] oder [cyan]coder admin[/cyan]"
         )
 
     confirmed = Confirm.ask("\nSetup durchführen?", default=True)
@@ -576,6 +622,20 @@ def run_interactive_setup_wizard() -> dict:
             console.print("[green]API-Key gespeichert und verschluesselt.[/green]")
     else:
         console.print(f"[red]Setup fehlgeschlagen: {result.get('errors', [])}[/red]")
+
+    # Save parallel settings if configured
+    if result.get("success") and parallel_settings:
+        result["parallel_settings"] = parallel_settings
+        _save_parallel_settings(parallel_settings)
+
+    # Sync CC data to main coder config
+    if result.get("success"):
+        try:
+            from .bridge import sync_cc_to_config
+            sync_cc_to_config()
+            console.print("[dim]Config synchronisiert.[/dim]")
+        except Exception as exc:
+            console.print(f"[yellow]Config-Sync Warnung: {exc}[/yellow]")
 
     # Offer to set up additional providers
     if result.get("success"):

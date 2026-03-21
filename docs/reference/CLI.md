@@ -14,23 +14,23 @@ coder completion bash
 
 ## Setup und Konfiguration
 
-### `coder setup --wizard`
+### `coder admin` (AI Control Center)
 
-Richtet den globalen Coder-Stand ein:
-- Agenten
-- Logins
-- API-Keys
-- Modelle
-- Rollen
-- Fallback
+Das Control Center ist die **einzige** Schicht fuer Provider-Verwaltung.
+Ohne eingerichtetes CC koennen `coder code` und `coder run` nicht starten.
 
-### `coder config --wizard`
+```bash
+coder admin              # CC TUI oeffnen
+coder admin --setup      # Setup-Wizard direkt starten
+```
 
-Aendert eine vorhandene Konfiguration:
-- Agenten aktivieren oder entfernen
-- Modelle wechseln
-- Rollen aendern
-- Logins/API-Keys aktualisieren
+Der Setup-Wizard fuehrt durch:
+- Provider waehlen und authentifizieren (OAuth oder API-Key)
+- Subscription und Agent konfigurieren
+- Rollen zuweisen (boss/coder/verifier/fallback)
+- Parallel-Coder optional einrichten
+
+`coder setup --wizard` und `coder config --wizard` leiten auf `coder admin --setup` weiter.
 
 ### `coder config --export`
 
@@ -272,10 +272,10 @@ Gefuehrte Deinstallation oder selektiver Rueckbau.
 ## Typische Kurzablauf-Kette
 
 ```bash
-coder setup --wizard
-coder init Projekt.md --no-live
-coder code --max-loops 3 --no-live
-coder doctor
+coder admin --setup                    # CC einrichten (Provider, Rollen, Parallel)
+coder init Projekt.md --no-live        # Workspace initialisieren
+coder code --max-loops 3 --no-live     # Boss-Coder-Verifier-Loop starten
+coder doctor                           # Diagnose
 ```
 
 ## Weitere Handbuecher

@@ -5500,18 +5500,20 @@ def run(
     runtime_action_note: str = '',
     dry_run: bool = False,
 ) -> None:
-    # Code-Coder 2.0: Control Center Setup-Pflicht
+    # Code-Coder 2.0: Control Center ist die einzige Provider-Management-Schicht
     try:
-        from .control_center.registry import is_control_center_initialized
-        from .control_center.setup import check_and_run_setup
-        if not is_control_center_initialized():
-            check_and_run_setup()
+        from .control_center.bridge import ensure_cc_or_fail
+        ensure_cc_or_fail()
+    except SystemExit:
+        raise
+    except ImportError:
+        pass
     except Exception:
         pass
 
     cfg = load_cfg()
     if not cfg:
-        raise SystemExit('Bitte zuerst: coder setup --wizard')
+        raise SystemExit('Bitte zuerst: coder admin  (AI Control Center einrichten)')
 
     project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     if not project_root.exists():
@@ -6486,8 +6488,8 @@ def main() -> None:
     p = build_parser()
     a = p.parse_args()
     if a.cmd == 'setup' and a.wizard:
-        from .wizard import run_wizard
-        run_wizard(strict=not a.no_strict); return
+        from .control_center.setup import run_interactive_setup_wizard
+        run_interactive_setup_wizard(); return
     if a.cmd == 'init':
         if a.wizard:
             from .wizard import run_init_wizard
@@ -6516,8 +6518,8 @@ def main() -> None:
             print('Secrets importiert.' if imported_secrets else 'Secrets unverändert.')
             return
         if a.wizard:
-            from .wizard import run_config_wizard
-            run_config_wizard(strict=not a.no_strict); return
+            from .control_center.setup import run_interactive_setup_wizard
+            run_interactive_setup_wizard(); return
         raise SystemExit('Bitte `coder config --wizard`, `coder config --export ...` oder `coder config --import ...` verwenden')
     if a.cmd == 'run':
         run(

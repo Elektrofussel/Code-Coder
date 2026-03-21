@@ -133,7 +133,7 @@ Der Boss-Review wird nach dem Verifier-Aufruf ausgeführt.
 
 1. **Prüfe die Konfiguration:**
    ```bash
-   coder config --wizard
+   coder admin --setup
    # → Parallel-Coder Pool
    ```
 

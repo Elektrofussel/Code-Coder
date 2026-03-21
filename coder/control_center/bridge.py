@@ -1,0 +1,208 @@
+"""Bridge between Control Center and main coder config.
+
+Syncs CC provider/agent/credential data into ~/.coder/config.json
+so the existing orchestrator can consume it seamlessly.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+from .registry import (
+    AgentRegistry,
+    ProviderRegistry,
+    SubscriptionRegistry,
+    is_control_center_initialized,
+)
+from .setup import SystemMode, get_system_mode, is_agent_execution_allowed
+
+# Mapping: CC provider ID -> main config agent name
+_PROVIDER_TO_AGENT = {
+    "anthropic": "claude",
+    "openai": "codex",
+    "minimax": "minimax",
+    "zai": "zai",
+    "kimi": "kimi",
+    "gemini": "gemini",
+    "grok": "grok",
+}
+
+# Mapping: CC AgentRole -> main config role key
+_ROLE_MAP = {
+    "boss": "boss",
+    "coder": "coder",
+    "verifier": "verifier",
+    "fallback": "fallback",
+}
+
+# Default commands per agent name in main config
+_AGENT_CMDS = {
+    "claude": "claude",
+    "codex": "codex",
+    "minimax": "claude",
+    "zai": "claude",
+    "kimi": "claude",
+    "gemini": "claude",
+    "grok": "claude",
+}
+
+
+def cc_provider_to_agent_name(provider_id: str) -> str:
+    """Map a CC provider ID to the main config agent name."""
+    return _PROVIDER_TO_AGENT.get(provider_id, provider_id)
+
+
+def sync_cc_to_config() -> dict:
+    """Sync Control Center state into main coder config.
+
+    Reads CC registries and produces the agents/roles/fallbacks
+    structure that the main orchestrator expects in config.json.
+
+    Returns the updated config dict (also saved to disk).
+    """
+    from ..config import load_cfg, save_cfg
+    from ..provider_matrix import agent_default_cmd, agent_default_model, AGENT_CATALOG
+
+    cfg = load_cfg()
+
+    if not is_control_center_initialized():
+        return cfg
+
+    pr = ProviderRegistry()
+    sr = SubscriptionRegistry()
+    ar = AgentRegistry()
+
+    cc_agents = ar.list_all()
+    cc_providers = {p.id: p for p in pr.list_all()}
+
+    if not cc_agents:
+        return cfg
+
+    agents = cfg.get("agents", {})
+    roles = cfg.get("roles", {})
+    fallbacks = cfg.get("fallbacks", {})
+
+    # Track which roles we've assigned from CC
+    role_assigned = {}
+
+    for cc_agent in cc_agents:
+        if not cc_agent.enabled:
+            continue
+
+        provider_id = cc_agent.preferred_provider_id
+        agent_name = cc_provider_to_agent_name(provider_id)
+
+        # Build agent entry in main config format
+        if agent_name in AGENT_CATALOG:
+            cmd = agent_default_cmd(agent_name)
+            model = cc_agent.model or agent_default_model(agent_name)
+        else:
+            cmd = _AGENT_CMDS.get(agent_name, "claude")
+            model = cc_agent.model or ""
+
+        # Determine auth method from CC provider
+        provider = cc_providers.get(provider_id)
+        auth_types = []
+        if provider:
+            auth_types = [a.value for a in provider.auth_types]
+
+        if "oauth" in auth_types or "device_auth" in auth_types:
+            auth_method = {"kind": "oauth_or_device_code"}
+        elif "api_key" in auth_types:
+            auth_method = {"kind": "claude_provider_baseurl" if agent_name == "minimax" else "openai_compatible_provider"}
+        else:
+            auth_method = {}
+
+        agent_entry = agents.get(agent_name, {})
+        agent_entry["cmd"] = cmd
+        agent_entry["model"] = model
+        agent_entry["authMethod"] = auth_method
+        if provider and provider.api_base_url:
+            agent_entry["baseUrl"] = provider.api_base_url
+        agent_entry["_cc_managed"] = True
+        agents[agent_name] = agent_entry
+
+        # Assign role
+        role_key = _ROLE_MAP.get(cc_agent.role.value, "")
+        if role_key and role_key != "fallback":
+            priority = cc_agent.priority
+            existing_priority = role_assigned.get(role_key, -1)
+            if priority > existing_priority:
+                roles[role_key] = agent_name
+                role_assigned[role_key] = priority
+        elif role_key == "fallback":
+            fallbacks["coder"] = agent_name
+
+    cfg["agents"] = agents
+    cfg["roles"] = roles
+    cfg["fallbacks"] = fallbacks
+
+    # Sync parallel-coder settings from CC
+    try:
+        from .setup import _load_parallel_settings
+        cc_parallel = _load_parallel_settings()
+        if cc_parallel:
+            existing_parallel = cfg.get("parallel", {})
+            # CC settings override: enabled, maxWorkers, verifierBacklogThreshold
+            if "enabled" in cc_parallel:
+                existing_parallel["enabled"] = cc_parallel["enabled"]
+            if "maxWorkers" in cc_parallel:
+                existing_parallel["maxWorkers"] = cc_parallel["maxWorkers"]
+            if "verifierBacklogThreshold" in cc_parallel:
+                existing_parallel["verifierBacklogThreshold"] = cc_parallel["verifierBacklogThreshold"]
+            # Build worker pool from CC coder agents if parallel is enabled
+            if cc_parallel.get("enabled"):
+                coder_agents = [
+                    a for a in cc_agents
+                    if a.enabled and a.role.value == "coder"
+                ]
+                if coder_agents:
+                    workers = []
+                    for ca in coder_agents:
+                        agent_name = cc_provider_to_agent_name(ca.preferred_provider_id)
+                        workers.append({"agent": agent_name, "count": 1})
+                    existing_parallel["workers"] = workers
+            cfg["parallel"] = existing_parallel
+    except Exception as exc:
+        logger.debug("CC parallel config sync failed: %s", exc)
+
+    cfg["_cc_synced"] = True
+
+    save_cfg(cfg)
+    return cfg
+
+
+def ensure_cc_or_fail() -> None:
+    """Check that CC is initialized and in READY mode, or raise SystemExit.
+
+    Called before coder code/run to enforce the CC-first architecture.
+    """
+    if not is_control_center_initialized():
+        raise SystemExit(
+            "AI Control Center nicht eingerichtet.\n"
+            "Bitte zuerst: coder admin  (oder: coder setup --wizard)\n"
+            "Das Control Center muss eingerichtet sein, bevor coder code/run gestartet werden kann."
+        )
+
+    mode = get_system_mode()
+    if mode == SystemMode.BLOCKED:
+        raise SystemExit(
+            "AI Control Center ist blockiert (fehlende Provider/Subscriptions/Agents).\n"
+            "Bitte einrichten: coder admin"
+        )
+
+    if mode == SystemMode.DEGRADED:
+        import sys
+        print(
+            "WARNUNG: AI Control Center im DEGRADED-Modus "
+            "(Credentials fehlen oder ungueltig).\n"
+            "Ausfuehrung wird versucht, kann aber fehlschlagen.\n"
+            "Zur Behebung: coder admin --setup",
+            file=sys.stderr,
+        )
+
+    # Sync CC data to main config
+    sync_cc_to_config()

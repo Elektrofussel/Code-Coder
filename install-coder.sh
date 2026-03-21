@@ -71,7 +71,7 @@ $SUDO chmod +x "$INSTALL_DIR/coder.sh"
 if [ "${EUID}" -eq 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
   export APT_LISTCHANGES_FRONTEND=none
-  (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich bash-completion) >/dev/null 2>&1 || true
+  (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich python3-cryptography bash-completion) >/dev/null 2>&1 || true
 fi
 
 # Install or update Claude Code
@@ -141,4 +141,4 @@ if [ -n "${COMPLETION_SCRIPT:-}" ]; then
   echo "- bash completion: installed (open a new shell or run: eval \"\$(coder completion bash)\")"
   echo "- bashrc hook: $BASHRC_TARGET"
 fi
-echo "Try: coder setup --wizard"
+echo "Try: coder admin   (AI Control Center einrichten)"

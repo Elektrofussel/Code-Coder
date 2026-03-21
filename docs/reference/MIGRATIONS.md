@@ -40,7 +40,7 @@ coder doctor
 
 ```bash
 coder update --wizard
-coder config --wizard
+coder admin --setup
 ```
 
 ### Vorher sichern
@@ -90,5 +90,5 @@ Ein manueller Eingriff ist sinnvoll, wenn:
 Dann:
 
 ```bash
-coder config --wizard
+coder admin --setup
 ```

@@ -1331,16 +1331,15 @@ def _help_panel() -> Panel:
     txt.append('- Seite 3: 1 Dateien 2 Diff/History 3 Artefakte 0 all\n')
     txt.append('- Seite 2: k aelter, j neuer, [ page-up, ] page-down, f follow\n')
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
-    txt.append('- g setup  i init  c config  u update  n uninstall\n')
+    txt.append('- g CC-setup  i init  c config  u update  n uninstall\n')
     txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
     txt.append('- d doctor  s status  G git menu  z agent-status  Z dashboard  V version\n')
-    txt.append('- q quit  r refresh  h help  t theme  v human/raw\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
-    txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert\n', style='dim')
+    txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert (chmod 600)\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
 
 
@@ -1817,7 +1816,7 @@ def _run_git_action(live, fd: int, old, project_root: Path, action: str) -> tupl
 def _actions_panel() -> Panel:
     txt = Text()
     txt.append('Project Actions\n', style='bold cyan')
-    txt.append('[g] setup wizard  [i] init wizard  [w] code run (voller Loop)\n')
+    txt.append('[g] control center setup  [i] init wizard  [w] code run (voller Loop)\n')
     txt.append('[B] benchmark quick  [F] benchmark full\n')
     txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
     txt.append('[P] pause request  [E] auto-recover  [e] resume safe point\n')

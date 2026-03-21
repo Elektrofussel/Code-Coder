@@ -365,7 +365,20 @@ def _make_dashboard_panel(data: dict) -> Panel:
         store = get_credential_store()
         creds = store.list_all()
         cred_set = sum(1 for c in creds if c.is_set())
-        content.append(f"Credentials: {cred_set}/{len(creds)} gesetzt\n", style="white")
+        content.append(f"Credentials:  {cred_set}/{len(creds)} gesetzt\n", style="white")
+    except Exception:
+        pass
+
+    # Parallel-Coder status
+    try:
+        from .setup import _load_parallel_settings
+        p_cfg = _load_parallel_settings()
+        if p_cfg.get("enabled"):
+            max_w = p_cfg.get("maxWorkers", 1)
+            backlog = p_cfg.get("verifierBacklogThreshold", 2)
+            content.append(f"Parallel:     [green]Aktiv[/green] ({max_w} Worker, Backlog: {backlog})\n")
+        else:
+            content.append("Parallel:     [dim]Deaktiviert[/dim]\n")
     except Exception:
         pass
 

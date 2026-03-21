@@ -47,6 +47,15 @@ Wenn du gezielt Kommandos nachschlagen willst:
 
 - [Troubleshooting](manuals/TROUBLESHOOTING.md)
   Sammelstelle fuer typische Fehlerbilder, Diagnosen und Gegenmassnahmen.
+- [API-Referenz und Troubleshooting](API_TROUBLESHOOTING.md)
+  JSON-Schemata (Boss-Dispatch, Verifier-Report) und API-spezifische Fehlerbilder.
+
+### Roadmap
+
+- [Phase 1 M1 Supervisor](roadmap/PHASE_1_M1_SUPERVISOR.md)
+  Supervisor-Architektur und Recover/Resume/Retry-Design.
+- [Multi-Root Contexts](roadmap/FUTURE_MULTIROOT_CONTEXTS.md)
+  Geplante Multi-Workspace-Unterstuetzung.
 
 ### Referenz
 

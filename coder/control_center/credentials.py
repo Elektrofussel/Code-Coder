@@ -243,8 +243,8 @@ class CredentialStore:
                 },
                 source="credentials",
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Audit log for credential event failed: %s", exc)
 
     def create_secret(self, name: str, secret_value: str, credential_type: CredentialType = CredentialType.API_KEY,
                       subscription_id: str = "", provider_id: str = "", notes: str = "") -> Credential:
@@ -502,8 +502,8 @@ def _validate_gemini(api_key: str) -> dict:
     """Validate Gemini API key with a models list call."""
     try:
         status, data = _http_request(
-            f"https://generativelanguage.googleapis.com/v1/models?key={api_key}",
-            headers={},
+            "https://generativelanguage.googleapis.com/v1/models",
+            headers={"x-goog-api-key": api_key},
         )
         if status == 200:
             return {"status": CredentialStatus.VALID, "error": ""}

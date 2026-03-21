@@ -87,6 +87,11 @@ from .routing import (
     RoutingEngine,
     get_routing_engine,
 )
+from .bridge import (
+    ensure_cc_or_fail,
+    sync_cc_to_config,
+    cc_provider_to_agent_name,
+)
 from .quota import (
     convert_to_local_time,
     convert_to_utc,
@@ -162,6 +167,10 @@ __all__ = [
     "RoutingDecision",
     "RoutingEngine",
     "get_routing_engine",
+    # Bridge
+    "ensure_cc_or_fail",
+    "sync_cc_to_config",
+    "cc_provider_to_agent_name",
     # Timezone helpers
     "convert_to_local_time",
     "convert_to_utc",

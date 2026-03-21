@@ -48,25 +48,28 @@ Danach ist das Control Center einsatzbereit. Die TUI zeigt Dashboard, Provider, 
 
 ---
 
-## 4. Globales Setup
+## 4. Provider-Setup ueber das AI Control Center (Pflicht)
 
-Richte Boss, Coder, Verifier und optionale Provider einmal global ein:
+Alle Provider werden ausschliesslich ueber das AI Control Center eingerichtet:
 
 ```bash
-coder setup --wizard
+coder admin              # CC TUI oeffnen
+coder admin --setup      # Setup-Wizard direkt starten
 ```
 
-Im Setup-Wizard konfigurierst du:
-- Agent-Logins
-- API-Keys
-- Modelle
-- Rollen
-- optional einen Fallback-Coder
+Der Wizard fuehrt durch:
+- Provider waehlen (Anthropic/Claude, OpenAI/ChatGPT, MiniMax, z.ai, ...)
+- OAuth-Login (Claude Pro, ChatGPT Plus) oder API-Key eingeben
+- Agent-Rolle und Modell festlegen
+- Weitere Provider hinzufuegen
 
-Wenn du spaeter etwas aendern willst:
+Das Control Center ist die einzige Schicht fuer Provider-Verwaltung.
+Ohne eingerichtetes Control Center koennen `coder code` und `coder run` nicht starten.
+
+Wenn du spaeter Provider aendern oder hinzufuegen willst:
 
 ```bash
-coder config --wizard
+coder admin --setup
 ```
 
 ## 5. Projekt vorbereiten
@@ -201,7 +204,7 @@ Ohne `--no-live` kann zusaetzlich eine Boss-Live-Session ueber `tmux` genutzt we
 ## 11. Empfohlener sicherer Erstlauf
 
 ```bash
-coder setup --wizard
+coder admin              # Control Center einrichten (Provider, Credentials)
 coder init Projekt.md --no-live
 coder code --max-loops 2 --no-live
 coder doctor

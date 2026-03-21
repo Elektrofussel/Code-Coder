@@ -5,168 +5,97 @@ Sie helfen bei Setup, Projektstart, Anpassung und Wartung.
 
 ## Uebersicht
 
-- `coder admin` / `coder control --setup` – AI Control Center Setup-Wizard (2.0 – Pflicht beim ersten Start)
-- `coder setup --wizard`
-- `coder init --wizard`
-- `coder config --wizard`
-- `coder update --wizard`
-- `coder uninstall --wizard`
+| Befehl | Zweck |
+|--------|-------|
+| `coder admin` | AI Control Center — Provider, Credentials, Rollen (Pflicht) |
+| `coder setup --wizard` | Alias fuer CC-Setup (leitet auf `coder admin` weiter) |
+| `coder config --wizard` | Alias fuer CC-Setup (leitet auf `coder admin` weiter) |
+| `coder init --wizard` | Gefuehrte Projektinitialisierung |
+| `coder update --wizard` | Repo, Workspace oder Agent-CLIs aktualisieren |
+| `coder uninstall --wizard` | Kontrollierte Deinstallation |
 
-## AI Control Center Setup-Wizard (2.0)
+## AI Control Center Setup (Pflicht)
 
 ```bash
-coder admin       # interaktive Control Center TUI (startet Wizard wenn nötig)
-coder control --setup    # Setup direkt starten
+coder admin          # CC TUI oeffnen (startet Wizard wenn noetig)
+coder admin --setup  # Setup-Wizard direkt starten
+coder setup --wizard # leitet auf CC-Setup weiter
 ```
 
-Der Control Center Setup-Wizard ist der **erste Pflicht-Schritt** in Code-Coder 2.0.
-Er wird automatisch ausgelöst, wenn `coder code` oder `coder run` gestartet wird und kein Control Center initialisiert ist.
+Das Control Center ist die **einzige** Schicht fuer Provider-Verwaltung.
+Ohne eingerichtetes CC koennen `coder code` und `coder run` nicht starten.
 
-Der Wizard erstellt mindestens:
+Der Wizard fuehrt durch:
 
-**Schritt 1 – Provider wählen:**
-Auswahl aus der eingebauten Provider-Registry (Anthropic/Claude, OpenAI, MiniMax, z.ai/GLM, Kimi, Gemini, Grok).
+1. **Provider waehlen** — Anthropic/Claude, OpenAI/ChatGPT, MiniMax, z.ai, Kimi, Gemini, Grok
+2. **Authentifizierung** — OAuth-Login (Claude Pro, ChatGPT Plus) oder API-Key
+3. **Subscription anlegen** — Name der Subscription (Standard: `default`)
+4. **Agent konfigurieren** — Name, Rolle (boss/coder/verifier/fallback), Modell
+5. **Parallel-Coder** — Optional: Worker-Anzahl und Backlog-Schwellwert
+6. **Bestaetigung** — Zusammenfassung mit expliziter Bestaetigung
 
-**Schritt 2 – Subscription anlegen:**
-Name der Subscription (Standard: `default`). Verknüpft mit dem gewählten Provider.
-
-**Schritt 3 – Agent konfigurieren:**
-Name, Rolle (boss/coder/verifier/fallback) und Modell.
-
-**Schritt 4 – Bestätigung:**
-Zusammenfassung aller Einstellungen mit expliziter Bestätigung vor dem Speichern.
-
-Nach erfolgreichem Abschluss wird das Control Center als initialisiert markiert und alle Default-Policies werden angelegt.
-
-## setup --wizard
-
-Zweck:
-- Erstinstallation oder Pflege der globalen Coder-Konfiguration
-
-Der Setup-Wizard kann:
-- Basis-Tools pruefen
-- Agent-CLIs pruefen oder installieren
-- Logins und API-Keys einsammeln
-- Modelle waehlen
-- Rollen und Fallback setzen
-- bestehende Setups erkennen und gezielt editieren
-
-Bei bestehender Konfiguration:
-- fragt der Wizard, ob bestehende Einstellungen bearbeitet werden sollen
-- du markierst per Pfeiltasten, Leertaste und Enter nur die Bereiche, die angepasst werden sollen
-
-Typische Bereiche:
-- Workspace
-- Claude
-- Codex
-- MiniMax
-- z.ai
-- OpenRouter / Kimi / Grok / Gemini
-- Rollen und Fallback
+Nach Abschluss:
+- Control Center wird als initialisiert markiert
+- Default-Policies werden angelegt
+- Config wird automatisch synchronisiert (`sync_cc_to_config`)
+- Weitere Provider koennen sofort hinzugefuegt werden
 
 ## init --wizard
 
-Zweck:
-- gefuehrte Projektinitialisierung
+```bash
+coder init --wizard
+```
 
-Der Wizard hilft bei:
+Gefuehrte Projektinitialisierung:
 - Auswahl der `Projekt.md`
 - Wahl von Live- oder `--no-live`
-- Initialisierung des echten Workspaces
+- Parallel-Coder-Konfiguration
+- Initialisierung des Workspaces
 
-Wichtig:
-- Das Verzeichnis deiner `Projekt.md` ist der Workspace.
-- `init` baut also direkt in deinem Projektordner auf.
-
-## config --wizard
-
-Zweck:
-- vorhandene Agenten und Rollen spaeter aendern
-
-Moeglich:
-- Agent aktivieren oder deaktivieren
-- Login erneuern
-- API-Key neu setzen
-- Modelle wechseln
-- Rollen aendern
-- Fallback aendern
-- Support-Pfad bewusst zwischen `Stable Path`, `Advanced Path` und `Experimental Path` bewerten
-
-Beispiele:
-- `z.ai` nachtraeglich einrichten
-- `MiniMax-M2.1` auf `MiniMax-M2.5` wechseln
-- `glm-5` auf `glm-4.7` aendern
-- `openrouter` als experimentellen Verifier einrichten
+Das Verzeichnis der `Projekt.md` wird zum Workspace.
 
 ## update --wizard
 
-Zweck:
-- Repo, Workspace oder Agent-CLIs aktualisieren
+```bash
+coder update --wizard
+```
 
-Typische Modi:
-- `workspace`
-- `coder`
-- `agents`
-- `all`
-
-Nutze diesen Wizard, wenn:
-- du neue Repo-Aenderungen ziehen willst
-- Agent-CLIs aktualisiert werden muessen
-- du einen gefuehrten Update-Lauf willst
+Aktualisiert wahlweise:
+- `workspace` — Projektdateien auffrischen
+- `coder` — Repo-Update (git fetch + merge)
+- `agents` — Agent-CLIs aktualisieren (npm install)
+- `all` — alles zusammen
 
 ## uninstall --wizard
 
-Zweck:
-- kontrollierte Deinstallation oder Rueckbau
+```bash
+coder uninstall --wizard
+```
 
-Moeglich:
-- einzelne Agenten entfernen
-- Config entfernen
-- Secrets entfernen
-- State/Logs entfernen
+Kontrollierte Deinstallation:
+- Einzelne Agenten entfernen
+- Config, Secrets, State/Logs entfernen
 - Workspace entfernen
-- globale CLIs entfernen
+- Bash-Completion entfernen
+- Globale CLIs entfernen
 
-Wichtig:
-- der Wizard zeigt vor destruktiven Schritten eine Vorschau
-- kritische Pfade wie `/`, `/root`, Home und Repo-Root sind geschuetzt
-
-## Modellauswahl
-
-Fuer `MiniMax` und `z.ai` gibt es einen Modellpicker.
-Die Auswahl erfolgt ueber:
-- Pfeiltasten
-- Leertaste bei Mehrfachauswahl, falls angeboten
-- Enter zum Bestaetigen
-
-Modelltests:
-- `MiniMax` kann direkt getestet werden
-- `z.ai` kann direkt getestet werden
-- bei `glm-5` und fehlender Providerfreigabe wird `glm-4.7` vorgeschlagen
-
-## Rollenregeln
-
-Die Wizard-Validierung ist capability-basiert.
-Fuer `v2.0.0` gilt:
-- Boss-capable: aktuell `claude`, `codex`
-- Coder-capable: `codex`, `claude`, `z.ai`, `openrouter`, `kimi`, `grok`, `gemini`
-- Verifier-capable: `minimax`, `claude`, `openrouter`, `kimi`, `grok`, `gemini`
-
-Zusätzlich:
-- die Support-Matrix stuft Kombinationen als `Stable Path`, `Advanced Path` oder `Experimental Path` ein
-- die Preview zeigt diese Einstufung vor dem Speichern
-- alle drei Rollen duerfen nicht identisch sein
+Schutz:
+- Vorschau vor destruktiven Schritten
+- Geschuetzte Pfade: `/`, `/root`, Home, Repo-Root
 
 ## Wann welcher Wizard?
 
-- erstes Setup: `setup --wizard`
-- neues Projekt anlegen: `init --wizard`
-- spaetere Anpassungen: `config --wizard`
-- Wartung und Aktualisierung: `update --wizard`
-- Rueckbau oder Aufraeumen: `uninstall --wizard`
+| Situation | Befehl |
+|-----------|--------|
+| Ersteinrichtung | `coder admin` |
+| Provider hinzufuegen/aendern | `coder admin --setup` |
+| Neues Projekt anlegen | `coder init --wizard` |
+| Repo/CLIs aktualisieren | `coder update --wizard` |
+| Deinstallation/Aufraumen | `coder uninstall --wizard` |
 
 ## Verwandte Doku
 
 - [Erste Schritte](GETTING_STARTED.md)
+- [TUI-Handbuch](TUI.md)
 - [Betrieb und Alltag](OPERATIONS.md)
 - [CLI-Referenz](../reference/CLI.md)
