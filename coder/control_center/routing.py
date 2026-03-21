@@ -77,10 +77,10 @@ class RoutingEngine:
     ) -> RoutingDecision | None:
         """Select the best agent for *role*.
 
-        Returns None when no suitable agent is available or when the
-        system is not in READY mode (DEGRADED/BLOCKED block execution).
+        Returns None when no suitable agent is available or the system is BLOCKED.
+        DEGRADED mode allows routing with warnings.
         """
-        # SystemMode gate: only READY allows agent execution
+        # SystemMode gate: BLOCKED prevents execution
         from .setup import is_agent_execution_allowed
         if not is_agent_execution_allowed():
             return None

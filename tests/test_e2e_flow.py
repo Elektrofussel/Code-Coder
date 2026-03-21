@@ -129,7 +129,8 @@ class EndToEndFlowTest(TestCase):
                     })
                 raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
 
-            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+            with patch('coder.orchestrator._ensure_cc_gate'), \
+                patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
                 patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
                 patch('coder.orchestrator.set_state'), \
                 patch('coder.orchestrator.append_log'), \
@@ -244,7 +245,8 @@ class EndToEndFlowTest(TestCase):
                     })
                 raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
 
-            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+            with patch('coder.orchestrator._ensure_cc_gate'), \
+                patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
                 patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
                 patch('coder.orchestrator.set_state'), \
                 patch('coder.orchestrator.append_log'), \
@@ -335,7 +337,8 @@ class EndToEndFlowTest(TestCase):
                     })
                 raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
 
-            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+            with patch('coder.orchestrator._ensure_cc_gate'), \
+                patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
                 patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
                 patch('coder.orchestrator.set_state'), \
                 patch('coder.orchestrator.append_log'), \
@@ -412,7 +415,8 @@ class EndToEndFlowTest(TestCase):
                     })
                 raise AssertionError(f'Unexpected prompt:\n{text[:400]}')
 
-            with patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
+            with patch('coder.orchestrator._ensure_cc_gate'), \
+                patch('coder.orchestrator.load_cfg', side_effect=lambda: cfg), \
                 patch('coder.orchestrator.save_cfg', side_effect=lambda new_cfg: cfg.update(new_cfg)), \
                 patch('coder.orchestrator.set_state'), \
                 patch('coder.orchestrator.append_log'), \

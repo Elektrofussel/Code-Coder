@@ -85,8 +85,8 @@ def sync_cc_to_config() -> dict:
     roles = cfg.get("roles", {})
     fallbacks = cfg.get("fallbacks", {})
 
-    # Track which roles we've assigned from CC
-    role_assigned = {}
+    # Track which roles we've assigned from CC (lower priority number = primary)
+    role_assigned: dict[str, int] = {}
 
     for cc_agent in cc_agents:
         if not cc_agent.enabled:
@@ -125,12 +125,12 @@ def sync_cc_to_config() -> dict:
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 
-        # Assign role
+        # Assign role (lower priority number = primary, matching Registry/Routing)
         role_key = _ROLE_MAP.get(cc_agent.role.value, "")
         if role_key and role_key != "fallback":
             priority = cc_agent.priority
-            existing_priority = role_assigned.get(role_key, -1)
-            if priority > existing_priority:
+            existing_priority = role_assigned.get(role_key, float('inf'))
+            if priority < existing_priority:
                 roles[role_key] = agent_name
                 role_assigned[role_key] = priority
         elif role_key == "fallback":

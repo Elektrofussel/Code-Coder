@@ -5542,6 +5542,17 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
         open_boss_live(cfg, project_root, mode='init', attach=True)
 
 
+def _ensure_cc_gate() -> None:
+    """Check CC initialization before run(). Extracted for testability."""
+    try:
+        from .control_center.bridge import ensure_cc_or_fail
+        ensure_cc_or_fail()
+    except SystemExit:
+        raise
+    except ImportError:
+        pass
+
+
 def run(
     project_file: str | None,
     max_loops: int = 3,
@@ -5562,15 +5573,7 @@ def run(
     dry_run: bool = False,
 ) -> None:
     # Code-Coder 2.0: Control Center ist die einzige Provider-Management-Schicht
-    try:
-        from .control_center.bridge import ensure_cc_or_fail
-        ensure_cc_or_fail()
-    except SystemExit:
-        raise
-    except ImportError:
-        pass
-    except Exception:
-        pass
+    _ensure_cc_gate()
 
     cfg = load_cfg()
     if not cfg:

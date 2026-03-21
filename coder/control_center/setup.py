@@ -37,7 +37,7 @@ def get_system_mode() -> SystemMode:
 
     READY:    CC initialized + at least one VALID credential (tested)
     DEGRADED: CC initialized but credentials missing, untested, or invalid.
-              In DEGRADED mode only configuration is allowed – no agent execution.
+              Agent execution is allowed with a warning.
     BLOCKED:  CC not initialized or missing required entities.
     """
     if not is_control_center_initialized():
@@ -71,9 +71,10 @@ def get_system_mode() -> SystemMode:
 def is_agent_execution_allowed() -> bool:
     """Check if agent execution is allowed based on SystemMode.
 
-    Only READY mode allows agent execution. DEGRADED allows configuration only.
+    READY and DEGRADED allow execution (DEGRADED with warnings).
+    Only BLOCKED prevents execution entirely.
     """
-    return get_system_mode() == SystemMode.READY
+    return get_system_mode() != SystemMode.BLOCKED
 
 
 def get_mode_restrictions(mode: SystemMode) -> dict:
@@ -157,31 +158,49 @@ def run_setup_wizard(
         message=f"Provider {provider.display_name} added via setup wizard",
     )
 
-    # Create subscription
-    subscription = Subscription(
-        name=subscription_name,
-        provider_id=provider.id,
-        access_type=AccessType.OAUTH if provider.auth_types else AccessType.API_KEY,
-        state=SubscriptionState.CONFIGURED,
-        enabled=True,
-    )
-    subscription = subscription_registry.add(subscription)
+    # Create or reuse subscription for this provider
+    existing_sub = subscription_registry.get_by_name(subscription_name)
+    if existing_sub and existing_sub.provider_id == provider.id:
+        # Reuse and update existing subscription
+        existing_sub.access_type = AccessType.OAUTH if AccessType.OAUTH in provider.auth_types else AccessType.API_KEY
+        existing_sub.state = SubscriptionState.CONFIGURED
+        existing_sub.enabled = True
+        subscription = subscription_registry.update(existing_sub)
+        audit_msg = f"Subscription {subscription.name} updated (reused)"
+        audit_event = EventType.SUBSCRIPTION_UPDATED
+    else:
+        subscription = Subscription(
+            name=subscription_name,
+            provider_id=provider.id,
+            access_type=AccessType.OAUTH if AccessType.OAUTH in provider.auth_types else AccessType.API_KEY,
+            state=SubscriptionState.CONFIGURED,
+            enabled=True,
+        )
+        subscription = subscription_registry.add(subscription)
+        audit_msg = f"Subscription {subscription.name} created"
+        audit_event = EventType.SUBSCRIPTION_ADDED
     result["subscription"] = subscription.to_dict()
 
     audit_logger.log(
-        event_type=EventType.SUBSCRIPTION_ADDED,
+        event_type=audit_event,
         entity_type="subscription",
         entity_id=subscription.id,
         entity_name=subscription.name,
         new_state=subscription.state.value,
-        message=f"Subscription {subscription.name} created",
+        message=audit_msg,
     )
 
-    # Create agent (only if none with this name exists yet)
+    # Create or update agent
     agent_role_enum = AgentRole(agent_role)
     existing_agent = agent_registry.get_by_name(agent_name)
     if existing_agent:
-        agent = existing_agent
+        # Update existing agent to point to current provider/subscription
+        existing_agent.preferred_provider_id = provider.id
+        existing_agent.subscription_id = subscription.id
+        existing_agent.role = agent_role_enum
+        existing_agent.model = model
+        existing_agent.enabled = True
+        agent = agent_registry.add(existing_agent)
     else:
         agent = Agent(
             name=agent_name,
