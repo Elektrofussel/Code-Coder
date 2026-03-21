@@ -692,9 +692,26 @@ install_or_update_repo() {
 
 install_system_dependencies() {
   local packages=(tmux python3-rich python3-cryptography bash-completion)
-  if [ "$INSTALL_CODEX" -eq 1 ]; then
-    packages+=(nodejs npm)
+  local unique_packages=()
+  local package
+  declare -A seen_packages=()
+  if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
+    packages+=(git python3 ca-certificates)
   fi
+  if [ "$INSTALL_CLAUDE" -eq 1 ]; then
+    packages+=(curl ca-certificates)
+  fi
+  if [ "$INSTALL_CODEX" -eq 1 ]; then
+    packages+=(nodejs npm ca-certificates)
+  fi
+
+  for package in "${packages[@]}"; do
+    if [ -z "${seen_packages[$package]:-}" ]; then
+      unique_packages+=("$package")
+      seen_packages["$package"]=1
+    fi
+  done
+  packages=("${unique_packages[@]}")
 
   if [ "$INSTALL_SYSTEM_DEPS" -ne 1 ]; then
     return 0
@@ -858,15 +875,15 @@ main() {
 
   normalize_requested_actions
   validate_requested_actions
-  check_prerequisites
   show_plan
   confirm_plan_if_interactive
+
+  install_system_dependencies
+  check_prerequisites
 
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     install_or_update_repo
   fi
-
-  install_system_dependencies
 
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
     install_or_update_claude

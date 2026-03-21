@@ -72,10 +72,23 @@ class InstallerScriptTest(TestCase):
         result, _ = self._run_installer("--non-interactive", "--dry-run", "--with-codex")
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertIn("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git", result.stdout)
-        self.assertIn("DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash", result.stdout)
-        self.assertIn("DRY-RUN: npm install -g @openai/codex", result.stdout)
-        self.assertIn("DRY-RUN: refresh bash completion via", result.stdout)
+        stdout = result.stdout
+
+        self.assertIn("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install", stdout)
+        self.assertIn(" git ", f" {stdout} ")
+        self.assertIn(" python3 ", f" {stdout} ")
+        self.assertIn(" curl ", f" {stdout} ")
+        self.assertIn(" ca-certificates ", f" {stdout} ")
+        self.assertIn(" nodejs ", f" {stdout} ")
+        self.assertIn(" npm ", f" {stdout} ")
+        self.assertIn("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git", stdout)
+        self.assertIn("DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash", stdout)
+        self.assertIn("DRY-RUN: npm install -g @openai/codex", stdout)
+        self.assertIn("DRY-RUN: refresh bash completion via", stdout)
+        self.assertLess(
+            stdout.index("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install"),
+            stdout.index("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git"),
+        )
 
     def test_agents_only_allows_codex_without_repo_update(self) -> None:
         result, _ = self._run_installer("--non-interactive", "--dry-run", "--agents-only", "--skip-claude", "--with-codex")
