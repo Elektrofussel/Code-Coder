@@ -42,6 +42,8 @@ Wenn du gezielt Kommandos nachschlagen willst:
 
 - [Betrieb und Alltag](manuals/OPERATIONS.md)
   Erklaert Status, Stop, Attach, Doctor, Run-Archive, Export/Import und Updates.
+- [Parallel-Session-Sharing](parallel-session-sharing.md)
+  Worker-Isolation, Session-Sharing und Konfliktbehandlung im Parallelmodus.
 
 ### Hilfe bei Problemen
 

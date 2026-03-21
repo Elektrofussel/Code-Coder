@@ -1338,7 +1338,7 @@ def _help_panel() -> Panel:
     txt.append('- d doctor  s status  G git menu  z agent-status  Z dashboard  V version\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
-    txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch und History\n')
+    txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch, History und Clone+Workspace\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert (chmod 600)\n', style='dim')
     return Panel(txt, title='Help', border_style='bright_blue')
 
@@ -1752,6 +1752,98 @@ def _git_push_action(project_root: Path) -> tuple[str, int]:
     return ('git push abgeschlossen' if rc == 0 else 'git push fehlgeschlagen', rc)
 
 
+def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
+    """Clone a Gitea/Git repo and set it as the active workspace."""
+    print('\n== Gitea Repo klonen + Workspace einrichten ==\n')
+
+    # Repo URL
+    repo_url = input('Repo URL (https://...): ').strip()
+    if not repo_url:
+        return ('clone abgebrochen — keine URL', 1)
+
+    # Token (optional, for private repos)
+    token = _load_secrets().get('GITEA_AUTH_TOKEN', '')
+    use_token = False
+    if token:
+        use_token = _yes('Gespeicherten Gitea-Token verwenden?', True)
+    if not use_token:
+        new_token = _prompt_secret('Gitea Auth Token (leer = ohne Token klonen)')
+        if new_token:
+            token = new_token
+            _save_secret('GITEA_AUTH_TOKEN', token)
+        else:
+            token = ''
+
+    # Target directory
+    # Derive sensible default from URL
+    url_path = repo_url.rstrip('/').rsplit('/', 1)[-1]
+    if url_path.endswith('.git'):
+        url_path = url_path[:-4]
+    default_target = str(Path.home() / 'projects' / url_path)
+    target_str = input(f'Zielverzeichnis [{default_target}]: ').strip() or default_target
+    target = Path(target_str).expanduser().resolve()
+
+    if target.exists() and any(target.iterdir()):
+        if not _yes(f'{target} existiert bereits und ist nicht leer. Trotzdem verwenden?', False):
+            return ('clone abgebrochen — Zielverzeichnis nicht leer', 1)
+        # Check if it's already the right repo
+        if _is_git_repo(target):
+            existing_remote = _git_remote_url(target, 'origin')
+            if existing_remote and (existing_remote.rstrip('/') == repo_url.rstrip('/') or
+                                    existing_remote.rstrip('.git') == repo_url.rstrip('.git')):
+                print(f'Repo bereits vorhanden in {target}. Ueberspringe clone.')
+                # Just set as workspace
+                cfg = load_cfg()
+                cfg['workspace'] = str(target)
+                cfg['lastProjectRoot'] = str(target)
+                save_cfg(cfg)
+                _save_git_cfg(repo_url, _current_git_branch(target))
+                print(f'\nWorkspace gesetzt: {target}')
+                print('Tipp: Lege eine Projekt.md an und starte mit [i] init oder [w] code run.')
+                return ('bestehendes Repo als Workspace gesetzt', 0)
+
+    # Clone
+    clone_url = _build_auth_url(repo_url, token) if token else repo_url
+    target.parent.mkdir(parents=True, exist_ok=True)
+    print(f'\nKlone {repo_url} nach {target} ...')
+    rc, out = _run_capture(['git', 'clone', clone_url, str(target)])
+    print(_mask_token(out, token))
+    if rc != 0:
+        return ('git clone fehlgeschlagen', rc)
+
+    # Detect branch
+    branch = _current_git_branch(target) or 'main'
+
+    # Set as workspace in config
+    cfg = load_cfg()
+    cfg['workspace'] = str(target)
+    cfg['lastProjectRoot'] = str(target)
+    save_cfg(cfg)
+    _save_git_cfg(repo_url, branch)
+
+    print(f'\nWorkspace gesetzt: {target}')
+    print(f'Branch: {branch}')
+
+    # Check for Projekt.md
+    projekt_files = list(target.glob('Projekt*.md')) + list(target.glob('projekt*.md'))
+    if projekt_files:
+        print(f'Projekt-Datei gefunden: {projekt_files[0].name}')
+        cfg['lastProjectFile'] = str(projekt_files[0])
+        save_cfg(cfg)
+    else:
+        print('Keine Projekt.md gefunden.')
+        if _yes('Leere Projekt.md anlegen?', True):
+            pm = target / 'Projekt.md'
+            pm.write_text(f'# {url_path}\n\n## Anforderungen\n\n- ...\n\n## done_when\n\n- ...\n', encoding='utf-8')
+            cfg['lastProjectFile'] = str(pm)
+            save_cfg(cfg)
+            print(f'Angelegt: {pm}')
+
+    print('\nNaechste Schritte:')
+    print('  [i] init --wizard  oder  [w] code run')
+    return ('repo geklont und als Workspace eingerichtet', 0)
+
+
 def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
     _pause_live(live, fd, old)
     try:
@@ -1763,7 +1855,8 @@ def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
         print('5. Push')
         print('6. Branch wechseln / anlegen')
         print('7. History')
-        choice = input('\nAuswahl [1-7, Enter=abbrechen]: ').strip()
+        print('8. Gitea Repo klonen + als Workspace einrichten')
+        choice = input('\nAuswahl [1-8, Enter=abbrechen]: ').strip()
         if not choice:
             return ('git menu abgebrochen', 0)
         if choice == '1':
@@ -1780,6 +1873,8 @@ def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
             msg, rc = _git_branch_action(project_root)
         elif choice == '7':
             msg, rc = _git_history_action(project_root)
+        elif choice == '8':
+            msg, rc = _git_clone_workspace_action(project_root)
         else:
             msg, rc = ('ungueltige Git-Menue-Auswahl', 1)
         _wait_return()
@@ -1805,6 +1900,8 @@ def _run_git_action(live, fd: int, old, project_root: Path, action: str) -> tupl
             msg, rc = _git_branch_action(project_root)
         elif action == 'history':
             msg, rc = _git_history_action(project_root)
+        elif action == 'clone':
+            msg, rc = _git_clone_workspace_action(project_root)
         else:
             msg, rc = ('unknown git action', 1)
         _wait_return()
@@ -1825,7 +1922,7 @@ def _actions_panel() -> Panel:
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
     txt.append('[d] doctor        [s] status        [G] git menu\n')
     txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
-    txt.append('git: setup / status / pull / commit / push / branch / history\n', style='dim')
+    txt.append('git: setup / status / pull / commit / push / branch / history / clone\n', style='dim')
     txt.append('parallel: per [w]/[W]/[R] Dialog oder `code ... parallel ...` via palette\n', style='dim')
     txt.append('dry-run: `--dry-run` CLI-Flag oder `dry-run` in Palette hinzufuegen\n', style='dim')
     txt.append('benchmark: quick / full / json via palette', style='dim')
@@ -2211,6 +2308,8 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
             return (*_run_git_action(live, fd, old, project_root, 'branch'), {})
         if sub == 'history':
             return (*_run_git_action(live, fd, old, project_root, 'history'), {})
+        if sub == 'clone':
+            return (*_run_git_action(live, fd, old, project_root, 'clone'), {})
         return ('unknown git action', 1, {})
     if action == 'code':
         try:

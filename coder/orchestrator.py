@@ -3073,7 +3073,7 @@ def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bo
 def export_config_bundle(path_str: str, with_secrets: bool = False) -> Path:
     target = Path(path_str).expanduser().resolve()
     bundle = {
-        'version': 2,
+        'version': 3,
         'appVersion': APP_VERSION,
         'exportedAt': ts(),
         'config': load_cfg(),
@@ -3081,6 +3081,36 @@ def export_config_bundle(path_str: str, with_secrets: bool = False) -> Path:
     }
     if with_secrets and SECRETS_FILE.exists():
         bundle['secretsEnv'] = SECRETS_FILE.read_text(encoding='utf-8', errors='ignore')
+
+    # Export CC data (providers, subscriptions, agents, config, secrets)
+    try:
+        from .control_center.registry import (
+            CC_PROVIDERS, CC_SUBSCRIPTIONS, CC_AGENTS, CC_CONFIG as CC_CFG_FILE,
+            is_control_center_initialized,
+        )
+        from .control_center.credentials import SECRETS_FILE as CC_SECRETS, MASTER_KEY_FILE
+
+        if is_control_center_initialized():
+            cc_data: dict = {}
+            for label, path in [('providers', CC_PROVIDERS), ('subscriptions', CC_SUBSCRIPTIONS),
+                                ('agents', CC_AGENTS), ('config', CC_CFG_FILE)]:
+                if path.exists():
+                    try:
+                        cc_data[label] = json.loads(path.read_text(encoding='utf-8'))
+                    except Exception:
+                        pass
+            if with_secrets:
+                if CC_SECRETS.exists():
+                    try:
+                        cc_data['secrets'] = json.loads(CC_SECRETS.read_text(encoding='utf-8'))
+                    except Exception:
+                        pass
+                if MASTER_KEY_FILE.exists():
+                    cc_data['masterKey'] = MASTER_KEY_FILE.read_text(encoding='utf-8').strip()
+            bundle['controlCenter'] = cc_data
+    except ImportError:
+        pass
+
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding='utf-8')
     os.chmod(target, 0o600)
@@ -3103,6 +3133,37 @@ def import_config_bundle(path_str: str, with_secrets: bool = False) -> tuple[Pat
         SECRETS_FILE.write_text(bundle['secretsEnv'], encoding='utf-8')
         os.chmod(SECRETS_FILE, 0o600)
         imported_secrets = True
+
+    # Import CC data if present
+    cc_data = bundle.get('controlCenter')
+    if isinstance(cc_data, dict):
+        try:
+            from .control_center.registry import (
+                CC_BASE, CC_PROVIDERS, CC_SUBSCRIPTIONS, CC_AGENTS,
+                CC_CONFIG as CC_CFG_FILE, ensure_cc_dir,
+            )
+            from .control_center.credentials import SECRETS_FILE as CC_SECRETS, MASTER_KEY_FILE
+            import stat
+
+            ensure_cc_dir()
+            for label, path in [('providers', CC_PROVIDERS), ('subscriptions', CC_SUBSCRIPTIONS),
+                                ('agents', CC_AGENTS), ('config', CC_CFG_FILE)]:
+                if label in cc_data and isinstance(cc_data[label], (dict, list)):
+                    path.write_text(json.dumps(cc_data[label], indent=2, ensure_ascii=False), encoding='utf-8')
+
+            if with_secrets:
+                if 'secrets' in cc_data and isinstance(cc_data['secrets'], dict):
+                    CC_SECRETS.parent.mkdir(parents=True, exist_ok=True)
+                    CC_SECRETS.write_text(json.dumps(cc_data['secrets'], indent=2, ensure_ascii=False), encoding='utf-8')
+                    os.chmod(CC_SECRETS, stat.S_IRUSR | stat.S_IWUSR)
+                    imported_secrets = True
+                if 'masterKey' in cc_data and isinstance(cc_data['masterKey'], str):
+                    MASTER_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    MASTER_KEY_FILE.write_text(cc_data['masterKey'], encoding='utf-8')
+                    os.chmod(MASTER_KEY_FILE, stat.S_IRUSR | stat.S_IWUSR)
+        except ImportError:
+            pass
+
     return source, imported_secrets
 
 
@@ -6392,6 +6453,87 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
 
     tmux_alive = has_tmux() and subprocess.call(['tmux','has-session','-t', BOSS_SESSION], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
     print(f"boss_session({BOSS_SESSION}): {'RUNNING' if tmux_alive else 'STOPPED'}")
+
+    # --- AI Control Center checks ---
+    try:
+        from .control_center.registry import (
+            is_control_center_initialized, CC_BASE, CC_CONFIG,
+            CC_PROVIDERS, CC_SUBSCRIPTIONS, CC_AGENTS,
+        )
+        from .control_center.credentials import MASTER_KEY_FILE, SECRETS_FILE as CC_SECRETS_FILE
+        from .control_center.setup import get_system_mode, SystemMode
+
+        cc_init = is_control_center_initialized()
+        print(f"cc.initialized: {cc_init}")
+
+        if cc_init:
+            mode = get_system_mode()
+            print(f"cc.systemMode: {mode.value}")
+            if mode == SystemMode.BLOCKED:
+                issues.append('cc.systemMode BLOCKED — Provider/Subscriptions/Agents fehlen')
+            elif mode == SystemMode.DEGRADED:
+                warnings.append('cc.systemMode DEGRADED — Credentials fehlen oder ungueltig')
+
+            # Fernet master key
+            if MASTER_KEY_FILE.exists():
+                key_perms = oct(MASTER_KEY_FILE.stat().st_mode)[-3:]
+                print(f"cc.masterKey: vorhanden (perms={key_perms})")
+                if key_perms != '600':
+                    warnings.append(f'cc.masterKey permissions {key_perms} (erwartet: 600)')
+            else:
+                warnings.append('cc.masterKey fehlt — wird bei naechster Credential-Operation erzeugt')
+                print("cc.masterKey: FEHLT")
+
+            # Secrets file
+            if CC_SECRETS_FILE.exists():
+                sec_perms = oct(CC_SECRETS_FILE.stat().st_mode)[-3:]
+                print(f"cc.secrets: vorhanden (perms={sec_perms})")
+                if sec_perms != '600':
+                    warnings.append(f'cc.secrets permissions {sec_perms} (erwartet: 600)')
+                # Verify encryption
+                try:
+                    import json as _json
+                    sec_data = _json.loads(CC_SECRETS_FILE.read_text(encoding='utf-8'))
+                    plaintext_keys = []
+                    for name, entry in sec_data.items():
+                        val = entry.get('secret_value', '') if isinstance(entry, dict) else str(entry)
+                        if val and not val.startswith('gAAAAA'):
+                            plaintext_keys.append(name)
+                    if plaintext_keys:
+                        issues.append(f'cc.secrets UNENCRYPTED: {", ".join(plaintext_keys)}')
+                        print(f"cc.secrets.encrypted: FAIL ({len(plaintext_keys)} Klartext)")
+                    else:
+                        print(f"cc.secrets.encrypted: OK ({len(sec_data)} Eintraege)")
+                except Exception:
+                    print("cc.secrets.encrypted: parse error")
+            else:
+                print("cc.secrets: keine Secrets gespeichert")
+
+            # Registry files
+            for label, path in [('providers', CC_PROVIDERS), ('subscriptions', CC_SUBSCRIPTIONS), ('agents', CC_AGENTS)]:
+                if path.exists():
+                    try:
+                        import json as _json
+                        count = len(_json.loads(path.read_text(encoding='utf-8')))
+                        print(f"cc.{label}: {count} Eintraege")
+                    except Exception:
+                        print(f"cc.{label}: parse error")
+                        warnings.append(f'cc.{label} parse error')
+                else:
+                    print(f"cc.{label}: FEHLT")
+                    if label != 'subscriptions':
+                        warnings.append(f'cc.{label} fehlt')
+
+            # CC config sync status
+            if cfg.get('_cc_synced'):
+                print("cc.configSync: OK")
+            else:
+                warnings.append('cc.configSync ausstehend — naechster coder code synchronisiert automatisch')
+                print("cc.configSync: ausstehend")
+        else:
+            issues.append('AI Control Center nicht eingerichtet — coder admin ausfuehren')
+    except ImportError:
+        print("cc: Modul nicht verfuegbar")
 
     if fix and actions:
         print('FIX actions:')
