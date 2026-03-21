@@ -39,12 +39,17 @@ coder config --export ~/coder-config.json
 coder config --export ~/coder-config.json --with-secrets
 ```
 
+Mit `--with-secrets` werden auch `~/.coder/control_center/secrets.json` und
+`~/.coder/control_center/master.key` in den Export aufgenommen.
+
 ### `coder config --import`
 
 ```bash
 coder config --import ~/coder-config.json
 coder config --import ~/coder-config.json --with-secrets
 ```
+
+Der Import mit `--with-secrets` stellt diese Dateien ebenfalls wieder her.
 
 ## Projektstart
 

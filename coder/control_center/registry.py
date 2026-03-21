@@ -165,9 +165,16 @@ class SubscriptionRegistry:
         return self._subscriptions.get(subscription_id)
 
     def get_by_name(self, name: str) -> Subscription | None:
-        """Get a subscription by name."""
+        """Get the first subscription by name."""
         for s in self._subscriptions.values():
             if s.name == name:
+                return s
+        return None
+
+    def get_by_name_and_provider(self, name: str, provider_id: str) -> Subscription | None:
+        """Get a subscription by name scoped to a provider."""
+        for s in self._subscriptions.values():
+            if s.name == name and s.provider_id == provider_id:
                 return s
         return None
 

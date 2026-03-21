@@ -1035,7 +1035,7 @@ coder config --import ~/coder-config.json --with-secrets
 
 Hinweise:
 - ohne `--with-secrets` bleiben vorhandene Secrets auf dem Zielsystem unverändert
-- mit `--with-secrets` wird auch `~/.coder/control_center/secrets.json` übertragen
+- mit `--with-secrets` werden auch `~/.coder/control_center/secrets.json` und `~/.coder/control_center/master.key` übertragen
 - Export-Dateien mit Secrets solltest du wie Zugangsdaten behandeln
 
 

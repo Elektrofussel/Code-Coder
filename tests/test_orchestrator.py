@@ -99,6 +99,8 @@ class OrchestratorHelpersTest(TestCase):
         script = bash_completion_script()
         self.assertIn('complete -F _coder_completion coder', script)
         self.assertIn('setup init run code recover pause resume retry restart-loop uninstall update config', script)
+        self.assertIn('control', script)
+        self.assertIn('admin', script)
         self.assertIn('completion)', script)
 
     def test_build_parser_help_explains_completion_and_setup(self) -> None:
@@ -112,6 +114,14 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(args.cmd, 'completion')
         self.assertEqual(args.shell, 'bash')
 
+        control_args = parser.parse_args(['control', '--status'])
+        self.assertEqual(control_args.cmd, 'control')
+        self.assertTrue(control_args.status)
+
+        admin_args = parser.parse_args(['admin', '--status'])
+        self.assertEqual(admin_args.cmd, 'admin')
+        self.assertTrue(admin_args.status)
+
         boss_args = parser.parse_args(['boss', '--no-attach'])
         self.assertEqual(boss_args.cmd, 'boss')
         self.assertTrue(boss_args.no_attach)
@@ -122,6 +132,9 @@ class OrchestratorHelpersTest(TestCase):
         run_help = parser._subparsers._group_actions[0].choices['run'].format_help()
         self.assertIn('--warmup', run_help)
         self.assertIn('--warmup-refresh', run_help)
+        config_help = parser._subparsers._group_actions[0].choices['config'].format_help()
+        self.assertIn('Control-Center-Secrets', config_help)
+        self.assertIn('master.key', config_help)
         self.assertIn('resume', help_text)
         self.assertIn('restart-loop', help_text)
         self.assertIn('recover', help_text)
@@ -1872,6 +1885,46 @@ line 2",
         self.assertIn('"secretsEnv"', payload)
         self.assertIn('TOKEN=abc', payload)
 
+    @patch('coder.orchestrator.get_state', return_value={'status': 'idle'})
+    @patch('coder.orchestrator.load_cfg', return_value={'workspace': '/tmp/demo', 'roles': {'boss': 'claude'}})
+    def test_export_config_bundle_includes_control_center_secret_material(self, load_cfg_mock, get_state_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / 'coder-export.json'
+            cc_base = root / 'control-center'
+            providers = cc_base / 'providers.json'
+            subscriptions = cc_base / 'subscriptions.json'
+            agents = cc_base / 'agents.json'
+            cc_config = cc_base / 'config.json'
+            cc_secrets = cc_base / 'secrets.json'
+            master_key = cc_base / 'master.key'
+
+            cc_base.mkdir(parents=True, exist_ok=True)
+            providers.write_text('{"providers":[]}', encoding='utf-8')
+            subscriptions.write_text('{"subscriptions":[]}', encoding='utf-8')
+            agents.write_text('{"agents":[]}', encoding='utf-8')
+            cc_config.write_text('{"initialized":true}', encoding='utf-8')
+            cc_secrets.write_text('{"credentials":[{"id":"cred-1"}]}', encoding='utf-8')
+            master_key.write_text('test-master-key', encoding='utf-8')
+
+            import coder.control_center.credentials as creds_mod
+            import coder.control_center.registry as reg_mod
+
+            with patch.object(reg_mod, 'CC_BASE', cc_base), \
+                patch.object(reg_mod, 'CC_PROVIDERS', providers), \
+                patch.object(reg_mod, 'CC_SUBSCRIPTIONS', subscriptions), \
+                patch.object(reg_mod, 'CC_AGENTS', agents), \
+                patch.object(reg_mod, 'CC_CONFIG', cc_config), \
+                patch.object(reg_mod, 'is_control_center_initialized', return_value=True), \
+                patch.object(creds_mod, 'SECRETS_FILE', cc_secrets), \
+                patch.object(creds_mod, 'MASTER_KEY_FILE', master_key):
+                export_config_bundle(str(target), with_secrets=True)
+
+            payload = json.loads(target.read_text(encoding='utf-8'))
+
+        self.assertEqual(payload['controlCenter']['secrets']['credentials'][0]['id'], 'cred-1')
+        self.assertEqual(payload['controlCenter']['masterKey'], 'test-master-key')
+
     @patch('coder.orchestrator.set_state')
     @patch('coder.orchestrator.save_cfg')
     def test_import_config_bundle_can_restore_secrets(self, save_cfg_mock, set_state_mock) -> None:
@@ -1891,6 +1944,59 @@ line 2",
         set_state_mock.assert_called_once_with({'status': 'idle'})
         self.assertTrue(imported)
         self.assertEqual(secrets_text, 'TOKEN=abc\n')
+
+    @patch('coder.orchestrator.set_state')
+    @patch('coder.orchestrator.save_cfg')
+    def test_import_config_bundle_can_restore_control_center_secret_material(self, save_cfg_mock, set_state_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'coder-export.json'
+            source.write_text(
+                json.dumps(
+                    {
+                        'config': {'workspace': '/tmp/demo'},
+                        'state': {'status': 'idle'},
+                        'controlCenter': {
+                            'providers': {'providers': []},
+                            'subscriptions': {'subscriptions': []},
+                            'agents': {'agents': []},
+                            'config': {'initialized': True},
+                            'secrets': {'credentials': [{'id': 'cred-1'}]},
+                            'masterKey': 'test-master-key',
+                        },
+                    }
+                ),
+                encoding='utf-8',
+            )
+
+            cc_base = root / 'control-center'
+            providers = cc_base / 'providers.json'
+            subscriptions = cc_base / 'subscriptions.json'
+            agents = cc_base / 'agents.json'
+            cc_config = cc_base / 'config.json'
+            cc_secrets = cc_base / 'secrets.json'
+            master_key = cc_base / 'master.key'
+
+            import coder.control_center.credentials as creds_mod
+            import coder.control_center.registry as reg_mod
+
+            with patch.object(reg_mod, 'CC_BASE', cc_base), \
+                patch.object(reg_mod, 'CC_PROVIDERS', providers), \
+                patch.object(reg_mod, 'CC_SUBSCRIPTIONS', subscriptions), \
+                patch.object(reg_mod, 'CC_AGENTS', agents), \
+                patch.object(reg_mod, 'CC_CONFIG', cc_config), \
+                patch.object(creds_mod, 'SECRETS_FILE', cc_secrets), \
+                patch.object(creds_mod, 'MASTER_KEY_FILE', master_key):
+                _, imported = import_config_bundle(str(source), with_secrets=True)
+
+            secrets_payload = json.loads(cc_secrets.read_text(encoding='utf-8'))
+            master_key_text = master_key.read_text(encoding='utf-8')
+
+        save_cfg_mock.assert_called_once_with({'workspace': '/tmp/demo'})
+        set_state_mock.assert_called_once_with({'status': 'idle'})
+        self.assertTrue(imported)
+        self.assertEqual(secrets_payload['credentials'][0]['id'], 'cred-1')
+        self.assertEqual(master_key_text, 'test-master-key')
 
 
 class DoctorParallelValidationTest(TestCase):

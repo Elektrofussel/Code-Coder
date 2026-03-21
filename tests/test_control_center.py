@@ -1174,13 +1174,17 @@ class TestSystemMode(unittest.TestCase):
         self.assertFalse(status["restrictions"]["agent_execution"])
         self.assertFalse(status["restrictions"]["configuration"])
 
-    def test_agent_execution_blocked_in_degraded(self):
-        from coder.control_center.setup import run_setup_wizard, get_system_mode, SystemMode
+    def test_agent_execution_allowed_in_degraded(self):
+        from coder.control_center.setup import (
+            is_agent_execution_allowed,
+            run_setup_wizard,
+            get_system_mode,
+            SystemMode,
+        )
         run_setup_wizard(interactive=False, provider_id="anthropic", strict=False)
         mode = get_system_mode()
         self.assertEqual(mode, SystemMode.DEGRADED)
-        # is_agent_execution_allowed is a trivial wrapper: mode == READY
-        # Already proven via unit test of get_mode_restrictions
+        self.assertTrue(is_agent_execution_allowed())
 
     def test_agent_execution_allowed_in_ready(self):
         from coder.control_center.setup import is_agent_execution_allowed, run_setup_wizard
@@ -1200,8 +1204,41 @@ class TestSystemMode(unittest.TestCase):
     def test_mode_restrictions_degraded(self):
         from coder.control_center.setup import get_mode_restrictions, SystemMode
         r = get_mode_restrictions(SystemMode.DEGRADED)
-        self.assertFalse(r["agent_execution"])
+        self.assertTrue(r["agent_execution"])
         self.assertTrue(r["configuration"])
+
+    def test_setup_reuses_subscription_per_provider_scope(self):
+        from coder.control_center.registry import SubscriptionRegistry
+        from coder.control_center.setup import run_setup_wizard
+
+        run_setup_wizard(
+            interactive=False,
+            provider_id="anthropic",
+            subscription_name="default",
+            strict=False,
+        )
+        run_setup_wizard(
+            interactive=False,
+            provider_id="openai",
+            subscription_name="default",
+            strict=False,
+        )
+        run_setup_wizard(
+            interactive=False,
+            provider_id="anthropic",
+            subscription_name="default",
+            strict=False,
+        )
+
+        sr = SubscriptionRegistry()
+        default_subs = [s for s in sr.list_all() if s.name == "default"]
+        anthropic_sub = sr.get_by_name_and_provider("default", "anthropic")
+        openai_sub = sr.get_by_name_and_provider("default", "openai")
+
+        self.assertEqual(len(default_subs), 2)
+        self.assertIsNotNone(anthropic_sub)
+        self.assertIsNotNone(openai_sub)
+        self.assertNotEqual(anthropic_sub.id, openai_sub.id)
 
     def test_mode_restrictions_blocked(self):
         from coder.control_center.setup import get_mode_restrictions, SystemMode

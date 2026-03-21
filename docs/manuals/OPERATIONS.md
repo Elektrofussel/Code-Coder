@@ -133,6 +133,7 @@ coder config --import ~/coder-config.json --with-secrets
 Wichtig:
 - Export mit Secrets wie Zugangsdaten behandeln
 - ohne `--with-secrets` bleiben Ziel-Secrets unveraendert
+- mit `--with-secrets` werden auch `~/.coder/control_center/secrets.json` und `~/.coder/control_center/master.key` uebertragen
 
 ## Release-Smoketest
 

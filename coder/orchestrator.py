@@ -97,8 +97,16 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'tui': ['--tail', '--refresh', '-h', '--help'],
     'logs': ['-n', '-h', '--help'],
     'completion': ['bash', '-h', '--help'],
+    'control': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
     'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
 }
+
+WITH_SECRETS_HELP = (
+    'Exportiert oder importiert zusaetzlich ~/.coder/secrets.env sowie '
+    'Control-Center-Secrets inkl. ~/.coder/control_center/master.key.'
+)
+CONTROL_CENTER_DESCRIPTION = 'Oeffnet das AI Control Center fuer zentrale AI-Ressourcenverwaltung.'
+CONTROL_CENTER_ACTION_HELP = 'Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.'
 
 
 def ts() -> str:
@@ -201,6 +209,34 @@ def bash_completion_script() -> str:
         'complete -F _coder_completion coder',
     ])
     return '\n'.join(lines) + '\n'
+
+
+def _add_control_center_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser],
+    name: str,
+    help_text: str,
+) -> argparse.ArgumentParser:
+    parser = sub.add_parser(
+        name,
+        help=help_text,
+        description=CONTROL_CENTER_DESCRIPTION,
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    parser.add_argument('--dashboard', action='store_true', help='Zeige das Control Center Dashboard.')
+    parser.add_argument('--providers', action='store_true', help='Liste alle Provider.')
+    parser.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
+    parser.add_argument('--agents', action='store_true', help='Liste alle Agents.')
+    parser.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
+    parser.add_argument('--sync-quota', action='store_true', help='Quota via Provider-Adapter synchronisieren.')
+    parser.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
+    parser.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
+    parser.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
+    parser.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
+    parser.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
+    parser.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
+    parser.add_argument('--set-polling', metavar='PROVIDER:SEK', help='Polling-Intervall pro Provider setzen, z.B. anthropic:60.')
+    parser.add_argument('action', nargs='?', help=CONTROL_CENTER_ACTION_HELP)
+    return parser
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -356,7 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_config.add_argument('--no-strict', action='store_true', help='Erlaube partielles Speichern ohne alle Pflicht-Agenten.')
     s_config.add_argument('--export', dest='export_path', metavar='DATEI.json', help='Exportiert die aktuelle Konfiguration in eine JSON-Datei.')
     s_config.add_argument('--import', dest='import_path', metavar='DATEI.json', help='Importiert eine zuvor exportierte Konfiguration aus JSON.')
-    s_config.add_argument('--with-secrets', action='store_true', help='Exportiert oder importiert zusaetzlich ~/.coder/secrets.env.')
+    s_config.add_argument('--with-secrets', action='store_true', help=WITH_SECRETS_HELP)
 
     s_boss = sub.add_parser(
         'boss',
@@ -442,49 +478,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s_completion.add_argument('shell', nargs='?', default='bash', choices=['bash'], help='Shell, fuer die Completion ausgegeben werden soll.')
 
-    # Control Center commands (AI Control Center)
-    s_control = sub.add_parser(
+    _add_control_center_parser(
+        sub,
         'control',
-        help='AI Control Center - Verwaltung von Providern, Subscriptions und Agents.',
-        description='Oeffnet das AI Control Center fuer zentrale AI-Ressourcenverwaltung.',
-        formatter_class=argparse.RawTextHelpFormatter,
+        'AI Control Center - Verwaltung von Providern, Subscriptions und Agents.',
     )
-    s_control.add_argument('--dashboard', action='store_true', help='Zeige das Control Center Dashboard.')
-    s_control.add_argument('--providers', action='store_true', help='Liste alle Provider.')
-    s_control.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
-    s_control.add_argument('--agents', action='store_true', help='Liste alle Agents.')
-    s_control.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
-    s_control.add_argument('--sync-quota', action='store_true', help='Quota via Provider-Adapter synchronisieren.')
-    s_control.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
-    s_control.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
-    s_control.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
-    s_control.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
-    s_control.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
-    s_control.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
-    s_control.add_argument('--set-polling', metavar='PROVIDER:SEK', help='Polling-Intervall pro Provider setzen, z.B. anthropic:60.')
-    s_control.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
-
-    # Admin subcommand (alias for control)
-    s_admin = sub.add_parser(
+    _add_control_center_parser(
+        sub,
         'admin',
-        help='AI Control Center Admin - Alias fuer control.',
-        description='Oeffnet das AI Control Center fuer zentrale AI-Ressourcenverwaltung.',
-        formatter_class=argparse.RawTextHelpFormatter,
+        'AI Control Center Admin - Alias fuer control.',
     )
-    s_admin.add_argument('--dashboard', action='store_true', help='Zeige das Control Center Dashboard.')
-    s_admin.add_argument('--providers', action='store_true', help='Liste alle Provider.')
-    s_admin.add_argument('--subscriptions', action='store_true', help='Liste alle Subscriptions.')
-    s_admin.add_argument('--agents', action='store_true', help='Liste alle Agents.')
-    s_admin.add_argument('--quota', action='store_true', help='Zeige Quota-Status.')
-    s_admin.add_argument('--sync-quota', action='store_true', help='Quota via Provider-Adapter synchronisieren.')
-    s_admin.add_argument('--audit', action='store_true', help='Zeige Audit-Log.')
-    s_admin.add_argument('--setup', action='store_true', help='Fuehre das Control Center Setup aus.')
-    s_admin.add_argument('--status', action='store_true', help='Zeige Setup-Status.')
-    s_admin.add_argument('--credentials', action='store_true', help='Liste alle Credentials.')
-    s_admin.add_argument('--set-credential', metavar='PROVIDER', help='Credential fuer einen Provider setzen.')
-    s_admin.add_argument('--test-credential', metavar='PROVIDER', help='Credential fuer einen Provider testen.')
-    s_admin.add_argument('--set-polling', metavar='PROVIDER:SEK', help='Polling-Intervall pro Provider setzen, z.B. anthropic:60.')
-    s_admin.add_argument('action', nargs='?', help='Aktion: dashboard, providers, subscriptions, agents, quota, audit, setup, status.')
 
     return parser
 
@@ -6655,12 +6658,16 @@ def main() -> None:
             target = export_config_bundle(a.export_path, a.with_secrets)
             print(f'Config exportiert nach: {target}')
             if a.with_secrets:
-                print('Secrets wurden mit exportiert.')
+                print('Secrets wurden mit exportiert (inkl. Control-Center-Secrets und master.key).')
             return
         if a.import_path:
             source, imported_secrets = import_config_bundle(a.import_path, a.with_secrets)
             print(f'Config importiert aus: {source}')
-            print('Secrets importiert.' if imported_secrets else 'Secrets unverändert.')
+            print(
+                'Secrets importiert (inkl. Control-Center-Secrets und master.key).'
+                if imported_secrets else
+                'Secrets unverändert.'
+            )
             return
         if a.wizard:
             from .control_center.setup import run_interactive_setup_wizard

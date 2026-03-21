@@ -87,11 +87,12 @@ def get_mode_restrictions(mode: SystemMode) -> dict:
         }
     elif mode == SystemMode.DEGRADED:
         return {
-            "agent_execution": False,
+            "agent_execution": True,
             "configuration": True,
             "description": (
                 "System initialized but credentials missing or invalid. "
-                "Only configuration allowed. Add/validate credentials to enable agent execution."
+                "Agent execution remains possible with warnings. "
+                "Add or validate credentials to reach READY mode."
             ),
         }
     else:  # BLOCKED
@@ -159,8 +160,8 @@ def run_setup_wizard(
     )
 
     # Create or reuse subscription for this provider
-    existing_sub = subscription_registry.get_by_name(subscription_name)
-    if existing_sub and existing_sub.provider_id == provider.id:
+    existing_sub = subscription_registry.get_by_name_and_provider(subscription_name, provider.id)
+    if existing_sub:
         # Reuse and update existing subscription
         existing_sub.access_type = AccessType.OAUTH if AccessType.OAUTH in provider.auth_types else AccessType.API_KEY
         existing_sub.state = SubscriptionState.CONFIGURED
@@ -607,7 +608,6 @@ def run_interactive_setup_wizard() -> dict:
     console.print("\n[dim]Initialisiere Control Center...[/dim]")
 
     # Strict mode: for OAuth providers a successful login is enough
-    has_credential = bool(api_key) or oauth_ok
     strict = Confirm.ask("Strengen Modus verwenden? (Blockiert Setup ohne gueltige Credentials)", default=True)
 
     # For OAuth providers: use strict=False internally since there's no API key to store,

@@ -485,7 +485,7 @@ Am Ende fragt der Wizard, ob du einen weiteren Provider einrichten willst. So ka
 
 Das Dashboard zeigt den **SystemMode**:
 - **READY** — Alles funktioniert, Agent-Ausfuehrung erlaubt
-- **DEGRADED** — Initialisiert, aber Credentials fehlen oder ungueltig. Nur Konfiguration moeglich, keine Agent-Laeufe
+- **DEGRADED** — Initialisiert, aber Credentials fehlen oder ungueltig. Agent-Laeufe sind weiter moeglich, aber nur mit Warnung und hoeherem Fehlerrisiko
 - **BLOCKED** — Nicht initialisiert. Setup-Wizard noetig
 
 ---
