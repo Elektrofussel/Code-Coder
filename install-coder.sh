@@ -517,14 +517,17 @@ parse_args() {
 }
 
 resolve_target_user() {
+  local resolved_home=""
   if [ -z "$TARGET_USER" ]; then
     TARGET_USER="${SUDO_USER:-$(id -un)}"
   fi
-  TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
-  if [ -z "$TARGET_HOME" ]; then
-    TARGET_HOME="$HOME"
+  resolved_home="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
+  if [ -z "$resolved_home" ]; then
+    TARGET_USER="$(id -un)"
+    resolved_home="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6 || true)"
   fi
-  TARGET_GROUP="$(id -gn "$TARGET_USER" 2>/dev/null || echo "$TARGET_USER")"
+  TARGET_HOME="${resolved_home:-$HOME}"
+  TARGET_GROUP="$(id -gn "$TARGET_USER" 2>/dev/null || id -gn 2>/dev/null || echo "$TARGET_USER")"
   BASHRC_TARGET="${TARGET_HOME}/.bashrc"
 }
 
@@ -624,9 +627,7 @@ apply_profile_selection() {
 }
 
 normalize_requested_actions() {
-  if [ "$INSTALL_CODE_CODER" -eq 0 ]; then
-    INSTALL_SHELL_HOOK=0
-  fi
+  :
 }
 
 run_interactive_wizard() {
@@ -968,6 +969,31 @@ verify_installation() {
   fi
 }
 
+install_user_path_hook() {
+  local path_hook_content=""
+
+  if [ "$INSTALL_SHELL_HOOK" -ne 1 ]; then
+    return 0
+  fi
+  if [ "$INSTALL_CLAUDE" -ne 1 ] && [ "$INSTALL_CODEX" -ne 1 ]; then
+    return 0
+  fi
+
+  path_hook_content="$(cat <<'EOF'
+# Ensure user-local CLIs like Claude Code are available in new shells.
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
+case ":$PATH:" in
+  *":$HOME/bin:"*) ;;
+  *) export PATH="$HOME/bin:$PATH" ;;
+esac
+EOF
+)"
+  write_managed_block "$BASHRC_TARGET" "coder-user-local-bin-path" "$path_hook_content"
+}
+
 install_completion() {
   local completion_script=""
   local completion_hook_content=""
@@ -1083,6 +1109,7 @@ main() {
     install_symlinks
     install_completion
   fi
+  install_user_path_hook
 
   verify_installation
   print_summary

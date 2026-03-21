@@ -151,6 +151,7 @@ Wichtig zum aktuellen Installer-Verhalten:
 
 - Automatische System-Dependencies laufen auf unterstuetzten Systemen ueber `apt-get`, `dnf` oder `pacman`
 - wenn kein unterstuetzter Paketmanager gefunden wird, musst du die benoetigten Pakete selbst installieren
+- fuer Agent-CLIs schreibt der Installer auf Wunsch auch einen PATH-Hook fuer `~/.local/bin` in die `.bashrc`
 - fehlgeschlagene Agent-Installationen brechen den Lauf jetzt hart ab
 - am Ende prueft der Installer verbindlich `git`, `python3`, `coder` sowie optional `claude` und `codex`
 
@@ -288,6 +289,8 @@ Pro Durchlauf:
 
 Wichtig:
 
+- Im ersten Prompt waehlt der Wizard genau einen Provider pro Durchlauf.
+- Wenn du mehrere Provider willst, richte zuerst einen sauber ein und nutze danach `Weiteren Provider einrichten?`.
 - Du kannst denselben Provider mehrfach verwenden.
 - Fuer denselben Provider kannst du dieselbe Subscription weiterverwenden.
 - Agentennamen sollten eindeutig sein.

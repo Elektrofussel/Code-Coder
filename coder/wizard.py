@@ -462,20 +462,34 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
     return result
 
 
+def _resolve_cli_path(cmd: str) -> str | None:
+    resolved = shutil.which(cmd)
+    if resolved:
+        return resolved
+    for candidate in (
+        Path.home() / '.local' / 'bin' / cmd,
+        Path.home() / 'bin' / cmd,
+        Path('/usr/local/bin') / cmd,
+        Path('/usr/bin') / cmd,
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def ensure_cli(agent: str, cmd: str, auto_install: bool) -> tuple[bool, str]:
-    if shutil.which(cmd):
+    if _resolve_cli_path(cmd):
         return True, 'already-installed'
     if not auto_install:
         return False, 'missing'
-    installers = {
-        'claude': ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
-        'codex': ['npm', 'install', '-g', '@openai/codex'],
-    }
-    inst = installers.get(agent)
-    if not inst:
+    if agent == 'claude':
+        inst = ['bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash']
+    elif agent == 'codex':
+        inst = ['npm', 'install', '-g', '@openai/codex']
+    else:
         return False, 'no-installer'
     rc = run_with_loader(inst, f'Installing {agent} CLI (silent)')
-    return (rc == 0 and shutil.which(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
+    return (rc == 0 and _resolve_cli_path(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
 
 
 def interactive_login(agent: str, login_cmd: str) -> tuple[bool, str]:
@@ -1172,8 +1186,6 @@ def _installed_npm_packages() -> list[str]:
     pkgs = []
     if shutil.which('npm') is None:
         return pkgs
-    if shutil.which('claude'):
-        pkgs.append('@anthropic-ai/claude-code')
     if shutil.which('codex'):
         pkgs.append('@openai/codex')
     return pkgs
@@ -1479,6 +1491,9 @@ def run_update_wizard() -> None:
             print('Bash completion aktualisiert:', ', '.join(str(path) for path in completion_paths))
 
     if target in ('agents', 'all'):
+        if _resolve_cli_path('claude'):
+            print('Aktualisiere Claude CLI via offiziellem Installer')
+            run_with_loader(['bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash'], 'Claude CLI wird aktualisiert')
         pkgs = _installed_npm_packages()
         if pkgs:
             print(f'Aktualisiere Agent-CLIs: {", ".join(pkgs)}')
@@ -1541,9 +1556,11 @@ def run_uninstall_wizard() -> None:
             _filter_secrets(_secret_prefixes_for_agent(agent_name))
         if 'profile' in selected and agent_name == 'zai':
             _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
-        if 'cli' in selected and shutil.which('npm'):
-            pkg = '@anthropic-ai/claude-code' if agent_name == 'claude' else '@openai/codex'
-            run_with_loader(['npm', 'uninstall', '-g', pkg], f'{agent_name} CLI wird entfernt')
+        if 'cli' in selected:
+            if agent_name == 'claude':
+                print('Claude CLI wird nicht per npm entfernt. Falls noetig: rm -f ~/.local/bin/claude')
+            elif shutil.which('npm'):
+                run_with_loader(['npm', 'uninstall', '-g', '@openai/codex'], f'{agent_name} CLI wird entfernt')
         print(f'Agent bearbeitet: {agent_name}')
         return
 
@@ -1604,9 +1621,11 @@ def run_uninstall_wizard() -> None:
         _remove_bash_completion()
     if 'profiles' in selected:
         _remove_managed_block(CODEX_CFG, 'codex-provider-zai')
-    if 'cli' in selected and shutil.which('npm'):
-        pkgs = ['@anthropic-ai/claude-code', '@openai/codex']
-        run_with_loader(['npm', 'uninstall', '-g', *pkgs], 'Agent-CLIs werden entfernt')
+    if 'cli' in selected:
+        if shutil.which('npm') and shutil.which('codex'):
+            run_with_loader(['npm', 'uninstall', '-g', '@openai/codex'], 'Codex CLI wird entfernt')
+        if _resolve_cli_path('claude'):
+            print('Claude CLI wird nicht per npm entfernt. Falls noetig: rm -f ~/.local/bin/claude')
     if 'workspace' in selected:
         _guarded_delete_path(workspace, 'Workspace', repo_root)
     if 'last_project' in selected and last_root and last_root.exists():

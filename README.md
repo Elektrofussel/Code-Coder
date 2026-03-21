@@ -115,6 +115,7 @@ Was passiert:
 - installiert System-Abhaengigkeiten automatisch ueber `apt-get`, `dnf` oder `pacman`, wenn einer davon verfuegbar ist
 - installiert/aktualisiert standardmäßig Claude Code
 - kann optional auch die Codex CLI aktualisieren
+- schreibt bei Agent-Installationen auf Wunsch auch einen PATH-Hook fuer `~/.local/bin` in die `.bashrc`
 - prueft am Ende verbindlich `git`, `python3`, `coder` sowie optional `claude` und `codex`
 - bricht bei fehlgeschlagenen Agent-Installationen jetzt hart ab statt halb installiert weiterzulaufen
 

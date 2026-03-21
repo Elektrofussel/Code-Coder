@@ -1,6 +1,7 @@
 """Tests for AI Control Center 2.0 components."""
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -1262,6 +1263,90 @@ class TestRoutingSystemModeGate(unittest.TestCase):
         """select_agent proceeds normally when system is READY (tested via other routing tests)."""
         # This is implicitly tested by all TestRoutingEngine tests (which mock is_agent_execution_allowed=True)
         pass
+
+
+class TestInteractiveControlCenterSetup(unittest.TestCase):
+    def test_resolve_cli_path_finds_user_local_bin(self):
+        from coder.control_center.setup import _resolve_cli_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cli = home / ".local" / "bin" / "claude"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            cli.chmod(0o755)
+
+            with patch.dict(os.environ, {"HOME": str(home), "PATH": "/usr/bin:/bin"}, clear=False):
+                self.assertEqual(_resolve_cli_path("claude"), str(cli))
+
+    def test_oauth_login_uses_user_local_cli_outside_path(self):
+        from coder.control_center.setup import _run_oauth_login
+
+        class FakeConsole:
+            def __init__(self):
+                self.messages = []
+
+            def print(self, message, *args, **kwargs):
+                self.messages.append(str(message))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cli = home / ".local" / "bin" / "claude"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            cli.chmod(0o755)
+            console = FakeConsole()
+
+            with patch.dict(os.environ, {"HOME": str(home), "PATH": "/usr/bin:/bin"}, clear=False):
+                with patch("subprocess.call", return_value=0) as call_mock:
+                    with patch(
+                        "subprocess.run",
+                        return_value=subprocess.CompletedProcess([str(cli)], 0, stdout="OK", stderr=""),
+                    ) as run_mock:
+                        self.assertTrue(_run_oauth_login(console, "anthropic"))
+
+            self.assertEqual(call_mock.call_args[0][0], [str(cli)])
+            self.assertEqual(run_mock.call_args[0][0], [str(cli), "-p", "Reply exactly: OK"])
+            self.assertTrue(any("nicht im PATH" in msg for msg in console.messages))
+
+    def test_interactive_setup_reprompts_invalid_provider_choice(self):
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        setup_result = {
+            "success": True,
+            "provider": {"id": "anthropic"},
+            "subscription": {"id": "sub-1"},
+            "agent": {"id": "agent-1"},
+        }
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "1,2,3,4",
+                "1",
+                "default",
+                "main",
+                "boss",
+                "claude-opus-4-6",
+            ]
+            with patch("rich.prompt.Confirm.ask", side_effect=[False, True, False, False]):
+                with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
+                    with patch("coder.control_center.bridge.sync_cc_to_config"):
+                        result = run_interactive_setup_wizard()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "anthropic")
+        self.assertEqual(setup_mock.call_args.kwargs["subscription_name"], "default")
+
+    def test_interactive_setup_handles_keyboard_interrupt_cleanly(self):
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        with patch("rich.prompt.Prompt.ask", side_effect=KeyboardInterrupt):
+            with patch("builtins.print") as print_mock:
+                result = run_interactive_setup_wizard()
+
+        self.assertFalse(result["success"])
+        self.assertIn("Abgebrochen durch Benutzer", result["errors"])
+        print_mock.assert_called_with("\nSetup abgebrochen.")
 
 
 class TestSubscriptionValidationFields(unittest.TestCase):

@@ -52,8 +52,14 @@ bash install-coder.sh --with-codex
 Hinweise zum Installer:
 
 - automatische Paketinstallation funktioniert derzeit ueber `apt-get`, `dnf` oder `pacman`
+- bei Agent-Installationen kann der Installer `~/.local/bin` automatisch in deine `.bashrc` aufnehmen
 - mit `--skip-system-deps` ueberspringst du genau diesen Teil; fehlende Kern-Commands fuehren dann spaeter zum harten Abbruch
 - fehlgeschlagene `claude`- oder `codex`-Installationen laufen nicht mehr still weiter
+
+Hinweise zu `coder admin`:
+
+- im ersten Provider-Prompt genau einen Provider waehlen, nicht mehrere IDs auf einmal
+- weitere Provider danach ueber `Weiteren Provider einrichten?` oder spaeter erneut mit `coder admin --setup`
 
 ## Agent antwortet nicht
 

@@ -326,8 +326,8 @@ def _oauth_login_commands(provider_id: str) -> dict:
     commands = {
         "anthropic": {
             "cli": "claude",
-            "login": "claude",
-            "probe": "claude -p 'Reply exactly: OK'",
+            "login_args": [],
+            "probe_args": ["-p", "Reply exactly: OK"],
             "hint": (
                 "Claude wird gestartet. Fuehre '/login' aus wenn die UI erscheint,\n"
                 "dann Ctrl+D zum Beenden. Falls du ein Pro-/Team-/Enterprise-Abo hast,\n"
@@ -336,8 +336,8 @@ def _oauth_login_commands(provider_id: str) -> dict:
         },
         "openai": {
             "cli": "codex",
-            "login": "codex login --device-auth",
-            "probe": "codex --version",
+            "login_args": ["login", "--device-auth"],
+            "probe_args": ["--version"],
             "hint": (
                 "Codex startet den Device-Auth-Flow. Oeffne die angezeigte URL im Browser\n"
                 "und melde dich mit deinem ChatGPT-/OpenAI-Account an.\n"
@@ -348,11 +348,82 @@ def _oauth_login_commands(provider_id: str) -> dict:
     return commands.get(provider_id, {})
 
 
+def _candidate_cli_paths(cli_name: str) -> list[Path]:
+    candidates = [
+        Path.home() / ".local" / "bin" / cli_name,
+        Path.home() / "bin" / cli_name,
+        Path("/usr/local/bin") / cli_name,
+        Path("/usr/bin") / cli_name,
+    ]
+    if cli_name == "codex":
+        import subprocess
+
+        try:
+            npm_prefix = subprocess.run(
+                ["npm", "prefix", "-g"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            ).stdout.strip()
+        except Exception:
+            npm_prefix = ""
+        if npm_prefix:
+            candidates.append(Path(npm_prefix) / "bin" / "codex")
+    return candidates
+
+
+def _resolve_cli_path(cli_name: str) -> str | None:
+    import os
+    import shutil
+
+    resolved = shutil.which(cli_name)
+    if resolved:
+        return resolved
+    for candidate in _candidate_cli_paths(cli_name):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _cli_path_export_hint(cli_path: str) -> str | None:
+    try:
+        path = Path(cli_path).expanduser().resolve()
+    except Exception:
+        return None
+
+    home = Path.home().expanduser()
+    if path.parent == home / ".local" / "bin":
+        return 'echo \'export PATH="$HOME/.local/bin:$PATH"\' >> ~/.bashrc && source ~/.bashrc'
+    if path.parent == home / "bin":
+        return 'echo \'export PATH="$HOME/bin:$PATH"\' >> ~/.bashrc && source ~/.bashrc'
+    return None
+
+
+def _resolve_provider_choice(provider_choice: str) -> str | None:
+    from .models import DEFAULT_PROVIDERS
+
+    normalized = str(provider_choice or "").strip().lower()
+    if not normalized:
+        return DEFAULT_PROVIDERS[0].id
+    if "," in normalized or ";" in normalized or " " in normalized:
+        return None
+    for provider in DEFAULT_PROVIDERS:
+        if normalized == provider.id.lower():
+            return provider.id
+    if normalized.isdigit():
+        idx = int(normalized) - 1
+        if 0 <= idx < len(DEFAULT_PROVIDERS):
+            return DEFAULT_PROVIDERS[idx].id
+    return None
+
+
 def _run_oauth_login(console, provider_id: str) -> bool:
     """Run an interactive OAuth login flow for a provider.
 
     Returns True if the login probe succeeded.
     """
+    import shlex
     import shutil
     import subprocess
 
@@ -361,35 +432,45 @@ def _run_oauth_login(console, provider_id: str) -> bool:
         return False
 
     cli_name = commands["cli"]
-    login_cmd = commands["login"]
-    probe_cmd = commands["probe"]
+    login_args = list(commands["login_args"])
+    probe_args = list(commands["probe_args"])
     hint = commands["hint"]
+    cli_path = _resolve_cli_path(cli_name)
+    cli_on_path = shutil.which(cli_name)
 
     # Check if CLI is installed
-    if not shutil.which(cli_name):
+    if not cli_path:
         console.print(f"\n[red]CLI '{cli_name}' nicht gefunden.[/red]")
         if provider_id == "anthropic":
             console.print("[yellow]Installation: curl -fsSL https://claude.ai/install.sh | bash[/yellow]")
         elif provider_id == "openai":
             console.print("[yellow]Installation: npm install -g @openai/codex[/yellow]")
         return False
+    if not cli_on_path:
+        console.print(f"\n[yellow]CLI '{cli_name}' unter {cli_path} gefunden, aber nicht im PATH.[/yellow]")
+        export_hint = _cli_path_export_hint(cli_path)
+        if export_hint:
+            console.print(f"[yellow]Fuer neue Shells: {export_hint}[/yellow]")
 
     console.print(f"\n[bold yellow]OAuth-Login fuer {provider_id}:[/bold yellow]")
     console.print(f"[dim]{hint}[/dim]\n")
-    console.print(f"[cyan]Starte: {login_cmd}[/cyan]\n")
+    console.print(f"[cyan]Starte: {shlex.join([cli_path, *login_args])}[/cyan]\n")
 
     # Run the login command interactively
     try:
-        rc = subprocess.call(["bash", "-lc", login_cmd])
+        rc = subprocess.call([cli_path, *login_args])
+    except KeyboardInterrupt:
+        console.print("\n[yellow]OAuth-Login abgebrochen.[/yellow]")
+        return False
     except Exception as exc:
         console.print(f"[red]Login-Fehler: {exc}[/red]")
         return False
 
     # Probe to verify login succeeded
-    console.print(f"\n[dim]Pruefe Login... ({probe_cmd})[/dim]")
+    console.print(f"\n[dim]Pruefe Login... ({shlex.join([cli_path, *probe_args])})[/dim]")
     try:
         result = subprocess.run(
-            ["bash", "-lc", probe_cmd],
+            [cli_path, *probe_args],
             capture_output=True,
             text=True,
             timeout=60,
@@ -416,7 +497,7 @@ def _run_oauth_login(console, provider_id: str) -> bool:
     return probe_ok
 
 
-def run_interactive_setup_wizard() -> dict:
+def _run_interactive_setup_wizard_impl() -> dict:
     """Run an interactive setup wizard using Rich prompts.
 
     Supports both OAuth-login (Claude Pro, ChatGPT Plus) and API-Key
@@ -456,27 +537,19 @@ def run_interactive_setup_wizard() -> dict:
         console.print(f"  [cyan]{i}[/cyan]. {p.display_name} ({p.id}) [dim][{auth_info}][/dim]")
 
     # Ask for provider selection
-    provider_choice = Prompt.ask(
-        "\nProvider auswählen (Nummer oder ID)",
-        default="1",
-    )
-
-    # Resolve provider ID
-    selected_provider_id = "anthropic"
-    try:
-        idx = int(provider_choice) - 1
-        if 0 <= idx < len(DEFAULT_PROVIDERS):
-            selected_provider_id = DEFAULT_PROVIDERS[idx].id
-        else:
-            selected_provider_id = provider_choice
-    except ValueError:
-        selected_provider_id = provider_choice
-
-    # Validate provider ID
-    valid_ids = [p.id for p in DEFAULT_PROVIDERS]
-    if selected_provider_id not in valid_ids:
-        console.print(f"[yellow]Unbekannter Provider '{selected_provider_id}', verwende 'anthropic'.[/yellow]")
-        selected_provider_id = "anthropic"
+    selected_provider_id = ""
+    while not selected_provider_id:
+        provider_choice = Prompt.ask(
+            "\nProvider auswählen (genau eine Nummer oder ID)",
+            default="1",
+        )
+        selected_provider_id = _resolve_provider_choice(provider_choice)
+        if selected_provider_id:
+            break
+        console.print(
+            "[yellow]Bitte genau einen Provider als einzelne Nummer oder ID angeben, "
+            "z.B. '1' oder 'anthropic'. Weitere Provider kannst du danach hinzufügen.[/yellow]"
+        )
 
     # Get provider definition for auth type detection
     selected_provider = get_default_provider(selected_provider_id)
@@ -684,6 +757,14 @@ def run_interactive_setup_wizard() -> dict:
     return result
 
 
+def run_interactive_setup_wizard() -> dict:
+    try:
+        return _run_interactive_setup_wizard_impl()
+    except KeyboardInterrupt:
+        print("\nSetup abgebrochen.")
+        return {"success": False, "errors": ["Abgebrochen durch Benutzer"]}
+
+
 def check_and_run_setup() -> bool:
     """Check if Control Center needs setup and run wizard if needed.
 
@@ -709,6 +790,9 @@ def check_and_run_setup() -> bool:
             # (no user present to provide credentials interactively)
             result = run_setup_wizard(interactive=False, strict=False)
         return is_control_center_initialized()
+    except KeyboardInterrupt:
+        print("\nSetup abgebrochen.")
+        return False
     except Exception as e:
         print(f"Setup failed: {e}")
         try:

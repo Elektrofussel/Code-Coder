@@ -147,6 +147,35 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('reachability confirmed via reasoning-only response', detail)
 
+    @patch('coder.wizard.run_with_loader', return_value=0)
+    @patch('coder.wizard._resolve_cli_path')
+    def test_ensure_cli_installs_claude_via_official_installer(self, resolve_mock, run_mock) -> None:
+        from coder.wizard import ensure_cli
+
+        resolve_mock.side_effect = [None, '/tmp/home/.local/bin/claude']
+
+        ok, status = ensure_cli('claude', 'claude', True)
+
+        self.assertTrue(ok)
+        self.assertEqual(status, 'installed')
+        run_mock.assert_called_once_with(
+            ['bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash'],
+            'Installing claude CLI (silent)',
+        )
+
+    @patch('coder.wizard.shutil.which')
+    def test_installed_npm_packages_excludes_claude(self, which_mock) -> None:
+        from coder.wizard import _installed_npm_packages
+
+        def fake_which(name: str):
+            if name in ('npm', 'claude', 'codex'):
+                return f'/usr/bin/{name}'
+            return None
+
+        which_mock.side_effect = fake_which
+
+        self.assertEqual(_installed_npm_packages(), ['@openai/codex'])
+
 
 if __name__ == '__main__':
     unittest.main()

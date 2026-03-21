@@ -109,6 +109,7 @@ class InstallerScriptTest(TestCase):
         self.assertIn("DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash", stdout)
         self.assertIn("DRY-RUN: npm install -g @openai/codex", stdout)
         self.assertIn("DRY-RUN: refresh bash completion via", stdout)
+        self.assertIn("coder-user-local-bin-path", stdout)
         self.assertLess(
             stdout.index("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install"),
             stdout.index("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git"),
