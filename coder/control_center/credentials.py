@@ -211,8 +211,8 @@ class CredentialStore:
                 if migrated:
                     self._save()
                     logger.info("All credentials migrated to encrypted storage.")
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load credentials from %s: %s", SECRETS_FILE, exc)
 
     def _save(self) -> None:
         SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)

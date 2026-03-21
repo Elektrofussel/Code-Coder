@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from .models import (
     Agent,
@@ -49,8 +52,8 @@ class ProviderRegistry:
                 for pdata in data.get("providers", []):
                     p = Provider.from_dict(pdata)
                     self._providers[p.id] = p
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load providers from %s: %s", CC_PROVIDERS, exc)
 
     def _save(self) -> None:
         """Save providers to disk."""
@@ -131,8 +134,8 @@ class SubscriptionRegistry:
                 for sdata in data.get("subscriptions", []):
                     s = Subscription.from_dict(sdata)
                     self._subscriptions[s.id] = s
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load subscriptions from %s: %s", CC_SUBSCRIPTIONS, exc)
 
     def _save(self) -> None:
         """Save subscriptions to disk."""
@@ -213,8 +216,8 @@ class AgentRegistry:
                 for adata in data.get("agents", []):
                     a = Agent.from_dict(adata)
                     self._agents[a.id] = a
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to load agents from %s: %s", CC_AGENTS, exc)
 
     def _save(self) -> None:
         """Save agents to disk."""
@@ -292,7 +295,8 @@ def is_control_center_initialized() -> bool:
     try:
         data = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
         return data.get("initialized", False)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Failed to read CC config %s: %s", CC_CONFIG, exc)
         return False
 
 
@@ -302,8 +306,8 @@ def get_control_center_config() -> dict[str, Any]:
     if CC_CONFIG.exists():
         try:
             return json.loads(CC_CONFIG.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to parse CC config %s: %s", CC_CONFIG, exc)
     return {}
 
 

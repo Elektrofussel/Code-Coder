@@ -633,6 +633,24 @@ def run_interactive_setup_wizard() -> dict:
         result["system_mode"] = "READY"
         result["auth_method"] = "oauth"
 
+    # Persist OAuth credential so get_system_mode() can reach READY
+    if oauth_ok and result.get("success"):
+        try:
+            from .credentials import get_credential_store, CredentialType, CredentialStatus
+            store = get_credential_store()
+            sub_id = result.get("subscription", {}).get("id", "")
+            cred = store.create_secret(
+                name=f"{selected_provider_id}_oauth",
+                secret_value="oauth_verified",
+                credential_type=CredentialType.OAUTH,
+                subscription_id=sub_id,
+                provider_id=selected_provider_id,
+                notes="OAuth login verified via probe",
+            )
+            store.update_secret(cred.id, status=CredentialStatus.VALID)
+        except Exception:
+            pass
+
     if result.get("success"):
         console.print("[green]Control Center erfolgreich eingerichtet![/green]")
         if oauth_ok:
