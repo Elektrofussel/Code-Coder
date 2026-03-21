@@ -26,6 +26,8 @@ Wenn du gezielt Kommandos nachschlagen willst:
 
 ### Einstieg
 
+- [Komplettanleitung: Frischer Debian-Server](manuals/COMPLETE_SETUP.md)
+  Schritt-fuer-Schritt von einem leeren Server bis zum fertigen Code-Coder-System.
 - [Erste Schritte](manuals/GETTING_STARTED.md)
   Fuehrt von Installation und Setup bis zum ersten `coder code`-Lauf.
 
@@ -59,6 +61,7 @@ Wenn du gezielt Kommandos nachschlagen willst:
 
 ## Empfohlene Lesereihenfolge
 
+1. [Komplettanleitung: Frischer Debian-Server](manuals/COMPLETE_SETUP.md) (wenn du bei Null startest)
 1. [Erste Schritte](manuals/GETTING_STARTED.md)
 2. [Wizard-Kommandos](manuals/WIZARDS.md)
 3. [TUI-Handbuch](manuals/TUI.md)

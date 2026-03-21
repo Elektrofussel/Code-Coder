@@ -2,6 +2,8 @@
 
 Dieses Handbuch erklaert den praktischen Weg von einer Idee bis zu einem lauffaehigen Workspace.
 
+> **Frischer Server ohne curl/git?** Siehe die [Komplettanleitung](COMPLETE_SETUP.md) fuer den Weg von einem leeren Debian-System bis hierher.
+
 ## Voraussetzungen
 
 Du brauchst:
