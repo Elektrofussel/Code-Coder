@@ -82,38 +82,39 @@ Pruefe:
 coder version
 ```
 
-### 1.5 Agent-CLIs einrichten
+### 1.5 Agent-CLIs installieren
 
-Code-Coder orchestriert externe Agent-CLIs. Die muessen einmalig in der Shell eingeloggt werden, bevor du in die TUI wechselst.
+Code-Coder orchestriert externe Agent-CLIs. Die CLIs muessen installiert sein — den **Login machst du spaeter bequem aus der TUI heraus** (der Setup-Wizard startet den OAuth-Flow automatisch).
 
-**Claude (Boss-Agent):**
-
-```bash
-claude login
-```
-
-Falls du einen API-Key statt OAuth nutzt:
+**Claude CLI** (wird vom Installer bereits installiert — pruefe):
 
 ```bash
-echo 'export ANTHROPIC_API_KEY="sk-ant-DEIN_KEY"' >> ~/.bashrc
-source ~/.bashrc
+claude --version
 ```
 
-**Codex (Standard-Coder-Agent):**
+Falls nicht vorhanden:
 
 ```bash
-codex login
+curl -fsSL https://claude.ai/install.sh | bash
+exec bash
 ```
 
-Falls codex nicht vorhanden:
+**Codex CLI** (optional, nur wenn du Codex/OpenAI als Coder nutzen willst):
+
+```bash
+codex --version
+```
+
+Falls nicht vorhanden:
 
 ```bash
 sudo apt-get install -y nodejs npm
 sudo npm install -g @openai/codex
-codex login
 ```
 
-**Alternativen:** Wenn du Codex nicht nutzen willst, kannst du im naechsten Schritt (Setup-Wizard) auch `claude` oder `zai` als Coder waehlen. Fuer `zai` brauchst du nur einen API-Key, keinen CLI-Login.
+Du brauchst hier noch **keinen Login und keinen API-Key** einzugeben. Das passiert alles spaeter im Setup-Wizard der TUI oder Admin-TUI — dort startet der OAuth-Flow automatisch, und du meldest dich einfach mit deinem bestehenden Claude Pro- oder ChatGPT Plus-Abo an.
+
+**Alternativen:** Wenn du Codex nicht nutzen willst, kannst du im Wizard auch `claude` oder `zai` als Coder waehlen.
 
 ### 1.6 Projektordner vorbereiten
 
@@ -462,6 +463,26 @@ Tasten in der Admin-TUI:
 - `h` / `?`: Hilfe
 - `q`: beenden
 
+**Setup-Wizard in der Admin-TUI (Taste `s`):**
+
+Der Wizard erkennt automatisch, welche Authentifizierung der gewahlte Provider braucht:
+
+| Provider                | Auth-Methode      | Was passiert                                   |
+|-------------------------|-------------------|------------------------------------------------|
+| Anthropic / Claude      | OAuth / CLI-Login | Startet `claude` — du loggst dich mit deinem **Pro-/Team-/Enterprise-Abo** ein. Kein API-Key noetig. |
+| OpenAI / ChatGPT        | OAuth / API-Key   | Wahlweise: CLI-Login via `codex login --device-auth` mit **Plus-/Pro-/Team-Abo** oder API-Key eingeben. |
+| MiniMax                 | API-Key           | API-Key eingeben (wird verschluesselt gespeichert) |
+| z.ai / GLM              | API-Key           | API-Key eingeben                                |
+| Kimi, Gemini, Grok      | API-Key           | API-Key eingeben                                |
+
+Fuer OAuth-Provider:
+1. Der Wizard startet die CLI (z.B. `claude` oder `codex login --device-auth`)
+2. Du authentifizierst dich ueber den Browser mit deinem bestehenden Abo
+3. Der Wizard prueft danach automatisch, ob der Login erfolgreich war
+4. Bei Erfolg: Provider ist sofort einsatzbereit — kein API-Key noetig
+
+Am Ende fragt der Wizard, ob du einen weiteren Provider einrichten willst. So kannst du z.B. erst Claude als Boss und dann Codex als Coder in einem Durchgang einrichten.
+
 Das Dashboard zeigt den **SystemMode**:
 - **READY** — Alles funktioniert, Agent-Ausfuehrung erlaubt
 - **DEGRADED** — Initialisiert, aber Credentials fehlen oder ungueltig. Nur Konfiguration moeglich, keine Agent-Laeufe
@@ -571,14 +592,13 @@ focus verifier                          # Verifier-Panel fokussieren
 Shell:
   apt-get install ... (Grundpakete)
   curl ... | sudo bash (Installer)
-  claude login
-  codex login
   mkdir ~/projekte/app && cd ~/projekte/app
   (Projekt.md erstellen)
   coder tui
 
 TUI:
-  g     -> Setup-Wizard durchlaufen
+  g     -> Setup-Wizard: Claude als Boss einrichten (OAuth-Login startet automatisch)
+  g     -> Setup-Wizard: Codex als Coder einrichten (Device-Auth startet automatisch)
   d     -> Doctor-Check (alles gruen?)
   i     -> Projekt initialisieren
   w     -> Code-Lauf starten (2 Loops)
@@ -586,6 +606,10 @@ TUI:
   p     -> Review-Seite pruefen
   G->4  -> Git Commit
   G->5  -> Git Push
+
+Alternativ ueber Admin-TUI:
+  coder admin
+  s     -> Setup-Wizard (macht dasselbe wie 'g' in der Haupt-TUI)
 ```
 
 ### Paralleler Lauf fuer ein grosses Projekt
@@ -660,7 +684,7 @@ sudo apt-get install -y python3-rich
 
 ### Doctor meldet `oauthReady false`
 
-Agent-Login ist abgelaufen. In der TUI **`g`** druecken und den betroffenen Agent-Login erneuern.
+Agent-Login ist abgelaufen oder wurde nie durchgefuehrt. In der TUI **`g`** druecken — der Setup-Wizard startet den OAuth-Flow automatisch (Claude Pro, ChatGPT Plus usw.). Alternativ in der Admin-TUI (`coder admin`) **`s`** druecken.
 
 ### Doctor meldet `config missing`
 

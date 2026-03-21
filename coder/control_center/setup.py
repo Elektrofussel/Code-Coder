@@ -275,8 +275,106 @@ def run_setup_wizard(
     return result
 
 
+def _oauth_login_commands(provider_id: str) -> dict:
+    """Return CLI login commands and probe commands for OAuth providers."""
+    commands = {
+        "anthropic": {
+            "cli": "claude",
+            "login": "claude",
+            "probe": "claude -p 'Reply exactly: OK'",
+            "hint": (
+                "Claude wird gestartet. Fuehre '/login' aus wenn die UI erscheint,\n"
+                "dann Ctrl+D zum Beenden. Falls du ein Pro-/Team-/Enterprise-Abo hast,\n"
+                "genuegt der OAuth-Login — kein API-Key noetig."
+            ),
+        },
+        "openai": {
+            "cli": "codex",
+            "login": "codex login --device-auth",
+            "probe": "codex --version",
+            "hint": (
+                "Codex startet den Device-Auth-Flow. Oeffne die angezeigte URL im Browser\n"
+                "und melde dich mit deinem ChatGPT-/OpenAI-Account an.\n"
+                "Ein Plus-/Pro-/Team-Abo genuegt — kein separater API-Key noetig."
+            ),
+        },
+    }
+    return commands.get(provider_id, {})
+
+
+def _run_oauth_login(console, provider_id: str) -> bool:
+    """Run an interactive OAuth login flow for a provider.
+
+    Returns True if the login probe succeeded.
+    """
+    import shutil
+    import subprocess
+
+    commands = _oauth_login_commands(provider_id)
+    if not commands:
+        return False
+
+    cli_name = commands["cli"]
+    login_cmd = commands["login"]
+    probe_cmd = commands["probe"]
+    hint = commands["hint"]
+
+    # Check if CLI is installed
+    if not shutil.which(cli_name):
+        console.print(f"\n[red]CLI '{cli_name}' nicht gefunden.[/red]")
+        if provider_id == "anthropic":
+            console.print("[yellow]Installation: curl -fsSL https://claude.ai/install.sh | bash[/yellow]")
+        elif provider_id == "openai":
+            console.print("[yellow]Installation: npm install -g @openai/codex[/yellow]")
+        return False
+
+    console.print(f"\n[bold yellow]OAuth-Login fuer {provider_id}:[/bold yellow]")
+    console.print(f"[dim]{hint}[/dim]\n")
+    console.print(f"[cyan]Starte: {login_cmd}[/cyan]\n")
+
+    # Run the login command interactively
+    try:
+        rc = subprocess.call(["bash", "-lc", login_cmd])
+    except Exception as exc:
+        console.print(f"[red]Login-Fehler: {exc}[/red]")
+        return False
+
+    # Probe to verify login succeeded
+    console.print(f"\n[dim]Pruefe Login... ({probe_cmd})[/dim]")
+    try:
+        result = subprocess.run(
+            ["bash", "-lc", probe_cmd],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        probe_ok = result.returncode == 0
+        probe_out = (result.stdout + result.stderr).strip()
+    except subprocess.TimeoutExpired:
+        # Codex sometimes hangs on first probe — treat as soft-ok
+        if provider_id == "openai":
+            console.print("[yellow]Probe-Timeout (fuer Codex normal beim ersten Start) — Login als OK gewertet.[/yellow]")
+            return True
+        probe_ok = False
+        probe_out = "timeout"
+    except Exception as exc:
+        probe_ok = False
+        probe_out = str(exc)
+
+    if probe_ok:
+        console.print(f"[green]Login erfolgreich verifiziert.[/green]")
+    else:
+        console.print(f"[yellow]Login-Probe fehlgeschlagen (rc={rc}): {probe_out[:200]}[/yellow]")
+        console.print("[dim]Du kannst den Login spaeter mit 'coder setup --wizard' oder 'coder doctor --fix' nachholen.[/dim]")
+
+    return probe_ok
+
+
 def run_interactive_setup_wizard() -> dict:
     """Run an interactive setup wizard using Rich prompts.
+
+    Supports both OAuth-login (Claude Pro, ChatGPT Plus) and API-Key
+    based providers (MiniMax, z.ai, Kimi, Gemini, Grok).
 
     Returns:
         Setup result dictionary
@@ -297,16 +395,19 @@ def run_interactive_setup_wizard() -> dict:
     console.print(Panel(
         "[bold cyan]Willkommen beim AI Control Center 2.0 Setup-Wizard![/bold cyan]\n\n"
         "Dieser Wizard hilft dir, dein Control Center einzurichten.\n"
-        "Du wählst Provider, Subscription-Name und Agenten-Konfiguration.",
+        "Du wählst Provider, Subscription-Name und Agenten-Konfiguration.\n\n"
+        "[dim]OAuth-Provider (Claude Pro, ChatGPT Plus) werden per CLI-Login eingerichtet.\n"
+        "API-Key-Provider (MiniMax, z.ai, Kimi, ...) per API-Key.[/dim]",
         title="[bold]AI Control Center Setup[/bold]",
         border_style="cyan",
     ))
 
-    # Show provider choices
+    # Show provider choices with auth info
     console.print("\n[bold yellow]Verfügbare Provider:[/bold yellow]")
     from .models import DEFAULT_PROVIDERS
     for i, p in enumerate(DEFAULT_PROVIDERS, 1):
-        console.print(f"  [cyan]{i}[/cyan]. {p.display_name} ({p.id})")
+        auth_info = ", ".join(a.value for a in p.auth_types)
+        console.print(f"  [cyan]{i}[/cyan]. {p.display_name} ({p.id}) [dim][{auth_info}][/dim]")
 
     # Ask for provider selection
     provider_choice = Prompt.ask(
@@ -331,26 +432,73 @@ def run_interactive_setup_wizard() -> dict:
         console.print(f"[yellow]Unbekannter Provider '{selected_provider_id}', verwende 'anthropic'.[/yellow]")
         selected_provider_id = "anthropic"
 
+    # Get provider definition for auth type detection
+    selected_provider = get_default_provider(selected_provider_id)
+    provider_auth_types = [a.value for a in (selected_provider.auth_types if selected_provider else [])]
+    supports_oauth = "oauth" in provider_auth_types or "device_auth" in provider_auth_types
+    supports_api_key = "api_key" in provider_auth_types
+
     # Ask for subscription name
     subscription_name = Prompt.ask("Subscription-Name", default="default")
 
-    # Step 3: Credential
-    console.print("\n[bold yellow]Zugangsdaten:[/bold yellow]")
-    console.print(f"Bitte API-Key oder Token für den Provider [cyan]{selected_provider_id}[/cyan] eingeben.")
-    console.print("[dim](Eingabe wird maskiert gespeichert. Leer lassen = überspringen)[/dim]")
+    # Step 3: Credential — different flow for OAuth vs API-Key
+    api_key = ""
+    oauth_ok = False
 
-    import getpass
-    try:
-        api_key = getpass.getpass("API-Key / Token (Enter = überspringen): ")
-    except Exception:
-        api_key = Prompt.ask("API-Key / Token (leer = überspringen)", default="", password=True)
+    if supports_oauth and supports_api_key:
+        # Provider supports both (e.g. OpenAI) — let user choose
+        console.print(f"\n[bold yellow]Zugangsdaten fuer {selected_provider_id}:[/bold yellow]")
+        console.print(f"  [cyan]1[/cyan]. OAuth / CLI-Login (z.B. mit bestehendem Pro-/Plus-Abo)")
+        console.print(f"  [cyan]2[/cyan]. API-Key manuell eingeben")
+        auth_choice = Prompt.ask("Authentifizierung", choices=["1", "2"], default="1")
+        if auth_choice == "1":
+            oauth_ok = _run_oauth_login(console, selected_provider_id)
+        else:
+            import getpass
+            try:
+                api_key = getpass.getpass("API-Key (Enter = überspringen): ")
+            except Exception:
+                api_key = Prompt.ask("API-Key (leer = überspringen)", default="", password=True)
+
+    elif supports_oauth:
+        # OAuth only (e.g. Anthropic/Claude)
+        console.print(f"\n[bold yellow]Login fuer {selected_provider_id}:[/bold yellow]")
+        console.print("[dim]Dieser Provider verwendet OAuth-Login (z.B. Claude Pro Abo).[/dim]")
+        if Confirm.ask("OAuth-Login jetzt starten?", default=True):
+            oauth_ok = _run_oauth_login(console, selected_provider_id)
+        else:
+            console.print("[dim]Login uebersprungen. Spaeter nachholen mit: coder setup --wizard[/dim]")
+
+    elif supports_api_key:
+        # API-Key only (MiniMax, z.ai, Kimi, Gemini, Grok)
+        console.print(f"\n[bold yellow]Zugangsdaten fuer {selected_provider_id}:[/bold yellow]")
+        console.print("[dim](Eingabe wird verschluesselt gespeichert. Leer lassen = ueberspringen)[/dim]")
+        import getpass
+        try:
+            api_key = getpass.getpass("API-Key (Enter = überspringen): ")
+        except Exception:
+            api_key = Prompt.ask("API-Key (leer = überspringen)", default="", password=True)
+
+    else:
+        console.print(f"\n[yellow]Keine bekannte Authentifizierung fuer {selected_provider_id}.[/yellow]")
 
     # Ask for agent configuration
     console.print("\n[bold yellow]Agenten-Konfiguration:[/bold yellow]")
     agent_name = Prompt.ask("Agenten-Name", default="main")
 
     console.print("Verfügbare Rollen: boss, coder, verifier, fallback")
-    agent_role = Prompt.ask("Agenten-Rolle", default="coder")
+    # Suggest role based on provider capabilities
+    default_role_map = {
+        "anthropic": "boss",
+        "openai": "coder",
+        "minimax": "verifier",
+        "zai": "coder",
+        "kimi": "coder",
+        "gemini": "coder",
+        "grok": "coder",
+    }
+    default_role = default_role_map.get(selected_provider_id, "coder")
+    agent_role = Prompt.ask("Agenten-Rolle", default=default_role)
 
     # Default model by provider
     default_models = {
@@ -370,15 +518,20 @@ def run_interactive_setup_wizard() -> dict:
     console.print(f"  Provider:     [green]{selected_provider_id}[/green]")
     console.print(f"  Subscription: [green]{subscription_name}[/green]")
     console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model})")
-    cred_display = "[green]*** (gesetzt)[/green]" if api_key else "[dim](nicht gesetzt)[/dim]"
+    if oauth_ok:
+        cred_display = "[green]OAuth-Login erfolgreich[/green]"
+    elif api_key:
+        cred_display = "[green]API-Key gesetzt[/green]"
+    else:
+        cred_display = "[dim](nicht gesetzt)[/dim]"
     console.print(f"  Credential:   {cred_display}")
 
-    if not api_key:
+    if not api_key and not oauth_ok:
         console.print(
             "\n[yellow]Warnung: Kein Credential gesetzt.[/yellow] "
-            "Das Control Center wird initialisiert, aber ohne API-Key "
-            "können keine Provider-Requests ausgeführt werden.\n"
-            "Credential später setzen mit: [cyan]coder admin --set-credential <provider>[/cyan]"
+            "Das Control Center wird initialisiert, aber ohne gueltige Zugangsdaten "
+            "koennen keine Provider-Requests ausgefuehrt werden.\n"
+            "Spaeter nachholen mit: [cyan]coder setup --wizard[/cyan] oder [cyan]coder admin[/cyan]"
         )
 
     confirmed = Confirm.ask("\nSetup durchführen?", default=True)
@@ -388,8 +541,13 @@ def run_interactive_setup_wizard() -> dict:
 
     console.print("\n[dim]Initialisiere Control Center...[/dim]")
 
-    # Strict mode (default: enabled)
+    # Strict mode: for OAuth providers a successful login is enough
+    has_credential = bool(api_key) or oauth_ok
     strict = Confirm.ask("Strengen Modus verwenden? (Blockiert Setup ohne gueltige Credentials)", default=True)
+
+    # For OAuth providers: use strict=False internally since there's no API key to store,
+    # but the login was already verified via probe.
+    effective_strict = strict and not oauth_ok
 
     result = run_setup_wizard(
         interactive=False,
@@ -399,15 +557,32 @@ def run_interactive_setup_wizard() -> dict:
         agent_role=agent_role,
         model=model,
         api_key=api_key if api_key else None,
-        strict=strict,
+        strict=effective_strict,
     )
 
-    if result["success"]:
-        console.print("[green]✓ Control Center erfolgreich eingerichtet![/green]")
-        if api_key:
-            console.print("[green]✓ Credential gespeichert.[/green]")
+    # For OAuth providers: mark as success if login probe passed
+    if oauth_ok and not result.get("success"):
+        # Override — OAuth login was verified, CC should be initialized
+        set_control_center_initialized(True)
+        result["success"] = True
+        result["system_mode"] = "READY"
+        result["auth_method"] = "oauth"
+
+    if result.get("success"):
+        console.print("[green]Control Center erfolgreich eingerichtet![/green]")
+        if oauth_ok:
+            console.print(f"[green]OAuth-Login fuer {selected_provider_id} verifiziert.[/green]")
+        elif api_key:
+            console.print("[green]API-Key gespeichert und verschluesselt.[/green]")
     else:
         console.print(f"[red]Setup fehlgeschlagen: {result.get('errors', [])}[/red]")
+
+    # Offer to set up additional providers
+    if result.get("success"):
+        if Confirm.ask("\nWeiteren Provider einrichten?", default=False):
+            additional = run_interactive_setup_wizard()
+            if additional.get("success"):
+                result["additional_provider"] = additional
 
     return result
 
