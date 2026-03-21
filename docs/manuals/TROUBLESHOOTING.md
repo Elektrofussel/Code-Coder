@@ -49,6 +49,12 @@ Wenn auch Agent-CLIs aktualisiert werden sollen:
 bash install-coder.sh --with-codex
 ```
 
+Hinweise zum Installer:
+
+- automatische Paketinstallation funktioniert derzeit ueber `apt-get`, `dnf` oder `pacman`
+- mit `--skip-system-deps` ueberspringst du genau diesen Teil; fehlende Kern-Commands fuehren dann spaeter zum harten Abbruch
+- fehlgeschlagene `claude`- oder `codex`-Installationen laufen nicht mehr still weiter
+
 ## Agent antwortet nicht
 
 Typische Ursachen:

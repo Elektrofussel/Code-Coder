@@ -147,6 +147,13 @@ Nur Agent-CLIs aktualisieren:
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --non-interactive --agents-only --with-codex
 ```
 
+Wichtig zum aktuellen Installer-Verhalten:
+
+- Automatische System-Dependencies laufen auf unterstuetzten Systemen ueber `apt-get`, `dnf` oder `pacman`
+- wenn kein unterstuetzter Paketmanager gefunden wird, musst du die benoetigten Pakete selbst installieren
+- fehlgeschlagene Agent-Installationen brechen den Lauf jetzt hart ab
+- am Ende prueft der Installer verbindlich `git`, `python3`, `coder` sowie optional `claude` und `codex`
+
 ### Wichtigste Installer-Optionen
 
 - `--interactive`: Wizard explizit starten
@@ -155,6 +162,7 @@ curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-co
 - `--with-codex`: Codex-CLI per `npm -g` installieren oder aktualisieren
 - `--agents-only`: nur Agent-CLIs aktualisieren
 - `--code-coder-only`: nur Code-Coder-Repo aktualisieren
+- `--skip-system-deps`: automatische Paketinstallation ueberspringen
 - `--no-hard-reset`: bei lokal veraendertem Install-Checkout abbrechen statt ueberschreiben
 
 ---

@@ -12,12 +12,15 @@ INSTALLER = REPO_ROOT / "install-coder.sh"
 
 
 class InstallerScriptTest(TestCase):
-    def _run_installer(self, *args: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-        tmpdir = tempfile.TemporaryDirectory()
-        self.addCleanup(tmpdir.cleanup)
-        root = Path(tmpdir.name)
+    def _build_env(
+        self,
+        root: Path,
+        *,
+        env_extra: dict[str, str] | None = None,
+        path_prefix: Path | None = None,
+    ) -> dict[str, str]:
         home = root / "home"
-        home.mkdir()
+        home.mkdir(exist_ok=True)
 
         env = os.environ.copy()
         env["HOME"] = str(home)
@@ -26,6 +29,22 @@ class InstallerScriptTest(TestCase):
         env["CODER_BIN_LINK"] = str(root / "bin" / "coder")
         env["CODER_CONTROL_BIN_LINK"] = str(root / "bin" / "code-coder-control")
         env["CODER_REPO_URL"] = "https://example.invalid/Code-Coder.git"
+        if path_prefix is not None:
+            env["PATH"] = f"{path_prefix}:{env.get('PATH', '')}"
+        if env_extra:
+            env.update(env_extra)
+        return env
+
+    def _run_installer(
+        self,
+        *args: str,
+        env_extra: dict[str, str] | None = None,
+        path_prefix: Path | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        root = Path(tmpdir.name)
+        env = self._build_env(root, env_extra=env_extra, path_prefix=path_prefix)
 
         result = subprocess.run(
             ["bash", str(INSTALLER), *args],
@@ -35,6 +54,11 @@ class InstallerScriptTest(TestCase):
             text=True,
         )
         return result, root
+
+    def _write_executable(self, path: Path, content: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        path.chmod(0o755)
 
     def test_help_prints_usage_without_side_effects(self) -> None:
         result, root = self._run_installer("--help")
@@ -89,6 +113,40 @@ class InstallerScriptTest(TestCase):
             stdout.index("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install"),
             stdout.index("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git"),
         )
+        self.assertIn("DRY-RUN: verify coder via coder --help", stdout)
+        self.assertIn("DRY-RUN: verify claude via claude --help", stdout)
+        self.assertIn("DRY-RUN: verify codex via codex --version", stdout)
+
+    def test_dry_run_supports_dnf_package_manager(self) -> None:
+        result, _ = self._run_installer(
+            "--non-interactive",
+            "--dry-run",
+            "--with-codex",
+            env_extra={"CODER_INSTALLER_PKG_MANAGER": "dnf"},
+        )
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("- pkg-manager: dnf", result.stdout)
+        self.assertIn("DRY-RUN: dnf -y install", result.stdout)
+        self.assertIn("python3-rich", result.stdout)
+        self.assertIn("python3-cryptography", result.stdout)
+        self.assertNotIn("apt-get -o Dpkg::Use-Pty=0 -y -qq install", result.stdout)
+
+    def test_dry_run_supports_pacman_package_manager(self) -> None:
+        result, _ = self._run_installer(
+            "--non-interactive",
+            "--dry-run",
+            "--with-codex",
+            env_extra={"CODER_INSTALLER_PKG_MANAGER": "pacman"},
+        )
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("- pkg-manager: pacman", result.stdout)
+        self.assertIn("DRY-RUN: pacman -S --noconfirm --needed", result.stdout)
+        self.assertIn("python-rich", result.stdout)
+        self.assertIn("python-cryptography", result.stdout)
+        self.assertIn(" python ", f" {result.stdout} ")
+        self.assertNotIn("python3-rich", result.stdout)
 
     def test_agents_only_allows_codex_without_repo_update(self) -> None:
         result, _ = self._run_installer("--non-interactive", "--dry-run", "--agents-only", "--skip-claude", "--with-codex")
@@ -146,3 +204,167 @@ class InstallerScriptTest(TestCase):
         self.assertIn("- codex      : yes", stdout)
         self.assertIn("DRY-RUN: npm install -g @openai/codex", stdout)
         self.assertNotIn("git clone", stdout)
+
+    def test_claude_install_failure_is_fatal(self) -> None:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        root = Path(tmpdir.name)
+        fakebin = root / "fakebin"
+        self._write_executable(
+            fakebin / "sudo",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexec \"$@\"\n",
+        )
+        self._write_executable(
+            fakebin / "curl",
+            "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' '#!/usr/bin/env bash' 'exit 23'\n",
+        )
+        env = self._build_env(root, path_prefix=fakebin)
+
+        result = subprocess.run(
+            ["bash", str(INSTALLER), "--non-interactive", "--agents-only", "--skip-system-deps"],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Claude Code install failed.", result.stderr)
+
+    def test_codex_install_must_pass_post_install_check(self) -> None:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        root = Path(tmpdir.name)
+        fakebin = root / "fakebin"
+        self._write_executable(
+            fakebin / "sudo",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexec \"$@\"\n",
+        )
+        self._write_executable(
+            fakebin / "npm",
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "install" ] && [ "${{2:-}}" = "-g" ] && [ "${{3:-}}" = "@openai/codex" ]; then
+  cat > "{fakebin / "codex"}" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "--version" ]; then
+  echo "codex test version"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "{fakebin / "codex"}"
+  exit 0
+fi
+if [ "${{1:-}}" = "prefix" ] && [ "${{2:-}}" = "-g" ]; then
+  printf '%s\\n' "{root / "npm-global"}"
+  exit 0
+fi
+exit 1
+""",
+        )
+        env = self._build_env(root, path_prefix=fakebin)
+
+        result = subprocess.run(
+            [
+                "bash",
+                str(INSTALLER),
+                "--non-interactive",
+                "--agents-only",
+                "--skip-claude",
+                "--skip-system-deps",
+                "--with-codex",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("Verified codex at", result.stdout)
+
+    def test_repo_install_verifies_coder_binaries(self) -> None:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        root = Path(tmpdir.name)
+        fakebin = root / "fakebin"
+        self._write_executable(
+            fakebin / "sudo",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexec \"$@\"\n",
+        )
+        self._write_executable(
+            fakebin / "git",
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "--version" ]; then
+  echo "git version test"
+  exit 0
+fi
+if [ "${{1:-}}" = "clone" ]; then
+  dest="${{5}}"
+  mkdir -p "$dest/.git"
+  cat > "$dest/coder.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "--help" ]; then
+  echo "coder help"
+  exit 0
+fi
+if [ "${{1:-}}" = "completion" ] && [ "${{2:-}}" = "bash" ]; then
+  echo "# coder completion"
+  exit 0
+fi
+exit 0
+EOF
+  cat > "$dest/coder-control.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "--help" ]; then
+  echo "control help"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "$dest/coder.sh" "$dest/coder-control.sh"
+  exit 0
+fi
+if [ "${{1:-}}" = "-C" ] && [ "${{3:-}}" = "rev-parse" ]; then
+  echo "0123abc"
+  exit 0
+fi
+if [ "${{1:-}}" = "-C" ] && [ "${{3:-}}" = "diff" ]; then
+  exit 0
+fi
+if [ "${{1:-}}" = "-C" ] && [ "${{3:-}}" = "fetch" ]; then
+  exit 0
+fi
+if [ "${{1:-}}" = "-C" ] && [ "${{3:-}}" = "checkout" ]; then
+  exit 0
+fi
+exit 1
+""",
+        )
+        env = self._build_env(root, path_prefix=fakebin)
+
+        result = subprocess.run(
+            [
+                "bash",
+                str(INSTALLER),
+                "--non-interactive",
+                "--skip-claude",
+                "--skip-system-deps",
+                "--skip-shell-hook",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("Verified git at", result.stdout)
+        self.assertIn("Verified python3 at", result.stdout)
+        self.assertIn("Verified coder at", result.stdout)
+        self.assertIn("Verified code-coder-control at", result.stdout)

@@ -112,8 +112,11 @@ Was passiert:
 - clone/update nach `/opt/code-coder`
 - symlink `/usr/local/bin/coder`
 - symlink `/usr/local/bin/code-coder-control`
+- installiert System-Abhaengigkeiten automatisch ueber `apt-get`, `dnf` oder `pacman`, wenn einer davon verfuegbar ist
 - installiert/aktualisiert standardmäßig Claude Code
 - kann optional auch die Codex CLI aktualisieren
+- prueft am Ende verbindlich `git`, `python3`, `coder` sowie optional `claude` und `codex`
+- bricht bei fehlgeschlagenen Agent-Installationen jetzt hart ab statt halb installiert weiterzulaufen
 
 Danach:
 ```bash
@@ -140,6 +143,7 @@ Wichtige Flags:
 - `--with-codex`: installiert/aktualisiert zusätzlich `@openai/codex`
 - `--agents-only`: aktualisiert nur Agent-CLIs
 - `--code-coder-only`: aktualisiert nur das Code-Coder-Repo
+- `--skip-system-deps`: ueberspringt automatische Paketinstallation; fehlende Kern-Commands fuehren dann spaeter zum Abbruch
 - `--no-hard-reset`: bricht bei lokalen Änderungen im Install-Checkout ab statt sie zu überschreiben
 
 ---

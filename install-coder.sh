@@ -20,6 +20,9 @@ INTERACTIVE_MODE="auto"
 INTERACTIVE_ENABLED=0
 INITIAL_ARG_COUNT=0
 TTY_READY=0
+PACKAGE_MANAGER=""
+PACKAGE_UPDATE_CMD=()
+PACKAGE_INSTALL_CMD=()
 
 SUDO_CMD=()
 TARGET_USER=""
@@ -64,7 +67,7 @@ Optionen:
   --target-user USER    Zieluser fuer ~/.bashrc und User-Completion
   --with-codex          Codex CLI per npm -g installieren/aktualisieren
   --skip-claude         Claude Code Install/Update ueberspringen
-  --skip-system-deps    apt Runtime-Dependencies nicht anfassen
+  --skip-system-deps    System-/Runtime-Dependencies nicht anfassen
   --skip-shell-hook     Bash-Completion-Dateien/Hook nicht schreiben
   --agents-only         Nur Agent-CLIs aktualisieren, Code-Coder-Repo auslassen
   --code-coder-only     Nur Code-Coder aktualisieren, keine Agent-CLIs
@@ -104,6 +107,93 @@ run_privileged_cmd() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "Missing command: $1"
+}
+
+set_package_manager() {
+  PACKAGE_MANAGER="$1"
+  case "$PACKAGE_MANAGER" in
+    apt-get)
+      PACKAGE_UPDATE_CMD=(apt-get -qq update)
+      PACKAGE_INSTALL_CMD=(apt-get -o Dpkg::Use-Pty=0 -y -qq install)
+      ;;
+    dnf)
+      PACKAGE_UPDATE_CMD=()
+      PACKAGE_INSTALL_CMD=(dnf -y install)
+      ;;
+    pacman)
+      PACKAGE_UPDATE_CMD=()
+      PACKAGE_INSTALL_CMD=(pacman -S --noconfirm --needed)
+      ;;
+    *)
+      die "Unsupported package manager: $PACKAGE_MANAGER"
+      ;;
+  esac
+}
+
+detect_package_manager() {
+  local override="${CODER_INSTALLER_PKG_MANAGER:-auto}"
+
+  PACKAGE_MANAGER=""
+  PACKAGE_UPDATE_CMD=()
+  PACKAGE_INSTALL_CMD=()
+
+  if [ "$INSTALL_SYSTEM_DEPS" -ne 1 ]; then
+    return 0
+  fi
+
+  case "$override" in
+    auto|"")
+      if command -v apt-get >/dev/null 2>&1; then
+        set_package_manager apt-get
+      elif command -v dnf >/dev/null 2>&1; then
+        set_package_manager dnf
+      elif command -v pacman >/dev/null 2>&1; then
+        set_package_manager pacman
+      fi
+      ;;
+    apt|apt-get)
+      if [ "$DRY_RUN" -ne 1 ]; then
+        need_cmd apt-get
+      fi
+      set_package_manager apt-get
+      ;;
+    dnf)
+      if [ "$DRY_RUN" -ne 1 ]; then
+        need_cmd dnf
+      fi
+      set_package_manager dnf
+      ;;
+    pacman)
+      if [ "$DRY_RUN" -ne 1 ]; then
+        need_cmd pacman
+      fi
+      set_package_manager pacman
+      ;;
+    *)
+      die "Unsupported package manager override: $override"
+      ;;
+  esac
+}
+
+resolve_package_name() {
+  local logical_name="$1"
+
+  case "$PACKAGE_MANAGER" in
+    pacman)
+      case "$logical_name" in
+        python3) printf 'python\n' ;;
+        python3-rich) printf 'python-rich\n' ;;
+        python3-cryptography) printf 'python-cryptography\n' ;;
+        *) printf '%s\n' "$logical_name" ;;
+      esac
+      ;;
+    apt-get|dnf)
+      printf '%s\n' "$logical_name"
+      ;;
+    *)
+      printf '%s\n' "$logical_name"
+      ;;
+  esac
 }
 
 has_tty() {
@@ -628,6 +718,9 @@ check_prerequisites() {
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
     need_cmd curl
   fi
+  if [ "$INSTALL_CODEX" -eq 1 ]; then
+    need_cmd npm
+  fi
 }
 
 show_plan() {
@@ -636,6 +729,9 @@ show_plan() {
   log "- claude     : $([ "$INSTALL_CLAUDE" -eq 1 ] && echo yes || echo no)"
   log "- codex      : $([ "$INSTALL_CODEX" -eq 1 ] && echo yes || echo no)"
   log "- system-deps: $([ "$INSTALL_SYSTEM_DEPS" -eq 1 ] && echo yes || echo no)"
+  if [ "$INSTALL_SYSTEM_DEPS" -eq 1 ]; then
+    log "- pkg-manager: ${PACKAGE_MANAGER:-manual}"
+  fi
   log "- shell-hook : $([ "$INSTALL_SHELL_HOOK" -eq 1 ] && echo yes || echo no)"
   log "- dry-run    : $([ "$DRY_RUN" -eq 1 ] && echo yes || echo no)"
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
@@ -691,21 +787,25 @@ install_or_update_repo() {
 }
 
 install_system_dependencies() {
-  local packages=(tmux python3-rich python3-cryptography bash-completion)
+  local logical_packages=(tmux python3-rich python3-cryptography bash-completion)
+  local packages=()
   local unique_packages=()
   local package
   declare -A seen_packages=()
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
-    packages+=(git python3 ca-certificates)
+    logical_packages+=(git python3 ca-certificates)
   fi
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
-    packages+=(curl ca-certificates)
+    logical_packages+=(curl ca-certificates)
   fi
   if [ "$INSTALL_CODEX" -eq 1 ]; then
-    packages+=(nodejs npm ca-certificates)
+    logical_packages+=(nodejs npm ca-certificates)
   fi
 
-  for package in "${packages[@]}"; do
+  detect_package_manager
+
+  for package in "${logical_packages[@]}"; do
+    package="$(resolve_package_name "$package")"
     if [ -z "${seen_packages[$package]:-}" ]; then
       unique_packages+=("$package")
       seen_packages["$package"]=1
@@ -717,22 +817,27 @@ install_system_dependencies() {
     return 0
   fi
 
-  if ! command -v apt-get >/dev/null 2>&1; then
-    warn "apt-get nicht gefunden. Runtime-Dependencies bitte manuell installieren: ${packages[*]}"
+  if [ -z "$PACKAGE_MANAGER" ]; then
+    warn "Kein unterstuetzter Paketmanager erkannt (apt-get, dnf, pacman). Bitte diese Pakete manuell installieren: ${packages[*]}"
     return 0
   fi
 
-  log "Installing runtime dependencies (${packages[*]})..."
+  log "Installing runtime dependencies via $PACKAGE_MANAGER (${packages[*]})..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    run_privileged_cmd apt-get -qq update
-    run_privileged_cmd apt-get -o Dpkg::Use-Pty=0 -y -qq install "${packages[@]}"
+    if [ "${#PACKAGE_UPDATE_CMD[@]}" -gt 0 ]; then
+      run_privileged_cmd "${PACKAGE_UPDATE_CMD[@]}"
+    fi
+    run_privileged_cmd "${PACKAGE_INSTALL_CMD[@]}" "${packages[@]}"
     return 0
   fi
 
   export DEBIAN_FRONTEND=noninteractive
   export APT_LISTCHANGES_FRONTEND=none
-  if ! "${SUDO_CMD[@]}" apt-get -qq update || ! "${SUDO_CMD[@]}" apt-get -o Dpkg::Use-Pty=0 -y -qq install "${packages[@]}"; then
-    warn "Einige Runtime-Dependencies konnten nicht installiert werden. TUI oder Agent-CLIs koennten fehlen."
+  if [ "${#PACKAGE_UPDATE_CMD[@]}" -gt 0 ] && ! "${SUDO_CMD[@]}" "${PACKAGE_UPDATE_CMD[@]}"; then
+    die "System-Abhaengigkeiten konnten mit $PACKAGE_MANAGER nicht aktualisiert werden."
+  fi
+  if ! "${SUDO_CMD[@]}" "${PACKAGE_INSTALL_CMD[@]}" "${packages[@]}"; then
+    die "System-Abhaengigkeiten konnten mit $PACKAGE_MANAGER nicht installiert werden."
   fi
 }
 
@@ -746,7 +851,7 @@ install_or_update_claude() {
   if curl -fsSL https://claude.ai/install.sh | bash; then
     log "Claude Code installed/updated successfully."
   else
-    warn "Claude Code install failed (continuing anyway)."
+    die "Claude Code install failed."
   fi
 }
 
@@ -757,28 +862,109 @@ install_or_update_codex() {
     return 0
   fi
   if ! command -v npm >/dev/null 2>&1; then
-    warn "npm nicht gefunden. Installiere nodejs/npm oder starte erneut ohne --skip-system-deps."
-    return 0
+    die "npm nicht gefunden. Installiere nodejs/npm oder starte erneut ohne --skip-system-deps."
   fi
   if "${SUDO_CMD[@]}" npm install -g @openai/codex; then
     log "Codex CLI installed/updated successfully."
   else
-    warn "Codex CLI install failed (continuing anyway)."
+    die "Codex CLI install failed."
   fi
 }
 
 install_symlinks() {
+  ensure_dir "$(dirname "$BIN_LINK")"
+  ensure_dir "$(dirname "$CONTROL_BIN_LINK")"
   run_privileged_cmd ln -sf "$INSTALL_DIR/coder.sh" "$BIN_LINK"
   run_privileged_cmd ln -sf "$INSTALL_DIR/coder-control.sh" "$CONTROL_BIN_LINK"
 }
 
-smoke_check() {
-  if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: smoke-check $(printf '%q' "$BIN_LINK") --help"
+command_candidates() {
+  local name="$1"
+  local npm_prefix=""
+
+  case "$name" in
+    coder)
+      printf '%s\n' "$BIN_LINK" "$INSTALL_DIR/coder.sh"
+      ;;
+    code-coder-control)
+      printf '%s\n' "$CONTROL_BIN_LINK" "$INSTALL_DIR/coder-control.sh"
+      ;;
+    claude|codex)
+      printf '%s\n' \
+        "$TARGET_HOME/.local/bin/$name" \
+        "$TARGET_HOME/bin/$name" \
+        "$HOME/.local/bin/$name" \
+        "$HOME/bin/$name" \
+        "/usr/local/bin/$name" \
+        "/usr/bin/$name"
+      if [ "$name" = "codex" ] && command -v npm >/dev/null 2>&1; then
+        npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+        if [ -n "$npm_prefix" ]; then
+          printf '%s\n' "$npm_prefix/bin/codex"
+        fi
+      fi
+      ;;
+  esac
+}
+
+find_command_path() {
+  local name="$1"
+  local path=""
+
+  if path="$(command -v "$name" 2>/dev/null)"; then
+    printf '%s\n' "$path"
     return 0
   fi
-  if ! "$BIN_LINK" --help >/dev/null 2>&1; then
-    die "coder command not runnable"
+
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    [ -x "$path" ] || continue
+    printf '%s\n' "$path"
+    return 0
+  done < <(command_candidates "$name")
+
+  return 1
+}
+
+verify_command() {
+  local label="$1"
+  local name="$2"
+  shift 2
+  local probe_args=("$@")
+  local resolved=""
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ "${#probe_args[@]}" -gt 0 ]; then
+      log "DRY-RUN: verify $label via $(quote_cmd "$name" "${probe_args[@]}")"
+    else
+      log "DRY-RUN: verify $label via $(quote_cmd "$name")"
+    fi
+    return 0
+  fi
+
+  if ! resolved="$(find_command_path "$name")"; then
+    die "$label wurde nach der Installation nicht gefunden."
+  fi
+
+  if [ "${#probe_args[@]}" -gt 0 ] && ! "$resolved" "${probe_args[@]}" >/dev/null 2>&1; then
+    die "$label wurde gefunden ($resolved), aber die Probe ist fehlgeschlagen."
+  fi
+
+  log "Verified $label at $resolved"
+}
+
+verify_installation() {
+  if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
+    verify_command "git" git --version
+    verify_command "python3" python3 --version
+    verify_command "coder" coder --help
+    verify_command "code-coder-control" code-coder-control --help
+  fi
+  if [ "$INSTALL_CLAUDE" -eq 1 ]; then
+    verify_command "claude" claude --help
+  fi
+  if [ "$INSTALL_CODEX" -eq 1 ]; then
+    verify_command "codex" codex --version
   fi
 }
 
@@ -875,6 +1061,7 @@ main() {
 
   normalize_requested_actions
   validate_requested_actions
+  detect_package_manager
   show_plan
   confirm_plan_if_interactive
 
@@ -894,10 +1081,10 @@ main() {
 
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     install_symlinks
-    smoke_check
     install_completion
   fi
 
+  verify_installation
   print_summary
 }
 
