@@ -1,7 +1,10 @@
 from __future__ import annotations
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 from .provider_matrix import (
     AGENT_CATALOG,
@@ -130,7 +133,8 @@ def _get_cfg_cached() -> dict:
     if _CFG_CACHE is None:
         try:
             _CFG_CACHE = load_cfg()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Failed to load config from %s: %s", CFG, exc)
             _CFG_CACHE = {}
     return _CFG_CACHE
 

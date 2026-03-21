@@ -56,6 +56,12 @@ $SUDO mkdir -p "$(dirname "$INSTALL_DIR")"
 
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "[coder-installer] Updating existing install at $INSTALL_DIR"
+  # Check for local modifications before overwriting
+  if ! $SUDO git -C "$INSTALL_DIR" diff --quiet 2>/dev/null; then
+    echo "[coder-installer] WARNING: Local modifications detected in $INSTALL_DIR"
+    echo "[coder-installer] Stashing changes before update..."
+    $SUDO git -C "$INSTALL_DIR" stash --include-untracked || true
+  fi
   $SUDO git -C "$INSTALL_DIR" fetch --all --prune
   $SUDO git -C "$INSTALL_DIR" checkout "$BRANCH"
   $SUDO git -C "$INSTALL_DIR" reset --hard "origin/$BRANCH"
@@ -67,15 +73,19 @@ fi
 
 $SUDO chmod +x "$INSTALL_DIR/coder.sh"
 
-# best-effort runtime deps for TUI (silent)
+# best-effort runtime deps for TUI
 if [ "${EUID}" -eq 0 ]; then
   export DEBIAN_FRONTEND=noninteractive
   export APT_LISTCHANGES_FRONTEND=none
-  (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich python3-cryptography bash-completion) >/dev/null 2>&1 || true
+  echo "[coder-installer] Installing runtime dependencies (tmux, python3-rich, python3-cryptography, bash-completion)..."
+  if ! (apt-get -qq update && apt-get -o Dpkg::Use-Pty=0 -y -qq install tmux python3-rich python3-cryptography bash-completion) 2>&1; then
+    echo "[coder-installer] WARNING: Some runtime dependencies could not be installed. TUI may not work correctly."
+  fi
 fi
 
 # Install or update Claude Code
-echo "[coder-installer] Installing/updating Claude Code..."
+echo "[coder-installer] Installing/updating Claude Code via https://claude.ai/install.sh ..."
+echo "[coder-installer] NOTE: This downloads and executes a remote script. Review at https://claude.ai/install.sh"
 if curl -fsSL https://claude.ai/install.sh | bash; then
   echo "[coder-installer] Claude Code installed/updated successfully."
 else
