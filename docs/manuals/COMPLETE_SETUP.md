@@ -63,6 +63,9 @@ su - coder
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash
 ```
 
+Mit Terminal startet dieser Aufruf den interaktiven Installer-Wizard.
+Die Profil-Auswahl nutzt Pfeiltasten plus Enter; Rueckfragen laufen direkt im Terminal.
+
 Der Installer:
 - klont das Repository nach `/opt/code-coder/`
 - erstellt `/usr/local/bin/coder` und `/usr/local/bin/code-coder-control`
@@ -75,10 +78,14 @@ Hilfe und sichere Vorschau:
 
 ```bash
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --help
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --interactive
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --non-interactive
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --dry-run --with-codex
 ```
 
 Nuetzliche Installer-Modi:
+- `--interactive`: Wizard explizit starten
+- `--non-interactive`: Rueckfragen deaktivieren
 - `--with-codex`: installiert/aktualisiert auch `@openai/codex`
 - `--agents-only`: aktualisiert nur Agent-CLIs
 - `--code-coder-only`: aktualisiert nur Code-Coder

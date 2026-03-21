@@ -6,14 +6,20 @@ INSTALL_DIR="${CODER_INSTALL_DIR:-/opt/code-coder}"
 BIN_LINK="${CODER_BIN_LINK:-/usr/local/bin/coder}"
 CONTROL_BIN_LINK="${CODER_CONTROL_BIN_LINK:-/usr/local/bin/code-coder-control}"
 BRANCH="${CODER_BRANCH:-main}"
+TTY_PATH="${CODER_INSTALLER_TTY_PATH:-/dev/tty}"
 
 DRY_RUN=0
+DRY_RUN_SET=0
 INSTALL_CODE_CODER=1
 INSTALL_SYSTEM_DEPS=1
 INSTALL_SHELL_HOOK=1
 ALLOW_OVERWRITE=1
 INSTALL_CLAUDE=1
 INSTALL_CODEX=0
+INTERACTIVE_MODE="auto"
+INTERACTIVE_ENABLED=0
+INITIAL_ARG_COUNT=0
+TTY_READY=0
 
 SUDO_CMD=()
 TARGET_USER=""
@@ -41,12 +47,14 @@ Usage: install-coder.sh [options]
 Installiert oder aktualisiert Code-Coder und optional die lokalen Agent-CLIs.
 
 Standardverhalten:
-  - aktualisiert/klont Code-Coder nach /opt/code-coder
-  - installiert/aktualisiert Claude Code
-  - richtet Symlinks und Bash-Completion ein
+  - mit Terminal und ohne Flags startet ein interaktiver Assistent
+  - ohne Terminal oder mit --non-interactive laeuft der Default-Plan direkt durch
+  - der Default-Plan aktualisiert Code-Coder und Claude Code
 
 Optionen:
   -h, --help            Diese Hilfe anzeigen und beenden
+  --interactive         Interaktiven Assistenten erzwingen
+  --non-interactive     Rueckfragen deaktivieren und Flags direkt ausfuehren
   --dry-run             Nur geplante Schritte ausgeben, nichts schreiben
   --repo-url URL        Git-Repository fuer Code-Coder
   --branch NAME         Git-Branch fuer Code-Coder
@@ -65,10 +73,11 @@ Optionen:
 Beispiele:
   bash install-coder.sh
   bash install-coder.sh --help
-  bash install-coder.sh --dry-run --with-codex
+  bash install-coder.sh --non-interactive --dry-run --with-codex
   bash install-coder.sh --code-coder-only
   bash install-coder.sh --agents-only --with-codex
-  curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --with-codex
+  curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
+  curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --non-interactive --with-codex
 EOF
 }
 
@@ -95,6 +104,165 @@ run_privileged_cmd() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "Missing command: $1"
+}
+
+has_tty() {
+  [ -e "$TTY_PATH" ] && [ -r "$TTY_PATH" ] && [ -w "$TTY_PATH" ]
+}
+
+setup_tty() {
+  if [ "$TTY_READY" -eq 1 ]; then
+    return 0
+  fi
+  exec 3<>"$TTY_PATH" || die "Kein interaktives Terminal verfuegbar fuer Rueckfragen"
+  TTY_READY=1
+}
+
+tty_print() {
+  setup_tty
+  printf '%b' "$*" >&3
+}
+
+tty_println() {
+  setup_tty
+  printf '%b\n' "$*" >&3
+}
+
+tty_prompt_text() {
+  local outvar="$1"
+  local prompt="$2"
+  local default_value="$3"
+  local answer=""
+
+  setup_tty
+  while true; do
+    if [ -n "$default_value" ]; then
+      printf '%s [%s]: ' "$prompt" "$default_value" >&3
+    else
+      printf '%s: ' "$prompt" >&3
+    fi
+    IFS= read -r -u 3 answer || die "Interaktiver Installer abgebrochen"
+    if [ -z "$answer" ]; then
+      answer="$default_value"
+    fi
+    printf -v "$outvar" '%s' "$answer"
+    return 0
+  done
+}
+
+tty_prompt_confirm() {
+  local outvar="$1"
+  local prompt="$2"
+  local default_value="$3"
+  local suffix="[y/N]"
+  local answer=""
+  local normalized=""
+
+  setup_tty
+  if [ "$default_value" -eq 1 ]; then
+    suffix="[Y/n]"
+  fi
+
+  while true; do
+    printf '%s %s ' "$prompt" "$suffix" >&3
+    IFS= read -r -u 3 answer || die "Interaktiver Installer abgebrochen"
+    if [ -z "$answer" ]; then
+      printf -v "$outvar" '%s' "$default_value"
+      return 0
+    fi
+    normalized="$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')"
+    case "$normalized" in
+      y|yes|j|ja)
+        printf -v "$outvar" '1'
+        return 0
+        ;;
+      n|no|nein)
+        printf -v "$outvar" '0'
+        return 0
+        ;;
+    esac
+    tty_println "Bitte mit j/ja oder n/nein antworten."
+  done
+}
+
+tty_select_one() {
+  local outvar="$1"
+  local prompt="$2"
+  local default_value="$3"
+  shift 3
+  local specs=("$@")
+  local values=()
+  local labels=()
+  local spec=""
+  local value=""
+  local label=""
+  local count=0
+  local selected=0
+  local idx=0
+  local key=""
+  local seq1=""
+  local seq2=""
+
+  for spec in "${specs[@]}"; do
+    value="${spec%%|*}"
+    label="${spec#*|}"
+    values+=("$value")
+    labels+=("$label")
+  done
+
+  count="${#values[@]}"
+  [ "$count" -gt 0 ] || die "tty_select_one ohne Optionen aufgerufen"
+
+  for idx in "${!values[@]}"; do
+    if [ "${values[$idx]}" = "$default_value" ]; then
+      selected="$idx"
+      break
+    fi
+  done
+
+  setup_tty
+  tty_println ""
+  tty_println "$prompt"
+  tty_println "  [Pfeil hoch/runter oder j/k, Enter = Auswahl]"
+
+  while true; do
+    for idx in "${!labels[@]}"; do
+      printf '\033[2K\r' >&3
+      if [ "$idx" -eq "$selected" ]; then
+        printf '  > %s\n' "${labels[$idx]}" >&3
+      else
+        printf '    %s\n' "${labels[$idx]}" >&3
+      fi
+    done
+
+    IFS= read -rsn1 -u 3 key || die "Interaktiver Installer abgebrochen"
+    if [ "$key" = $'\x1b' ]; then
+      seq1=""
+      seq2=""
+      IFS= read -rsn1 -t 0.1 -u 3 seq1 || true
+      if [ "$seq1" = "[" ]; then
+        IFS= read -rsn1 -t 0.1 -u 3 seq2 || true
+      fi
+      key="$key$seq1$seq2"
+    fi
+
+    case "$key" in
+      $'\x1b[A'|k|K)
+        selected=$(( (selected - 1 + count) % count ))
+        ;;
+      $'\x1b[B'|j|J)
+        selected=$(( (selected + 1) % count ))
+        ;;
+      "")
+        printf -v "$outvar" '%s' "${values[$selected]}"
+        printf '\033[2K\r' >&3
+        printf '  => %s\n' "${labels[$selected]}" >&3
+        return 0
+        ;;
+    esac
+
+    printf '\033[%sA' "$count" >&3
+  done
 }
 
 is_target_home_path() {
@@ -188,8 +356,15 @@ parse_args() {
         print_help
         exit 0
         ;;
+      --interactive)
+        INTERACTIVE_MODE="yes"
+        ;;
+      --non-interactive)
+        INTERACTIVE_MODE="no"
+        ;;
       --dry-run)
         DRY_RUN=1
+        DRY_RUN_SET=1
         ;;
       --repo-url)
         shift
@@ -274,6 +449,167 @@ prepare_privilege_mode() {
   fi
 }
 
+determine_interactive_mode() {
+  case "$INTERACTIVE_MODE" in
+    yes)
+      has_tty || die "--interactive verlangt ein verfuegbares Terminal"
+      INTERACTIVE_ENABLED=1
+      ;;
+    no)
+      INTERACTIVE_ENABLED=0
+      ;;
+    auto)
+      if [ "$INITIAL_ARG_COUNT" -eq 0 ] && has_tty; then
+        INTERACTIVE_ENABLED=1
+      else
+        INTERACTIVE_ENABLED=0
+      fi
+      ;;
+    *)
+      die "Ungueltiger Interaktiv-Modus: $INTERACTIVE_MODE"
+      ;;
+  esac
+}
+
+current_profile_key() {
+  if [ "$INSTALL_CODE_CODER" -eq 1 ] && [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$INSTALL_CODEX" -eq 0 ]; then
+    printf 'standard\n'
+  elif [ "$INSTALL_CODE_CODER" -eq 1 ] && [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$INSTALL_CODEX" -eq 1 ]; then
+    printf 'full\n'
+  elif [ "$INSTALL_CODE_CODER" -eq 1 ] && [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ]; then
+    printf 'code\n'
+  elif [ "$INSTALL_CODE_CODER" -eq 0 ] && [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$INSTALL_CODEX" -eq 1 ]; then
+    printf 'agents-both\n'
+  elif [ "$INSTALL_CODE_CODER" -eq 0 ] && [ "$INSTALL_CLAUDE" -eq 1 ] && [ "$INSTALL_CODEX" -eq 0 ]; then
+    printf 'agents-claude\n'
+  elif [ "$INSTALL_CODE_CODER" -eq 0 ] && [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 1 ]; then
+    printf 'agents-codex\n'
+  else
+    printf 'custom\n'
+  fi
+}
+
+apply_profile_selection() {
+  local profile="$1"
+  case "$profile" in
+    standard)
+      INSTALL_CODE_CODER=1
+      INSTALL_CLAUDE=1
+      INSTALL_CODEX=0
+      ;;
+    full)
+      INSTALL_CODE_CODER=1
+      INSTALL_CLAUDE=1
+      INSTALL_CODEX=1
+      ;;
+    code)
+      INSTALL_CODE_CODER=1
+      INSTALL_CLAUDE=0
+      INSTALL_CODEX=0
+      ;;
+    agents-both)
+      INSTALL_CODE_CODER=0
+      INSTALL_CLAUDE=1
+      INSTALL_CODEX=1
+      ;;
+    agents-claude)
+      INSTALL_CODE_CODER=0
+      INSTALL_CLAUDE=1
+      INSTALL_CODEX=0
+      ;;
+    agents-codex)
+      INSTALL_CODE_CODER=0
+      INSTALL_CLAUDE=0
+      INSTALL_CODEX=1
+      ;;
+    custom)
+      ;;
+    cancel)
+      die "Installation abgebrochen."
+      ;;
+    *)
+      die "Unbekanntes Installationsprofil: $profile"
+      ;;
+  esac
+}
+
+normalize_requested_actions() {
+  if [ "$INSTALL_CODE_CODER" -eq 0 ]; then
+    INSTALL_SHELL_HOOK=0
+  fi
+}
+
+run_interactive_wizard() {
+  local profile=""
+  local answer=0
+  local overwrite_mode="overwrite"
+
+  setup_tty
+  tty_println ""
+  tty_println "Code-Coder Installer Wizard"
+  tty_println "Waehle mit Pfeiltasten und Enter. Rueckfragen laufen ueber dieses Terminal."
+
+  tty_select_one profile "Installationsprofil waehlen:" "$(current_profile_key)" \
+    "standard|Standard: Code-Coder + Claude Code aktualisieren" \
+    "full|Voll: Code-Coder + Claude Code + Codex aktualisieren" \
+    "code|Nur Code-Coder aktualisieren" \
+    "agents-both|Nur Agenten aktualisieren: Claude Code + Codex" \
+    "agents-claude|Nur Agenten aktualisieren: Claude Code" \
+    "agents-codex|Nur Agenten aktualisieren: Codex" \
+    "custom|Benutzerdefiniert konfigurieren" \
+    "cancel|Abbrechen"
+
+  if [ "$profile" = "custom" ]; then
+    tty_prompt_confirm INSTALL_CODE_CODER "Code-Coder Repo installieren/aktualisieren?" "$INSTALL_CODE_CODER"
+    tty_prompt_confirm INSTALL_CLAUDE "Claude Code installieren/aktualisieren?" "$INSTALL_CLAUDE"
+    tty_prompt_confirm INSTALL_CODEX "Codex CLI installieren/aktualisieren?" "$INSTALL_CODEX"
+  else
+    apply_profile_selection "$profile"
+  fi
+
+  normalize_requested_actions
+
+  if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
+    tty_prompt_text TARGET_USER "Zieluser fuer ~/.bashrc und User-Completion" "$TARGET_USER"
+  fi
+
+  if [ "$INSTALL_CODE_CODER" -eq 1 ] || [ "$INSTALL_CLAUDE" -eq 1 ] || [ "$INSTALL_CODEX" -eq 1 ]; then
+    tty_prompt_confirm INSTALL_SYSTEM_DEPS "System-Abhaengigkeiten automatisch installieren/aktualisieren?" "$INSTALL_SYSTEM_DEPS"
+  fi
+
+  if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
+    tty_prompt_confirm INSTALL_SHELL_HOOK "Bash-Completion und Shell-Hook einrichten?" "$INSTALL_SHELL_HOOK"
+    if [ "$ALLOW_OVERWRITE" -eq 0 ]; then
+      overwrite_mode="abort"
+    fi
+    tty_select_one overwrite_mode "Umgang mit lokal veraendertem Install-Checkout:" "$overwrite_mode" \
+      "overwrite|Lokale Aenderungen automatisch stashen/ueberschreiben" \
+      "abort|Bei lokalen Aenderungen abbrechen"
+    if [ "$overwrite_mode" = "overwrite" ]; then
+      ALLOW_OVERWRITE=1
+    else
+      ALLOW_OVERWRITE=0
+    fi
+
+    tty_prompt_confirm answer "Erweiterte Ziele anpassen (Repo-URL, Branch, Pfade)?" 0
+    if [ "$answer" -eq 1 ]; then
+      tty_prompt_text REPO_URL "Git-Repository" "$REPO_URL"
+      tty_prompt_text BRANCH "Git-Branch" "$BRANCH"
+      tty_prompt_text INSTALL_DIR "Installationsverzeichnis" "$INSTALL_DIR"
+      tty_prompt_text BIN_LINK "Symlink fuer coder" "$BIN_LINK"
+      tty_prompt_text CONTROL_BIN_LINK "Symlink fuer code-coder-control" "$CONTROL_BIN_LINK"
+    fi
+  fi
+
+  if [ "$DRY_RUN_SET" -eq 0 ]; then
+    tty_prompt_confirm DRY_RUN "Nur Dry-Run ausfuehren?" "$DRY_RUN"
+  fi
+
+  normalize_requested_actions
+  tty_println ""
+  tty_println "Auswahl uebernommen. Der Ausfuehrungsplan folgt als naechstes."
+}
+
 validate_requested_actions() {
   if [ "$INSTALL_CODE_CODER" -eq 0 ] && [ "$INSTALL_CLAUDE" -eq 0 ] && [ "$INSTALL_CODEX" -eq 0 ]; then
     die "Nichts zu tun: weder Code-Coder noch Agent-Updates ausgewaehlt"
@@ -302,6 +638,23 @@ show_plan() {
   log "- system-deps: $([ "$INSTALL_SYSTEM_DEPS" -eq 1 ] && echo yes || echo no)"
   log "- shell-hook : $([ "$INSTALL_SHELL_HOOK" -eq 1 ] && echo yes || echo no)"
   log "- dry-run    : $([ "$DRY_RUN" -eq 1 ] && echo yes || echo no)"
+  if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
+    log "- repo-url   : $REPO_URL"
+    log "- branch     : $BRANCH"
+    log "- install-dir: $INSTALL_DIR"
+    log "- target-user: $TARGET_USER"
+  fi
+}
+
+confirm_plan_if_interactive() {
+  local proceed=1
+  if [ "$INTERACTIVE_ENABLED" -ne 1 ]; then
+    return 0
+  fi
+  tty_prompt_confirm proceed "Plan jetzt ausfuehren?" 1
+  if [ "$proceed" -ne 1 ]; then
+    die "Installation abgebrochen."
+  fi
 }
 
 install_or_update_repo() {
@@ -479,6 +832,7 @@ print_summary() {
   echo "- control bin: $CONTROL_BIN_LINK"
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     echo "- commit: $installed_commit"
+    echo "- target-user: $TARGET_USER"
   fi
   echo "- claude: $([ "$INSTALL_CLAUDE" -eq 1 ] && echo selected || echo skipped)"
   echo "- codex : $([ "$INSTALL_CODEX" -eq 1 ] && echo selected || echo skipped)"
@@ -491,12 +845,22 @@ print_summary() {
 }
 
 main() {
+  INITIAL_ARG_COUNT="$#"
   parse_args "$@"
   prepare_privilege_mode
   resolve_target_user
+  determine_interactive_mode
+
+  if [ "$INTERACTIVE_ENABLED" -eq 1 ]; then
+    run_interactive_wizard
+    resolve_target_user
+  fi
+
+  normalize_requested_actions
   validate_requested_actions
   check_prerequisites
   show_plan
+  confirm_plan_if_interactive
 
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     install_or_update_repo

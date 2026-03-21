@@ -105,6 +105,9 @@ Wenn du bereits eingerichtet bist:
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
 ```
 
+Wenn ein Terminal verfuegbar ist und du keine Flags uebergibst, startet dabei jetzt automatisch der interaktive Installer-Wizard.
+Die Profil-Auswahl laeuft per Pfeiltasten plus Enter.
+
 Was passiert:
 - clone/update nach `/opt/code-coder`
 - symlink `/usr/local/bin/coder`
@@ -122,6 +125,8 @@ Installer-Hilfe und Beispiele:
 
 ```bash
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --help
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --interactive
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --non-interactive
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --dry-run --with-codex
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --with-codex
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --agents-only --with-codex
@@ -129,6 +134,8 @@ curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-co
 
 Wichtige Flags:
 - `--help`: zeigt die Installer-Optionen ohne Ausführung
+- `--interactive`: interaktiven Wizard erzwingen
+- `--non-interactive`: Rueckfragen deaktivieren und den gewaehlten Plan direkt ausfuehren
 - `--dry-run`: zeigt alle geplanten Schritte ohne Änderungen
 - `--with-codex`: installiert/aktualisiert zusätzlich `@openai/codex`
 - `--agents-only`: aktualisiert nur Agent-CLIs

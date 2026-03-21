@@ -37,6 +37,8 @@ Falls noetig:
 ```bash
 cd /opt/code-coder
 bash install-coder.sh --help
+bash install-coder.sh --interactive
+bash install-coder.sh --non-interactive
 bash install-coder.sh --dry-run
 bash install-coder.sh
 ```

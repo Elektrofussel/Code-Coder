@@ -20,10 +20,15 @@ Empfohlene Installation:
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
 ```
 
+Mit Terminal startet dieser Aufruf standardmaessig den interaktiven Installer-Wizard.
+Die Profil-Auswahl laeuft mit Pfeiltasten und Enter.
+
 Optionen ansehen oder den Lauf vorab pruefen:
 
 ```bash
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --help
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --interactive
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --non-interactive
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --dry-run --with-codex
 ```
 
