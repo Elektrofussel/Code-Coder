@@ -1437,6 +1437,35 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "anthropic")
         self.assertEqual(setup_mock.call_args.kwargs["subscription_name"], "default")
 
+    def test_interactive_setup_openai_keeps_empty_codex_model_default(self):
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        setup_result = {
+            "success": True,
+            "provider": {"id": "openai"},
+            "subscription": {"id": "sub-1"},
+            "agent": {"id": "agent-1"},
+        }
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "2",        # provider = openai
+                "default",  # subscription
+                "1",        # auth choice = OAuth
+                "codex",    # agent name
+                "boss",     # role
+                "",         # model -> keep CLI default
+            ]
+            with patch("coder.control_center.setup._run_oauth_login", return_value=True):
+                with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
+                    with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
+                        with patch("coder.control_center.bridge.sync_cc_to_config"):
+                            result = run_interactive_setup_wizard()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "openai")
+        self.assertEqual(setup_mock.call_args.kwargs["model"], "")
+
     def test_interactive_setup_handles_keyboard_interrupt_cleanly(self):
         from coder.control_center.setup import run_interactive_setup_wizard
 
@@ -1586,6 +1615,67 @@ class TestSubscriptionValidationFields(unittest.TestCase):
 
         self.assertEqual(sub.credential_ref, "legacy-cred")
         self.assertEqual(sub.credentials_ref, "legacy-cred")
+
+
+class TestControlCenterSetupModelDefaults(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.credentials as creds_mod
+        import coder.control_center.policy as pol_mod
+
+        self._orig_providers = reg_mod.CC_PROVIDERS
+        self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        self._orig_agents = reg_mod.CC_AGENTS
+        self._orig_config = reg_mod.CC_CONFIG
+        self._orig_secrets = creds_mod.SECRETS_FILE
+        self._orig_master_key = creds_mod.MASTER_KEY_FILE
+        self._orig_policies = pol_mod.CC_POLICIES
+        self._orig_audit = pol_mod.CC_AUDIT
+
+        base = Path(self.tmpdir)
+        reg_mod.CC_PROVIDERS = base / "providers.json"
+        reg_mod.CC_SUBSCRIPTIONS = base / "subscriptions.json"
+        reg_mod.CC_AGENTS = base / "agents.json"
+        reg_mod.CC_CONFIG = base / "config.json"
+        creds_mod.SECRETS_FILE = base / "secrets.json"
+        creds_mod.MASTER_KEY_FILE = base / "master.key"
+        creds_mod._credential_store = None
+        pol_mod.CC_POLICIES = base / "policies.json"
+        pol_mod.CC_AUDIT = base / "audit.json"
+
+    def tearDown(self):
+        import coder.control_center.registry as reg_mod
+        import coder.control_center.credentials as creds_mod
+        import coder.control_center.policy as pol_mod
+
+        reg_mod.CC_PROVIDERS = self._orig_providers
+        reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
+        reg_mod.CC_AGENTS = self._orig_agents
+        reg_mod.CC_CONFIG = self._orig_config
+        creds_mod.SECRETS_FILE = self._orig_secrets
+        creds_mod.MASTER_KEY_FILE = self._orig_master_key
+        creds_mod._credential_store = None
+        pol_mod.CC_POLICIES = self._orig_policies
+        pol_mod.CC_AUDIT = self._orig_audit
+
+    def test_noninteractive_openai_uses_codex_default_model(self):
+        from coder.control_center.registry import AgentRegistry
+        from coder.control_center.setup import run_setup_wizard
+
+        result = run_setup_wizard(
+            interactive=False,
+            provider_id="openai",
+            subscription_name="default",
+            agent_name="codex",
+            agent_role="boss",
+            strict=False,
+        )
+
+        self.assertTrue(result["success"])
+        agent = AgentRegistry().get_by_name("codex")
+        self.assertIsNotNone(agent)
+        self.assertEqual(agent.model, "")
 
 
 # ---------------------------------------------------------------------------

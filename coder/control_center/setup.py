@@ -110,7 +110,7 @@ def run_setup_wizard(
     subscription_name: str = "default",
     agent_name: str = "main",
     agent_role: str = "coder",
-    model: str = "claude-opus-4-6",
+    model: str | None = None,
     api_key: str | None = None,
     strict: bool = True,
 ) -> dict:
@@ -122,7 +122,7 @@ def run_setup_wizard(
         subscription_name: Name for the subscription
         agent_name: Name for the agent
         agent_role: Role for the agent (boss, coder, verifier, fallback)
-        model: Model to use
+        model: Model to use. If omitted, uses the provider-specific default.
         api_key: Optional API key to set for the provider
         strict: If True (default), block completion without valid credentials.
                 Set to False to allow DEGRADED mode without credentials.
@@ -192,6 +192,8 @@ def run_setup_wizard(
         message=audit_msg,
     )
 
+    resolved_model = _provider_default_model(provider_id) if model is None else model
+
     # Create or update agent
     agent_role_enum = AgentRole(agent_role)
     existing_agent = agent_registry.get_by_name(agent_name)
@@ -200,7 +202,7 @@ def run_setup_wizard(
         existing_agent.preferred_provider_id = provider.id
         existing_agent.subscription_id = subscription.id
         existing_agent.role = agent_role_enum
-        existing_agent.model = model
+        existing_agent.model = resolved_model
         existing_agent.enabled = True
         agent = agent_registry.add(existing_agent)
     else:
@@ -210,7 +212,7 @@ def run_setup_wizard(
             purpose=f"Primary {agent_role} agent",
             preferred_provider_id=provider.id,
             subscription_id=subscription.id,
-            model=model,
+            model=resolved_model,
             state=AgentState.READY,
             enabled=True,
             priority=100,
@@ -640,8 +642,11 @@ def _run_interactive_setup_wizard_impl() -> dict:
     agent_role = Prompt.ask("Agenten-Rolle", default=default_role)
 
     # Default model by provider
-    default_model = _provider_default_model(selected_provider_id) or "claude-opus-4-6"
-    model = Prompt.ask("Modell", default=default_model)
+    default_model = _provider_default_model(selected_provider_id)
+    if default_model:
+        model = Prompt.ask("Modell", default=default_model)
+    else:
+        model = Prompt.ask("Modell (leer = CLI-Default)", default="")
 
     # Parallel-Coder settings (only ask after all providers are configured)
     parallel_settings = None
@@ -665,7 +670,8 @@ def _run_interactive_setup_wizard_impl() -> dict:
     console.print("\n[bold cyan]Zusammenfassung:[/bold cyan]")
     console.print(f"  Provider:     [green]{selected_provider_id}[/green]")
     console.print(f"  Subscription: [green]{subscription_name}[/green]")
-    console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model})")
+    model_display = model or "(CLI-Default)"
+    console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model_display})")
     if parallel_settings and parallel_settings.get("enabled"):
         console.print(f"  Parallel:     [green]{parallel_settings['maxWorkers']} Worker[/green]")
     if oauth_ok:
