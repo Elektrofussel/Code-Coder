@@ -68,7 +68,21 @@ Der Installer:
 - erstellt `/usr/local/bin/coder` und `/usr/local/bin/code-coder-control`
 - installiert fehlende Runtime-Dependencies
 - installiert Claude Code (`claude` CLI)
+- installiert auf Wunsch auch die Codex CLI (`--with-codex`)
 - richtet Bash-Completion ein
+
+Hilfe und sichere Vorschau:
+
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --help
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --dry-run --with-codex
+```
+
+Nuetzliche Installer-Modi:
+- `--with-codex`: installiert/aktualisiert auch `@openai/codex`
+- `--agents-only`: aktualisiert nur Agent-CLIs
+- `--code-coder-only`: aktualisiert nur Code-Coder
+- `--no-hard-reset`: bricht bei lokalen Aenderungen im Install-Checkout ab
 
 Neue Shell starten damit `coder` im PATH ist:
 
@@ -110,6 +124,12 @@ Falls nicht vorhanden:
 ```bash
 sudo apt-get install -y nodejs npm
 sudo npm install -g @openai/codex
+```
+
+Oder direkt ueber den Installer:
+
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --with-codex
 ```
 
 Du brauchst hier noch **keinen Login und keinen API-Key** einzugeben. Das passiert alles spaeter im Setup-Wizard der TUI oder Admin-TUI — dort startet der OAuth-Flow automatisch, und du meldest dich einfach mit deinem bestehenden Claude Pro- oder ChatGPT Plus-Abo an.

@@ -36,7 +36,15 @@ Falls noetig:
 
 ```bash
 cd /opt/code-coder
+bash install-coder.sh --help
+bash install-coder.sh --dry-run
 bash install-coder.sh
+```
+
+Wenn auch Agent-CLIs aktualisiert werden sollen:
+
+```bash
+bash install-coder.sh --with-codex
 ```
 
 ## Agent antwortet nicht

@@ -109,12 +109,31 @@ Was passiert:
 - clone/update nach `/opt/code-coder`
 - symlink `/usr/local/bin/coder`
 - symlink `/usr/local/bin/code-coder-control`
+- installiert/aktualisiert standardmäßig Claude Code
+- kann optional auch die Codex CLI aktualisieren
 
 Danach:
 ```bash
 coder --help
 coder completion bash
 ```
+
+Installer-Hilfe und Beispiele:
+
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --help
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --dry-run --with-codex
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --with-codex
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --agents-only --with-codex
+```
+
+Wichtige Flags:
+- `--help`: zeigt die Installer-Optionen ohne Ausführung
+- `--dry-run`: zeigt alle geplanten Schritte ohne Änderungen
+- `--with-codex`: installiert/aktualisiert zusätzlich `@openai/codex`
+- `--agents-only`: aktualisiert nur Agent-CLIs
+- `--code-coder-only`: aktualisiert nur das Code-Coder-Repo
+- `--no-hard-reset`: bricht bei lokalen Änderungen im Install-Checkout ab statt sie zu überschreiben
 
 ---
 
@@ -552,11 +571,13 @@ coder init --wizard
 ### Update
 ```bash
 coder update --wizard
+bash install-coder.sh --with-codex
 ```
 - `workspace`: Projekt-Workspace neu initialisieren
 - `coder`: Repo auf `origin/main` aktualisieren
 - `agents`: globale Agent-CLIs per `npm -g` aktualisieren
 - `all`: kombiniert alle Schritte
+- der Installer ist die direkte Alternative fuer Repo-Updates plus Claude-Code-/Codex-CLI-Updates
 
 ### Config
 ```bash

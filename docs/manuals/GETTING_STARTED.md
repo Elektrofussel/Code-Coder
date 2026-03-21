@@ -20,6 +20,19 @@ Empfohlene Installation:
 curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
 ```
 
+Optionen ansehen oder den Lauf vorab pruefen:
+
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --help
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --dry-run --with-codex
+```
+
+Wenn du auf dem System auch direkt die Codex CLI mitpflegen willst:
+
+```bash
+curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --with-codex
+```
+
 Danach pruefen:
 
 ```bash
