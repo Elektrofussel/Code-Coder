@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -215,6 +216,42 @@ class AuditEvent:
 # Policy storage
 CC_POLICIES = Path.home() / ".coder" / "control_center" / "policies.json"
 CC_AUDIT = Path.home() / ".coder" / "control_center" / "audit.json"
+_policy_cache_lock = threading.Lock()
+_policy_payload_cache: dict[str, tuple[int | None, dict[str, Any]]] = {}
+
+
+def _policy_cache_key(path: Path) -> str:
+    return str(path)
+
+
+def _policy_path_mtime_ns(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _read_cached_policy_payload(path: Path, default_key: str) -> dict[str, Any]:
+    key = _policy_cache_key(path)
+    mtime = _policy_path_mtime_ns(path)
+    with _policy_cache_lock:
+        cached = _policy_payload_cache.get(key)
+        if cached and cached[0] == mtime:
+            return cached[1]
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        data = {default_key: []}
+    with _policy_cache_lock:
+        _policy_payload_cache[key] = (_policy_path_mtime_ns(path), data)
+    return data
+
+
+def _write_cached_policy_payload(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    with _policy_cache_lock:
+        _policy_payload_cache[_policy_cache_key(path)] = (_policy_path_mtime_ns(path), data)
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +269,7 @@ class PolicyEngine:
         """Load policies from disk."""
         if CC_POLICIES.exists():
             try:
-                data = json.loads(CC_POLICIES.read_text(encoding="utf-8"))
+                data = _read_cached_policy_payload(CC_POLICIES, "policies")
                 for pdata in data.get("policies", []):
                     p = Policy.from_dict(pdata)
                     self._policies[p.id] = p
@@ -241,11 +278,10 @@ class PolicyEngine:
 
     def _save_policies(self) -> None:
         """Save policies to disk."""
-        CC_POLICIES.parent.mkdir(parents=True, exist_ok=True)
         data = {
             "policies": [p.to_dict() for p in self._policies.values()],
         }
-        CC_POLICIES.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        _write_cached_policy_payload(CC_POLICIES, data)
 
     def add_policy(self, policy: Policy) -> Policy:
         """Add a policy."""
@@ -327,7 +363,7 @@ class AuditLogger:
         """Load events from disk."""
         if CC_AUDIT.exists():
             try:
-                data = json.loads(CC_AUDIT.read_text(encoding="utf-8"))
+                data = _read_cached_policy_payload(CC_AUDIT, "events")
                 self._events = [
                     AuditEvent.from_dict(e)
                     for e in data.get("events", [])
@@ -337,13 +373,12 @@ class AuditLogger:
 
     def _save_events(self) -> None:
         """Save events to disk."""
-        CC_AUDIT.parent.mkdir(parents=True, exist_ok=True)
         # Keep only recent events
         events_to_save = self._events[-self.MAX_EVENTS:]
         data = {
             "events": [e.to_dict() for e in events_to_save],
         }
-        CC_AUDIT.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        _write_cached_policy_payload(CC_AUDIT, data)
 
     def log_event(self, event: AuditEvent) -> None:
         """Log an event."""

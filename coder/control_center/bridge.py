@@ -14,20 +14,15 @@ logger = logging.getLogger(__name__)
 from .registry import (
     AgentRegistry,
     ProviderRegistry,
-    SubscriptionRegistry,
     is_control_center_initialized,
 )
 from .setup import SystemMode, get_system_mode, is_agent_execution_allowed
+from ..provider_matrix import AGENT_CATALOG, agent_default_cmd, agent_default_model
 
-# Mapping: CC provider ID -> main config agent name
-_PROVIDER_TO_AGENT = {
+# Provider IDs that intentionally differ from the main config agent names.
+_PROVIDER_AGENT_ALIASES = {
     "anthropic": "claude",
     "openai": "codex",
-    "minimax": "minimax",
-    "zai": "zai",
-    "kimi": "kimi",
-    "gemini": "gemini",
-    "grok": "grok",
 }
 
 # Mapping: CC AgentRole -> main config role key
@@ -38,21 +33,10 @@ _ROLE_MAP = {
     "fallback": "fallback",
 }
 
-# Default commands per agent name in main config
-_AGENT_CMDS = {
-    "claude": "claude",
-    "codex": "codex",
-    "minimax": "claude",
-    "zai": "claude",
-    "kimi": "claude",
-    "gemini": "claude",
-    "grok": "claude",
-}
-
-
 def cc_provider_to_agent_name(provider_id: str) -> str:
     """Map a CC provider ID to the main config agent name."""
-    return _PROVIDER_TO_AGENT.get(provider_id, provider_id)
+    candidate = _PROVIDER_AGENT_ALIASES.get(provider_id, provider_id)
+    return candidate if candidate in AGENT_CATALOG else provider_id
 
 
 def sync_cc_to_config() -> dict:
@@ -64,7 +48,6 @@ def sync_cc_to_config() -> dict:
     Returns the updated config dict (also saved to disk).
     """
     from ..config import load_cfg, save_cfg
-    from ..provider_matrix import agent_default_cmd, agent_default_model, AGENT_CATALOG
 
     cfg = load_cfg()
 
@@ -72,7 +55,6 @@ def sync_cc_to_config() -> dict:
         return cfg
 
     pr = ProviderRegistry()
-    sr = SubscriptionRegistry()
     ar = AgentRegistry()
 
     cc_agents = ar.list_all()
@@ -94,13 +76,14 @@ def sync_cc_to_config() -> dict:
 
         provider_id = cc_agent.preferred_provider_id
         agent_name = cc_provider_to_agent_name(provider_id)
+        catalog_entry = AGENT_CATALOG.get(agent_name)
 
         # Build agent entry in main config format
-        if agent_name in AGENT_CATALOG:
+        if catalog_entry:
             cmd = agent_default_cmd(agent_name)
             model = cc_agent.model or agent_default_model(agent_name)
         else:
-            cmd = _AGENT_CMDS.get(agent_name, "claude")
+            cmd = "claude"
             model = cc_agent.model or ""
 
         # Determine auth method from CC provider
@@ -109,7 +92,9 @@ def sync_cc_to_config() -> dict:
         if provider:
             auth_types = [a.value for a in provider.auth_types]
 
-        if "oauth" in auth_types or "device_auth" in auth_types:
+        if catalog_entry:
+            auth_method = {"kind": catalog_entry.auth_kind}
+        elif "oauth" in auth_types or "device_auth" in auth_types:
             auth_method = {"kind": "oauth_or_device_code"}
         elif "api_key" in auth_types:
             auth_method = {"kind": "claude_provider_baseurl" if agent_name == "minimax" else "openai_compatible_provider"}
@@ -120,8 +105,28 @@ def sync_cc_to_config() -> dict:
         agent_entry["cmd"] = cmd
         agent_entry["model"] = model
         agent_entry["authMethod"] = auth_method
+        agent_entry.pop("baseUrl", None)
+        provider_base_url = ""
+        provider_env_key = ""
+        provider_profile = ""
+        if catalog_entry:
+            provider_base_url = catalog_entry.provider_base_url or ""
+            provider_env_key = catalog_entry.provider_env_key or ""
+            provider_profile = catalog_entry.provider_profile or ""
         if provider and provider.api_base_url:
-            agent_entry["baseUrl"] = provider.api_base_url
+            provider_base_url = provider.api_base_url
+        if provider_base_url:
+            agent_entry["providerBaseUrl"] = provider_base_url
+        else:
+            agent_entry.pop("providerBaseUrl", None)
+        if provider_env_key:
+            agent_entry["providerEnvKey"] = provider_env_key
+        else:
+            agent_entry.pop("providerEnvKey", None)
+        if provider_profile:
+            agent_entry["profile"] = provider_profile
+        else:
+            agent_entry.pop("profile", None)
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 

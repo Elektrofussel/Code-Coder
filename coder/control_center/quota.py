@@ -397,13 +397,16 @@ class QuotaMonitor:
 
 # Global quota monitor instance
 _quota_monitor: QuotaMonitor | None = None
+_quota_monitor_lock = threading.Lock()
 
 
 def get_quota_monitor() -> QuotaMonitor:
     """Get the global quota monitor instance."""
     global _quota_monitor
     if _quota_monitor is None:
-        _quota_monitor = QuotaMonitor()
+        with _quota_monitor_lock:
+            if _quota_monitor is None:
+                _quota_monitor = QuotaMonitor()
     return _quota_monitor
 
 

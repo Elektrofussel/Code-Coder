@@ -6,3 +6,4 @@ __pycache__/
 .artifacts/
 .pytest_cache/
 ai_models.json
+control_center/

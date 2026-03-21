@@ -168,6 +168,48 @@ class TestSecretEncryption(unittest.TestCase):
             key = _get_or_create_master_key()
             self.assertEqual(key.decode(), test_key)
 
+    def test_decrypt_secret_raises_when_master_key_changes(self):
+        from cryptography.fernet import Fernet
+        from coder.control_center.credentials import (
+            CredentialDecryptionError,
+            decrypt_secret,
+            encrypt_secret,
+        )
+
+        first_key = Fernet.generate_key().decode()
+        second_key = Fernet.generate_key().decode()
+        with patch.dict(os.environ, {"CODE_CODER_SECRET_KEY": first_key}, clear=False):
+            encrypted = encrypt_secret("sk-secret")
+
+        with patch.dict(os.environ, {"CODE_CODER_SECRET_KEY": second_key}, clear=False):
+            with self.assertRaises(CredentialDecryptionError):
+                decrypt_secret(encrypted)
+
+    def test_from_dict_marks_secret_invalid_when_decryption_fails(self):
+        from cryptography.fernet import Fernet
+        from coder.control_center.credentials import Credential, CredentialStatus, encrypt_secret
+
+        first_key = Fernet.generate_key().decode()
+        second_key = Fernet.generate_key().decode()
+        with patch.dict(os.environ, {"CODE_CODER_SECRET_KEY": first_key}, clear=False):
+            encrypted = encrypt_secret("sk-secret")
+
+        with patch.dict(os.environ, {"CODE_CODER_SECRET_KEY": second_key}, clear=False):
+            credential = Credential.from_dict(
+                {
+                    "id": "cred-1",
+                    "name": "broken",
+                    "credential_type": "api_key",
+                    "secret_value": encrypted,
+                    "provider_id": "openai",
+                    "status": "valid",
+                }
+            )
+
+        self.assertEqual(credential.secret_value, "")
+        self.assertEqual(credential.status, CredentialStatus.INVALID)
+        self.assertIn("master key", credential.validation_error.lower())
+
 
 class TestRotateSecret(unittest.TestCase):
     """Tests for credential rotation."""
@@ -232,6 +274,21 @@ class TestProviderValidation(unittest.TestCase):
             result = _validate_anthropic("sk-ant-test")
             self.assertEqual(result["status"], CredentialStatus.UNKNOWN)
             self.assertIn("timeout", result["error"])
+
+    def test_validate_openrouter_valid(self):
+        from coder.control_center.credentials import _validate_openrouter, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (200, {"data": []})
+            result = _validate_openrouter("or-test")
+            self.assertEqual(result["status"], CredentialStatus.VALID)
+
+    def test_validate_openrouter_invalid(self):
+        from coder.control_center.credentials import _validate_openrouter, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (401, {"error": {"message": "Invalid bearer"}})
+            result = _validate_openrouter("or-bad")
+            self.assertEqual(result["status"], CredentialStatus.INVALID)
+            self.assertIn("Invalid bearer", result["error"])
 
     def test_validate_gemini_invalid(self):
         from coder.control_center.credentials import _validate_gemini, CredentialStatus
@@ -605,13 +662,14 @@ class TestProviderAdapters(unittest.TestCase):
         data = adapter.get_quota()
         self.assertEqual(data.error, "no_api_key")
 
-    def test_grok_adapter_always_estimated(self):
+    def test_grok_adapter_no_key(self):
         from coder.control_center.providers import GrokAdapter
         from coder.control_center.quota import TrustLevel
         adapter = GrokAdapter()
         data = adapter.get_quota()
         self.assertEqual(data.trust_level, TrustLevel.UNKNOWN)
-        self.assertEqual(data.source, "no_telemetry")
+        self.assertEqual(data.source, "error")
+        self.assertEqual(data.error, "no_api_key")
 
     def test_openai_adapter_no_telemetry(self):
         from coder.control_center.providers import OpenAIAdapter
@@ -900,14 +958,14 @@ class TestNoTelemetryAdapters(unittest.TestCase):
 
     def test_gemini_no_telemetry_reason_documented(self):
         from coder.control_center.providers import GeminiAdapter
-        adapter = GeminiAdapter()
+        adapter = GeminiAdapter(api_key="test-key")
         quota = adapter.get_quota()
         note = quota.usage.get("note", "")
         self.assertIn("Gemini", note)
 
     def test_grok_no_telemetry_reason_documented(self):
         from coder.control_center.providers import GrokAdapter
-        adapter = GrokAdapter()
+        adapter = GrokAdapter(api_key="fake-grok-key")
         quota = adapter.get_quota()
         note = quota.usage.get("note", "")
         self.assertIn("Grok", note)
@@ -1079,6 +1137,50 @@ class TestRoutingTrustLevelEnforcement(unittest.TestCase):
         engine = RoutingEngine()
         decision = engine.select_agent("coder")
         self.assertIsNone(decision)
+
+    def test_agent_without_subscription_remains_routable_with_warning(self):
+        from coder.control_center.models import (
+            Agent,
+            AgentRole,
+            AgentState,
+            FallbackPriority,
+            HealthStatus,
+            IntegrationClass,
+            Provider,
+        )
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry
+        from coder.control_center.routing import RoutingEngine
+
+        pr = ProviderRegistry()
+        pr.add(
+            Provider(
+                id="tp3",
+                name="tp3",
+                display_name="TP3",
+                integration_class=IntegrationClass.FULLY_INTEGRATED,
+            )
+        )
+        ar = AgentRegistry()
+        ar.add(
+            Agent(
+                name="oauth-agent",
+                role=AgentRole.CODER,
+                state=AgentState.READY,
+                health_status=HealthStatus.HEALTHY,
+                fallback_priority=FallbackPriority.PRIMARY,
+                preferred_provider_id="tp3",
+                subscription_id="",
+                enabled=True,
+                priority=10,
+            )
+        )
+
+        engine = RoutingEngine()
+        decision = engine.select_agent("coder")
+
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision.agent.name, "oauth-agent")
+        self.assertTrue(any("no subscription" in warning for warning in decision.warnings))
 
 
 # ---------------------------------------------------------------------------
@@ -1349,6 +1451,106 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
         print_mock.assert_called_with("\nSetup abgebrochen.")
 
 
+class TestControlCenterBridge(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        import coder.control_center.registry as reg_mod
+        import coder.config as cfg_mod
+
+        self._orig_providers = reg_mod.CC_PROVIDERS
+        self._orig_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        self._orig_agents = reg_mod.CC_AGENTS
+        self._orig_config = reg_mod.CC_CONFIG
+        self._orig_cfg_base = cfg_mod.BASE
+        self._orig_cfg_file = cfg_mod.CFG
+        self._orig_cfg_cache = cfg_mod._CFG_CACHE
+
+        base = Path(self.tmpdir)
+        reg_mod.CC_PROVIDERS = base / "providers.json"
+        reg_mod.CC_SUBSCRIPTIONS = base / "subscriptions.json"
+        reg_mod.CC_AGENTS = base / "agents.json"
+        reg_mod.CC_CONFIG = base / "cc-config.json"
+        cfg_mod.BASE = base / ".coder"
+        cfg_mod.CFG = cfg_mod.BASE / "config.json"
+        cfg_mod._CFG_CACHE = None
+
+    def tearDown(self):
+        import coder.control_center.registry as reg_mod
+        import coder.config as cfg_mod
+
+        reg_mod.CC_PROVIDERS = self._orig_providers
+        reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
+        reg_mod.CC_AGENTS = self._orig_agents
+        reg_mod.CC_CONFIG = self._orig_config
+        cfg_mod.BASE = self._orig_cfg_base
+        cfg_mod.CFG = self._orig_cfg_file
+        cfg_mod._CFG_CACHE = self._orig_cfg_cache
+
+    def test_sync_uses_catalog_defaults_for_provider_commands(self):
+        from coder.control_center.bridge import sync_cc_to_config
+        from coder.control_center.models import Agent, AgentRole, AgentState, Provider
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, set_control_center_initialized
+
+        pr = ProviderRegistry()
+        for provider_id in ("zai", "kimi", "gemini", "grok"):
+            pr.add(Provider.from_dict({"id": provider_id, "name": provider_id, "display_name": provider_id}))
+
+        ar = AgentRegistry()
+        ar.add(
+            Agent(
+                name="zai-coder",
+                role=AgentRole.CODER,
+                preferred_provider_id="zai",
+                state=AgentState.READY,
+                enabled=True,
+            )
+        )
+        ar.add(
+            Agent(
+                name="kimi-coder",
+                role=AgentRole.CODER,
+                preferred_provider_id="kimi",
+                state=AgentState.READY,
+                enabled=True,
+                priority=50,
+            )
+        )
+        ar.add(
+            Agent(
+                name="gemini-verifier",
+                role=AgentRole.VERIFIER,
+                preferred_provider_id="gemini",
+                state=AgentState.READY,
+                enabled=True,
+            )
+        )
+        ar.add(
+            Agent(
+                name="grok-fallback",
+                role=AgentRole.FALLBACK,
+                preferred_provider_id="grok",
+                state=AgentState.READY,
+                enabled=True,
+            )
+        )
+
+        set_control_center_initialized(True)
+        cfg = sync_cc_to_config()
+
+        self.assertEqual(cfg["agents"]["zai"]["cmd"], "codex")
+        self.assertEqual(
+            cfg["agents"]["zai"]["providerBaseUrl"],
+            "https://api.z.ai/api/coding/paas/v4",
+        )
+        self.assertEqual(cfg["agents"]["zai"]["providerEnvKey"], "ZAI_API_KEY")
+        self.assertEqual(cfg["agents"]["zai"]["profile"], "zai")
+        self.assertNotIn("baseUrl", cfg["agents"]["zai"])
+        self.assertEqual(cfg["agents"]["kimi"]["cmd"], "python3")
+        self.assertEqual(cfg["agents"]["gemini"]["cmd"], "python3")
+        self.assertEqual(cfg["agents"]["grok"]["cmd"], "python3")
+        self.assertEqual(cfg["fallbacks"]["coder"], "grok")
+
+
 class TestSubscriptionValidationFields(unittest.TestCase):
     """Tests for new validation fields on Subscription model."""
 
@@ -1369,6 +1571,23 @@ class TestSubscriptionValidationFields(unittest.TestCase):
         restored = Subscription.from_dict(d)
         self.assertEqual(restored.validation_status, "valid")
         self.assertIsNotNone(restored.last_validated)
+
+    def test_subscription_uses_single_credential_ref_field_on_save(self):
+        from coder.control_center.models import Subscription
+
+        sub = Subscription(name="test", credential_ref="cred-1")
+        data = sub.to_dict()
+
+        self.assertEqual(data["credential_ref"], "cred-1")
+        self.assertNotIn("credentials_ref", data)
+
+    def test_subscription_loads_legacy_credentials_ref_alias(self):
+        from coder.control_center.models import Subscription
+
+        sub = Subscription.from_dict({"name": "test", "credentials_ref": "legacy-cred"})
+
+        self.assertEqual(sub.credential_ref, "legacy-cred")
+        self.assertEqual(sub.credentials_ref, "legacy-cred")
 
 
 # ---------------------------------------------------------------------------

@@ -178,14 +178,13 @@ class Subscription:
 
     # Access
     access_type: AccessType = AccessType.OAUTH
-    credentials_ref: str = ""  # Reference to stored credentials
+    credential_ref: str = ""
 
     # Status
     state: SubscriptionState = SubscriptionState.UNCONFIGURED
     health_status: HealthStatus = HealthStatus.UNKNOWN
     last_sync: datetime | None = None
     last_error: str = ""
-    credential_ref: str = ""
     credential_status: str = "untested"
 
     # Credential validation (synced from CredentialStore)
@@ -212,7 +211,6 @@ class Subscription:
             "name": self.name,
             "provider_id": self.provider_id,
             "access_type": self.access_type.value,
-            "credentials_ref": self.credentials_ref,
             "state": self.state.value,
             "health_status": self.health_status.value,
             "last_sync": self.last_sync.isoformat() if self.last_sync else None,
@@ -250,12 +248,11 @@ class Subscription:
             name=data.get("name", ""),
             provider_id=data.get("provider_id", ""),
             access_type=AccessType(data.get("access_type", "oauth")),
-            credentials_ref=data.get("credentials_ref", ""),
+            credential_ref=data.get("credential_ref", data.get("credentials_ref", "")),
             state=SubscriptionState(data.get("state", "unconfigured")),
             health_status=health_status,
             last_sync=datetime.fromisoformat(data["last_sync"]) if data.get("last_sync") else None,
             last_error=data.get("last_error", ""),
-            credential_ref=data.get("credential_ref", ""),
             credential_status=data.get("credential_status", "untested"),
             last_validated=datetime.fromisoformat(data["last_validated"]) if data.get("last_validated") else None,
             validation_status=data.get("validation_status", "untested"),
@@ -267,6 +264,15 @@ class Subscription:
             updated_at=datetime.fromisoformat(data["updated_at"]) if data.get("updated_at") else datetime.now(),
             enabled=data.get("enabled", True),
         )
+
+    @property
+    def credentials_ref(self) -> str:
+        """Backward-compatible alias for older persisted field names."""
+        return self.credential_ref
+
+    @credentials_ref.setter
+    def credentials_ref(self, value: str) -> None:
+        self.credential_ref = value
 
 
 # ---------------------------------------------------------------------------
@@ -408,7 +414,7 @@ DEFAULT_PROVIDERS: list[Provider] = [
         model_families=["glm-5", "glm-4.7", "glm-4.5", "glm-4"],
         supported_roles=[AgentRole.CODER, AgentRole.FALLBACK],
         auth_types=[AccessType.API_KEY],
-        api_base_url="https://open.bigmodel.cn/api/paas/v4",
+        api_base_url="https://api.z.ai/api/coding/paas/v4",
         integration_class=IntegrationClass.FULLY_INTEGRATED,
     ),
     Provider(

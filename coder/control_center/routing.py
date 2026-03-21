@@ -9,6 +9,7 @@ Selects agents for roles based on:
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -185,10 +186,10 @@ class RoutingEngine:
         warnings: list[str] = []
         for agent in agents:
             if not agent.subscription_id:
-                # No subscription → no quota data → treat as UNKNOWN → blocked
                 warnings.append(
-                    f"Agent '{agent.name}' skipped: no subscription / no quota trust data"
+                    f"Agent '{agent.name}' has no subscription / quota trust data; routing continues without quota enforcement"
                 )
+                filtered.append(agent)
                 continue
             quota = self._quota.get_quota(agent.subscription_id)
             trust = quota.trust_level if quota else TrustLevel.UNKNOWN
@@ -329,11 +330,14 @@ class RoutingEngine:
 # ---------------------------------------------------------------------------
 
 _routing_engine: RoutingEngine | None = None
+_routing_engine_lock = threading.Lock()
 
 
 def get_routing_engine() -> RoutingEngine:
     """Return the global RoutingEngine instance."""
     global _routing_engine
     if _routing_engine is None:
-        _routing_engine = RoutingEngine()
+        with _routing_engine_lock:
+            if _routing_engine is None:
+                _routing_engine = RoutingEngine()
     return _routing_engine

@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from coder.orchestrator import (
+    COMMAND_OPTIONS,
     apply_structured_coder_changes,
     _extract_focus_paths,
     agent_from_name,
@@ -139,6 +140,24 @@ class OrchestratorHelpersTest(TestCase):
         self.assertIn('resume', help_text)
         self.assertIn('restart-loop', help_text)
         self.assertIn('recover', help_text)
+
+    def test_command_options_include_recover_dry_run(self) -> None:
+        self.assertIn('--dry-run', COMMAND_OPTIONS['recover'])
+
+    def test_run_and_code_subcommands_expose_identical_flags(self) -> None:
+        parser = build_parser()
+        choices = parser._subparsers._group_actions[0].choices
+        run_parser = choices['run']
+        code_parser = choices['code']
+
+        def option_map(target):
+            return {
+                tuple(action.option_strings): action.dest
+                for action in target._actions
+                if action.option_strings
+            }
+
+        self.assertEqual(option_map(run_parser), option_map(code_parser))
 
     def test_role_validation_allows_zai_coder(self) -> None:
         roles = {'boss': 'claude', 'coder': 'zai', 'verifier': 'minimax'}

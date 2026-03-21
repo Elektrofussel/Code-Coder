@@ -294,6 +294,8 @@ class GeminiAdapter(BaseProviderAdapter):
     )
 
     def get_quota(self) -> ProviderQuotaData:
+        if not self.api_key:
+            return self._no_key(self.QUOTA_TYPE)
         return ProviderQuotaData(
             quota_type=self.QUOTA_TYPE,
             source="no_telemetry",
@@ -321,6 +323,8 @@ class GrokAdapter(BaseProviderAdapter):
     )
 
     def get_quota(self) -> ProviderQuotaData:
+        if not self.api_key:
+            return self._no_key(self.QUOTA_TYPE)
         return ProviderQuotaData(
             quota_type=self.QUOTA_TYPE,
             source="no_telemetry",

@@ -78,7 +78,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'init': ['--wizard', '--no-agents', '--no-live', '-h', '--help'],
     'run': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '--dry-run', '-h', '--help'],
     'code': ['--project', '--max-loops', '--no-agents', '--no-live', '--warmup', '--warmup-refresh', '--parallel', '--max-parallel', '--workers', '--worker-timeout', '--dry-run', '-h', '--help'],
-    'recover': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
+    'recover': ['--max-loops', '--no-agents', '--no-live', '--dry-run', '-h', '--help'],
     'pause': ['--reason', '-h', '--help'],
     'resume': ['--max-loops', '--no-agents', '--no-live', '-h', '--help'],
     'retry': ['boss', 'coder', 'verifier', '--loop', '--max-loops', '--no-agents', '--no-live', '-h', '--help'],
@@ -277,43 +277,41 @@ def build_parser() -> argparse.ArgumentParser:
     s_init.add_argument('--no-agents', action='store_true', help='Erzeuge nur Struktur und Steuerdateien ohne Agent-Aufrufe.')
     s_init.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
 
-    s_run = sub.add_parser(
-        'run',
-        help='Fuehrt den Boss->Coder->Verifier-Orchestrierungsloop aus.',
-        description='Startet den eigentlichen Arbeitslauf ueber das zuletzt initialisierte Projekt oder eine explizite Projektdatei.',
-        formatter_class=argparse.RawTextHelpFormatter,
-    )
-    s_run.add_argument('project_file', nargs='?', metavar='Projekt.md', help='Optionaler Pfad zur Projektdatei.')
-    s_run.add_argument('--project', default='Projekt.md', help='Fallback-Pfad zur Projektdatei, wenn kein Positional uebergeben wird.')
-    s_run.add_argument('--max-loops', type=int, default=3, help='Maximale Anzahl von Boss/Coder/Verifier-Loops.')
-    s_run.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
-    s_run.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
-    s_run.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
-    s_run.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
-    s_run.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
-    s_run.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
-    s_run.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
-    s_run.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
-    s_run.add_argument('--dry-run', action='store_true', help='Dry-Run: pruefe auf Konflikte ohne Aenderungen zu uebernehmen.')
+    def add_run_like_arguments(target: argparse.ArgumentParser) -> None:
+        target.add_argument('project_file', nargs='?', metavar='Projekt.md', help='Optionaler Pfad zur Projektdatei.')
+        target.add_argument('--project', default='Projekt.md', help='Fallback-Pfad zur Projektdatei, wenn kein Positional uebergeben wird.')
+        target.add_argument('--max-loops', type=int, default=3, help='Maximale Anzahl von Boss/Coder/Verifier-Loops.')
+        target.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
+        target.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
+        target.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
+        target.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
+        target.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
+        target.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
+        target.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
+        target.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
+        target.add_argument('--dry-run', action='store_true', help='Dry-Run: pruefe auf Konflikte ohne Aenderungen zu uebernehmen.')
 
-    s_code = sub.add_parser(
-        'code',
-        help='Alias fuer `coder run`.',
-        description='Fuehrt denselben Arbeitslauf wie `coder run` aus.',
-        formatter_class=argparse.RawTextHelpFormatter,
+    def add_run_like_parser(name: str, help_text: str, description: str) -> argparse.ArgumentParser:
+        parser_obj = sub.add_parser(
+            name,
+            help=help_text,
+            description=description,
+            formatter_class=argparse.RawTextHelpFormatter,
+        )
+        add_run_like_arguments(parser_obj)
+        return parser_obj
+
+    s_run = add_run_like_parser(
+        'run',
+        'Fuehrt den Boss->Coder->Verifier-Orchestrierungsloop aus.',
+        'Startet den eigentlichen Arbeitslauf ueber das zuletzt initialisierte Projekt oder eine explizite Projektdatei.',
     )
-    s_code.add_argument('project_file', nargs='?', metavar='Projekt.md', help='Optionaler Pfad zur Projektdatei.')
-    s_code.add_argument('--project', default='Projekt.md', help='Fallback-Pfad zur Projektdatei, wenn kein Positional uebergeben wird.')
-    s_code.add_argument('--max-loops', type=int, default=3, help='Maximale Anzahl von Boss/Coder/Verifier-Loops.')
-    s_code.add_argument('--no-agents', action='store_true', help='Fuehre keinen echten Agent-Lauf aus.')
-    s_code.add_argument('--no-live', action='store_true', help='Oeffne keine tmux-Live-Session fuer den Boss.')
-    s_code.add_argument('--warmup', action='store_true', help='Fuehre vor dem Coding-Lauf einen Agent-Warm-up-Handshake aus.')
-    s_code.add_argument('--warmup-refresh', action='store_true', help='Erzwinge einen frischen Warm-up-Handshake und aktualisiere den Cache.')
-    s_code.add_argument('--parallel', action='store_true', help='Aktiviere den Parallelmodus fuer mehrere Coder-Worker.')
-    s_code.add_argument('--max-parallel', type=int, default=0, help='Maximale Anzahl paralleler Coder-Worker fuer diesen Lauf.')
-    s_code.add_argument('--workers', default='', help='Worker-Spezifikation, z.B. 3xcodex,2xzai oder codex,codex,zai.')
-    s_code.add_argument('--worker-timeout', type=int, default=0, help='Timeout in Sekunden pro Worker-Thread (0 = Config-Default).')
-    s_code.add_argument('--dry-run', action='store_true', help='Dry-Run: pruefe auf Konflikte ohne Aenderungen zu uebernehmen.')
+
+    s_code = add_run_like_parser(
+        'code',
+        'Alias fuer `coder run`.',
+        'Fuehrt denselben Arbeitslauf wie `coder run` aus.',
+    )
 
     s_recover = sub.add_parser(
         'recover',

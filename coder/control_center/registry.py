@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,45 @@ CC_PROVIDERS = CC_BASE / "providers.json"
 CC_SUBSCRIPTIONS = CC_BASE / "subscriptions.json"
 CC_AGENTS = CC_BASE / "agents.json"
 CC_CONFIG = CC_BASE / "config.json"
+_cc_cache_lock = threading.Lock()
+_cc_payload_cache: dict[str, tuple[int | None, dict[str, Any]]] = {}
+
+
+def _cc_cache_key(path: Path) -> str:
+    return str(path)
+
+
+def _cc_path_mtime_ns(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _read_cached_cc_payload(path: Path, default_key: str) -> dict[str, Any]:
+    key = _cc_cache_key(path)
+    mtime = _cc_path_mtime_ns(path)
+    with _cc_cache_lock:
+        cached = _cc_payload_cache.get(key)
+        if cached and cached[0] == mtime:
+            return cached[1]
+    if path.exists():
+        data = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        data = {default_key: []} if default_key else {}
+    with _cc_cache_lock:
+        _cc_payload_cache[key] = (_cc_path_mtime_ns(path), data)
+    return data
+
+
+def _write_cached_cc_payload(path: Path, data: dict[str, Any]) -> None:
+    ensure_cc_dir()
+    path.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False),
+        encoding="utf-8"
+    )
+    with _cc_cache_lock:
+        _cc_payload_cache[_cc_cache_key(path)] = (_cc_path_mtime_ns(path), data)
 
 
 def ensure_cc_dir() -> None:
@@ -48,7 +88,7 @@ class ProviderRegistry:
         ensure_cc_dir()
         if CC_PROVIDERS.exists():
             try:
-                data = json.loads(CC_PROVIDERS.read_text(encoding="utf-8"))
+                data = _read_cached_cc_payload(CC_PROVIDERS, "providers")
                 for pdata in data.get("providers", []):
                     p = Provider.from_dict(pdata)
                     self._providers[p.id] = p
@@ -57,14 +97,10 @@ class ProviderRegistry:
 
     def _save(self) -> None:
         """Save providers to disk."""
-        ensure_cc_dir()
         data = {
             "providers": [p.to_dict() for p in self._providers.values()],
         }
-        CC_PROVIDERS.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8"
-        )
+        _write_cached_cc_payload(CC_PROVIDERS, data)
 
     def add(self, provider: Provider) -> Provider:
         """Add or update a provider."""
@@ -130,7 +166,7 @@ class SubscriptionRegistry:
         ensure_cc_dir()
         if CC_SUBSCRIPTIONS.exists():
             try:
-                data = json.loads(CC_SUBSCRIPTIONS.read_text(encoding="utf-8"))
+                data = _read_cached_cc_payload(CC_SUBSCRIPTIONS, "subscriptions")
                 for sdata in data.get("subscriptions", []):
                     s = Subscription.from_dict(sdata)
                     self._subscriptions[s.id] = s
@@ -139,14 +175,10 @@ class SubscriptionRegistry:
 
     def _save(self) -> None:
         """Save subscriptions to disk."""
-        ensure_cc_dir()
         data = {
             "subscriptions": [s.to_dict() for s in self._subscriptions.values()],
         }
-        CC_SUBSCRIPTIONS.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8"
-        )
+        _write_cached_cc_payload(CC_SUBSCRIPTIONS, data)
 
     def add(self, subscription: Subscription) -> Subscription:
         """Add or update a subscription."""
@@ -219,7 +251,7 @@ class AgentRegistry:
         ensure_cc_dir()
         if CC_AGENTS.exists():
             try:
-                data = json.loads(CC_AGENTS.read_text(encoding="utf-8"))
+                data = _read_cached_cc_payload(CC_AGENTS, "agents")
                 for adata in data.get("agents", []):
                     a = Agent.from_dict(adata)
                     self._agents[a.id] = a
@@ -228,14 +260,10 @@ class AgentRegistry:
 
     def _save(self) -> None:
         """Save agents to disk."""
-        ensure_cc_dir()
         data = {
             "agents": [a.to_dict() for a in self._agents.values()],
         }
-        CC_AGENTS.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False),
-            encoding="utf-8"
-        )
+        _write_cached_cc_payload(CC_AGENTS, data)
 
     def add(self, agent: Agent) -> Agent:
         """Add or update an agent."""
@@ -300,7 +328,7 @@ def is_control_center_initialized() -> bool:
     if not CC_CONFIG.exists():
         return False
     try:
-        data = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+        data = _read_cached_cc_payload(CC_CONFIG, "")
         return data.get("initialized", False)
     except Exception as exc:
         logger.warning("Failed to read CC config %s: %s", CC_CONFIG, exc)
@@ -312,7 +340,7 @@ def get_control_center_config() -> dict[str, Any]:
     ensure_cc_dir()
     if CC_CONFIG.exists():
         try:
-            return json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+            return _read_cached_cc_payload(CC_CONFIG, "")
         except Exception as exc:
             logger.warning("Failed to parse CC config %s: %s", CC_CONFIG, exc)
     return {}
@@ -325,10 +353,7 @@ def set_control_center_initialized(initialized: bool = True) -> None:
     config["initialized"] = initialized
     from datetime import datetime
     config["initialized_at"] = datetime.now().isoformat() if initialized else None
-    CC_CONFIG.write_text(
-        json.dumps(config, indent=2, ensure_ascii=False),
-        encoding="utf-8"
-    )
+    _write_cached_cc_payload(CC_CONFIG, config)
 
 
 def check_has_minimum_entities() -> bool:

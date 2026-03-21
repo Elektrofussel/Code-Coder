@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import stat
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -43,6 +44,47 @@ MASTER_KEY_FILE = Path.home() / ".coder" / "control_center" / "master.key"
 
 # Marker prefix for encrypted values
 _ENCRYPTED_PREFIX = "enc:v1:"
+_credential_store_lock = threading.Lock()
+_credential_payload_lock = threading.Lock()
+_credential_payload_cache: dict[str, tuple[int | None, dict[str, Any]]] = {}
+
+
+class CredentialDecryptionError(RuntimeError):
+    """Raised when an encrypted credential cannot be decrypted with the current master key."""
+
+
+def _cache_key(path: Path) -> str:
+    return str(path)
+
+
+def _path_mtime_ns(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def _read_cached_credentials_payload() -> dict[str, Any]:
+    key = _cache_key(SECRETS_FILE)
+    mtime = _path_mtime_ns(SECRETS_FILE)
+    with _credential_payload_lock:
+        cached = _credential_payload_cache.get(key)
+        if cached and cached[0] == mtime:
+            return cached[1]
+    if SECRETS_FILE.exists():
+        data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
+    else:
+        data = {"credentials": []}
+    with _credential_payload_lock:
+        _credential_payload_cache[key] = (_path_mtime_ns(SECRETS_FILE), data)
+    return data
+
+
+def _write_cached_credentials_payload(data: dict[str, Any]) -> None:
+    SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SECRETS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    with _credential_payload_lock:
+        _credential_payload_cache[_cache_key(SECRETS_FILE)] = (_path_mtime_ns(SECRETS_FILE), data)
 
 
 # ---------------------------------------------------------------------------
@@ -112,9 +154,11 @@ def decrypt_secret(stored: str) -> str:
     token = stored[len(_ENCRYPTED_PREFIX):].encode("ascii")
     try:
         return _get_fernet().decrypt(token).decode("utf-8")
-    except InvalidToken:
+    except InvalidToken as exc:
         logger.error("Failed to decrypt secret – invalid token or wrong key.")
-        return ""
+        raise CredentialDecryptionError(
+            "Secret could not be decrypted. The master key is missing, replaced, or the token is corrupted."
+        ) from exc
 
 
 @dataclass
@@ -167,16 +211,29 @@ class Credential:
     def from_dict(cls, data: dict) -> "Credential":
         """Deserialize from dict. Handles both encrypted and legacy plaintext values."""
         raw_secret = data.get("secret_value", "")
+        decryption_error = ""
+        secret_value = ""
+        try:
+            secret_value = decrypt_secret(raw_secret)
+        except CredentialDecryptionError as exc:
+            decryption_error = str(exc)
+        status_value = data.get("status", "untested")
+        validation_error = data.get("validation_error", "")
+        if decryption_error:
+            status_value = CredentialStatus.INVALID.value
+            validation_error = (
+                f"{validation_error} | {decryption_error}".strip(" |")
+            )
         return cls(
             id=data.get("id", str(uuid.uuid4())),
             name=data.get("name", ""),
             credential_type=CredentialType(data.get("credential_type", "api_key")),
-            secret_value=decrypt_secret(raw_secret),
+            secret_value=secret_value,
             subscription_id=data.get("subscription_id", ""),
             provider_id=data.get("provider_id", ""),
-            status=CredentialStatus(data.get("status", "untested")),
+            status=CredentialStatus(status_value),
             last_validated=datetime.fromisoformat(data["last_validated"]) if data.get("last_validated") else None,
-            validation_error=data.get("validation_error", ""),
+            validation_error=validation_error,
             expires_at=datetime.fromisoformat(data["expires_at"]) if data.get("expires_at") else None,
             created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else datetime.now(),
             updated_at=datetime.fromisoformat(data["updated_at"]) if data.get("updated_at") else datetime.now(),
@@ -198,7 +255,7 @@ class CredentialStore:
     def _load(self) -> None:
         if SECRETS_FILE.exists():
             try:
-                data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
+                data = _read_cached_credentials_payload()
                 migrated = False
                 for cdata in data.get("credentials", []):
                     raw = cdata.get("secret_value", "")
@@ -217,7 +274,7 @@ class CredentialStore:
     def _save(self) -> None:
         SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
         data = {"credentials": [c.to_dict() for c in self._credentials.values()]}
-        SECRETS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        _write_cached_credentials_payload(data)
         # chmod 600 - owner read/write only
         try:
             os.chmod(SECRETS_FILE, stat.S_IRUSR | stat.S_IWUSR)
@@ -377,6 +434,7 @@ def validate_credential_for_provider(provider_id: str, api_key: str) -> dict:
     validators = {
         "anthropic": _validate_anthropic,
         "openai": _validate_openai,
+        "openrouter": _validate_openrouter,
         "minimax": _validate_minimax,
         "zai": _validate_zai,
         "kimi": _validate_kimi,
@@ -390,20 +448,20 @@ def validate_credential_for_provider(provider_id: str, api_key: str) -> dict:
 
 
 def _http_request(url: str, headers: dict, method: str = "GET",
-                  body: bytes | None = None, timeout: int = 10) -> tuple[int, dict]:
+                  payload: bytes | None = None, timeout: int = 10) -> tuple[int, dict]:
     """Perform an HTTP request and return (status_code, parsed_json)."""
     import urllib.request
     import urllib.error
-    req = urllib.request.Request(url, headers=headers, method=method, data=body)
+    req = urllib.request.Request(url, headers=headers, method=method, data=payload)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         try:
-            body_data = json.loads(e.read().decode())
+            response_data = json.loads(e.read().decode())
         except Exception:
-            body_data = {}
-        return e.code, body_data
+            response_data = {}
+        return e.code, response_data
     except Exception as exc:
         raise ConnectionError(f"Cannot reach {url}: {exc}") from exc
 
@@ -439,6 +497,24 @@ def _validate_openai(api_key: str) -> dict:
         if status == 200:
             return {"status": CredentialStatus.VALID, "error": ""}
         if status == 401:
+            return {"status": CredentialStatus.INVALID,
+                    "error": data.get("error", {}).get("message", "Invalid API key")}
+        return {"status": CredentialStatus.UNKNOWN,
+                "error": f"Unexpected status {status}"}
+    except ConnectionError as e:
+        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+
+
+def _validate_openrouter(api_key: str) -> dict:
+    """Validate OpenRouter API key with a models list call."""
+    try:
+        status, data = _http_request(
+            "https://openrouter.ai/api/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+        )
+        if status == 200:
+            return {"status": CredentialStatus.VALID, "error": ""}
+        if status in (401, 403):
             return {"status": CredentialStatus.INVALID,
                     "error": data.get("error", {}).get("message", "Invalid API key")}
         return {"status": CredentialStatus.UNKNOWN,
@@ -539,5 +615,7 @@ _credential_store: CredentialStore | None = None
 def get_credential_store() -> CredentialStore:
     global _credential_store
     if _credential_store is None:
-        _credential_store = CredentialStore()
+        with _credential_store_lock:
+            if _credential_store is None:
+                _credential_store = CredentialStore()
     return _credential_store
