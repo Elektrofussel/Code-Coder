@@ -17,6 +17,8 @@ from pathlib import Path
 from .config import load_cfg, save_cfg
 from .parallel import normalize_parallel_config, parse_worker_spec, resolve_worker_pool
 from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
+from .setupflow import installer as setupflow_installer
+from .setupflow import prompts as setupflow_prompts
 from .provider_matrix import (
     AGENT_CATALOG,
     agent_default_cmd,
@@ -99,163 +101,55 @@ def _whiptail_capture(args: list[str]) -> str:
 
 
 def ask(prompt: str, default: str = '') -> str:
-    if has_whiptail():
-        v = _whiptail_capture(['--title', 'coder setup', '--inputbox', prompt, '10', '90', default])
-        return v or default
-    v = input(f"{prompt}" + (f" [{default}]" if default else '') + ': ').strip()
-    return v or default
+    return setupflow_prompts.ask(
+        prompt,
+        default,
+        has_whiptail=has_whiptail(),
+        capture=_whiptail_capture,
+    )
 
 
 
 
 def _masked_input(prompt: str) -> str:
-    print(f"{prompt}: ", end="", flush=True)
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    chars: list[str] = []
-    try:
-        tty.setraw(fd)
-        while True:
-            ch = sys.stdin.read(1)
-            if ch in ('\n', '\r'):
-                print()
-                break
-            if ch == '\x03':
-                raise KeyboardInterrupt
-            if ch in ('\x08', '\x7f'):
-                if chars:
-                    chars.pop()
-                    print('\b \b', end='', flush=True)
-                continue
-            chars.append(ch)
-            print('*', end='', flush=True)
-    finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
-    return ''.join(chars).strip()
+    return setupflow_prompts.masked_input(prompt)
 
 
 def ask_secret(prompt: str) -> str:
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        return ask(prompt)
-    return _masked_input(prompt)
+    return setupflow_prompts.ask_secret(
+        prompt,
+        ask_fn=ask,
+        masked_input_fn=_masked_input,
+    )
 
 
 def ask_yes_no(prompt: str, default: bool = True) -> bool:
-    if has_whiptail():
-        args = ['whiptail', '--title', 'coder setup', '--yesno', prompt, '10', '90']
-        if not default:
-            args.insert(3, '--defaultno')
-        return subprocess.call(args) == 0
-    d = 'Y/n' if default else 'y/N'
-    v = input(f"{prompt} [{d}]: ").strip().lower()
-    if not v:
-        return default
-    return v in ('y', 'yes', 'j', 'ja')
+    return setupflow_prompts.ask_yes_no(
+        prompt,
+        default,
+        has_whiptail=has_whiptail(),
+        call_fn=subprocess.call,
+    )
 
 
 def choose(prompt: str, options: list[str], default: str) -> str:
-    if has_whiptail():
-        items = []
-        for o in options:
-            items.extend([o, '(default)' if o == default else ''])
-        v = _whiptail_capture(['--title', 'coder setup', '--menu', prompt, '18', '90', '8', *items])
-        return v if v in options else default
-    return ask(prompt, default)
+    return setupflow_prompts.choose(
+        prompt,
+        options,
+        default,
+        has_whiptail=has_whiptail(),
+        capture=_whiptail_capture,
+        ask_fn=ask,
+    )
 
 
 def choose_with_arrows(prompt: str, options: list[str], default: str) -> str:
-    choices = options[:]
-    if default and default not in choices:
-        choices.insert(0, default)
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        return ask(prompt, default if default else choices[0])
-
-    try:
-        import curses
-
-        def _menu(stdscr):
-            idx = choices.index(default) if default in choices else 0
-            curses.curs_set(0)
-            stdscr.keypad(True)
-            while True:
-                stdscr.erase()
-                height, width = stdscr.getmaxyx()
-                stdscr.addnstr(0, 0, prompt, max(1, width - 1), curses.A_BOLD)
-                for row, opt in enumerate(choices, start=2):
-                    style = curses.A_REVERSE if (row - 2) == idx else curses.A_NORMAL
-                    stdscr.addnstr(row, 0, opt, max(1, width - 1), style)
-                hint = 'Pfeiltasten waehlen, Enter bestaetigt.'
-                stdscr.addnstr(min(height - 1, len(choices) + 3), 0, hint, max(1, width - 1), curses.A_DIM)
-                stdscr.refresh()
-
-                key = stdscr.getch()
-                if key in (curses.KEY_UP, ord('k'), ord('K')):
-                    idx = (idx - 1) % len(choices)
-                elif key in (curses.KEY_DOWN, ord('j'), ord('J')):
-                    idx = (idx + 1) % len(choices)
-                elif key in (curses.KEY_ENTER, 10, 13):
-                    return choices[idx]
-
-        return curses.wrapper(_menu)
-    except Exception:
-        pass
-
-    hint = 'Pfeiltasten waehlen, Enter bestaetigt.'
-    lines = 2 + len(choices)
-    fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
-    first = True
-
-    def render() -> None:
-        nonlocal first
-        if not first:
-            sys.stdout.write(f'\x1b[{lines}A')
-        for line_no in range(lines):
-            sys.stdout.write('\x1b[2K')
-            if line_no == 0:
-                sys.stdout.write(prompt + '\n')
-            elif line_no <= len(choices):
-                opt = choices[line_no - 1]
-                prefix = '> ' if (line_no - 1) == idx else '  '
-                sys.stdout.write(f'{prefix}{opt}\n')
-            else:
-                sys.stdout.write(hint + '\n')
-        sys.stdout.flush()
-        first = False
-
-    idx = choices.index(default) if default in choices else 0
-    try:
-        tty.setraw(fd)
-        sys.stdout.write('\x1b[?25l')
-        while True:
-            render()
-            ch = sys.stdin.read(1)
-            if ch in ('\n', '\r'):
-                sys.stdout.write('\x1b[?25h')
-                sys.stdout.write('\n')
-                sys.stdout.flush()
-                return choices[idx]
-            if ch == '\x03':
-                raise KeyboardInterrupt
-            if ch in ('k', 'K'):
-                idx = (idx - 1) % len(choices)
-                continue
-            if ch in ('j', 'J'):
-                idx = (idx + 1) % len(choices)
-                continue
-            if ch == '\x1b':
-                nxt = sys.stdin.read(1)
-                if nxt != '[':
-                    continue
-                arrow = sys.stdin.read(1)
-                if arrow == 'A':
-                    idx = (idx - 1) % len(choices)
-                elif arrow == 'B':
-                    idx = (idx + 1) % len(choices)
-    finally:
-        sys.stdout.write('\x1b[?25h')
-        sys.stdout.flush()
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    return setupflow_prompts.choose_with_arrows(
+        prompt,
+        options,
+        default,
+        ask_fn=ask,
+    )
 
 
 def choose_many_with_arrows(
@@ -464,86 +358,48 @@ def ensure_system_basics(auto_install: bool = True) -> dict:
 
 
 def _resolve_cli_path(cmd: str) -> str | None:
-    resolved = shutil.which(cmd)
-    if resolved:
-        return resolved
-    candidates = []
-    if cmd == 'claude':
-        wrapper_override = os.environ.get('CODER_CLAUDE_WRAPPER_BIN', '').strip()
-        if wrapper_override:
-            candidates.append(Path(wrapper_override).expanduser())
-    candidates.extend([
-        Path.home() / '.local' / 'bin' / cmd,
-        Path.home() / 'bin' / cmd,
-        Path('/usr/local/bin') / cmd,
-        Path('/usr/bin') / cmd,
-    ])
-    for candidate in candidates:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    return None
+    return setupflow_installer.resolve_cli_path(cmd)
 
 
 def _installer_script() -> Path:
-    return _repo_root() / 'install-coder.sh'
+    return setupflow_installer.installer_script(_repo_root())
 
 
 def _run_agent_installer(title: str, *, install_claude: bool = True, install_codex: bool = False) -> int:
-    script = _installer_script()
-    if not script.exists():
-        print(f'Installer nicht gefunden: {script}')
-        return 1
-    cmd = ['bash', str(script), '--non-interactive', '--agents-only']
-    if not install_claude:
-        cmd.append('--skip-claude')
-    if install_codex:
-        cmd.append('--with-codex')
-    return run_with_loader(cmd, title)
+    return setupflow_installer.run_agent_installer(
+        _installer_script(),
+        title,
+        run_with_loader_fn=run_with_loader,
+        install_claude=install_claude,
+        install_codex=install_codex,
+    )
 
 
 def ensure_cli(agent: str, cmd: str, auto_install: bool) -> tuple[bool, str]:
-    if _resolve_cli_path(cmd):
-        return True, 'already-installed'
-    if not auto_install:
-        return False, 'missing'
-    if agent == 'claude':
-        rc = _run_agent_installer('Installing claude CLI (silent)', install_claude=True, install_codex=False)
-    elif agent == 'codex':
-        rc = _run_agent_installer('Installing codex CLI (silent)', install_claude=False, install_codex=True)
-    else:
-        return False, 'no-installer'
-    return (rc == 0 and _resolve_cli_path(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
+    return setupflow_installer.ensure_cli(
+        agent,
+        cmd,
+        auto_install,
+        resolve_cli_path_fn=_resolve_cli_path,
+        run_agent_installer_fn=_run_agent_installer,
+    )
 
 
 def interactive_login(agent: str, login_cmd: str) -> tuple[bool, str]:
-    print(f"\n--- {agent} login ---")
-    cmd = login_cmd
-    if agent == 'claude' and login_cmd.strip() in ('claude', 'claude login', 'claude auth login'):
-        cmd = 'claude'
-        print("Claude: bitte in der UI '/login' ausführen, danach Ctrl+D zurück.")
-    print(f"Command: {cmd}")
-    if not ask_yes_no(f"{agent}: Login jetzt starten?", True):
-        return False, 'user-skipped'
-    rc = subprocess.call(['bash', '-lc', cmd])
-    ok = ask_yes_no(f"{agent}: Login erfolgreich abgeschlossen?", rc == 0)
-    return ok, f'rc={rc}'
+    return setupflow_installer.interactive_login(
+        agent,
+        login_cmd,
+        ask_yes_no_fn=ask_yes_no,
+        call_fn=subprocess.call,
+    )
 
 
 def default_probe(agent: str, cmd: str, model: str = '') -> str:
-    if agent == 'claude':
-        model_flag = f" --model {model}" if model else ''
-        return f"{cmd}{model_flag} -p 'Reply exactly: OK'"
-    if agent == 'codex':
-        return f"tmp=$(mktemp -d); cd $tmp; git init -q; timeout 25 {cmd} exec 'Reply exactly: OK'"
-    return 'echo OK'
+    return setupflow_installer.default_probe(agent, cmd, model)
 
 
 def auth_probe(cmd: str, timeout: int = 45) -> tuple[bool, str]:
-    rc, out = run_shell(cmd, timeout=timeout)
-    low = out.lower()
-    bad = any(x in low for x in ['unauthorized', 'not logged', 'authentication', 'expired'])
-    timeout_hit = rc == 124 or '[timeout]' in low
-    return (rc == 0 and not bad and len(out.strip()) > 0 and not timeout_hit), out[-1500:]
+    return setupflow_installer.auth_probe(cmd, run_shell_fn=run_shell, timeout=timeout)
 
 
 def _upsert_managed_block(path: Path, block_name: str, content: str) -> None:

@@ -12,10 +12,41 @@ import shutil
 import re
 from pathlib import Path
 from datetime import datetime
-from urllib.parse import quote, urlsplit, urlunsplit
 
 from .benchmark import benchmark_status_for_doctor
 from .config import get_state, load_cfg, save_cfg
+from .terminal_ui.artifacts import (
+    _artifact_lines as _artifact_lines_impl,
+    _changed_file_lines as _changed_file_lines_impl,
+    _compact_text as _compact_text_impl,
+    _extract_json_block as _extract_json_block_impl,
+    _humanize_artifact as _humanize_artifact_impl,
+    _humanize_coder as _humanize_coder_impl,
+    _humanize_protocol as _humanize_protocol_impl,
+    _humanize_verifier as _humanize_verifier_impl,
+    _json_file as _json_file_impl,
+    _latest_artifact_json as _latest_artifact_json_impl,
+    _latest_protocol_entries as _latest_protocol_entries_impl,
+    _loop_history_lines as _loop_history_lines_impl,
+    _protocol_paths as _protocol_paths_impl,
+    _protocol_tail_lines as _protocol_tail_lines_impl,
+    _protocol_text as _protocol_text_impl,
+    _short_list as _short_list_impl,
+)
+from .terminal_ui.git_view import (
+    _build_auth_url as _build_auth_url_impl,
+    _current_git_branch as _current_git_branch_impl,
+    _format_diff_output as _format_diff_output_impl,
+    _git_branch_lines as _git_branch_lines_impl,
+    _git_cfg as _git_cfg_impl,
+    _git_diff_lines as _git_diff_lines_impl,
+    _git_history_lines as _git_history_lines_impl,
+    _git_remote_url as _git_remote_url_impl,
+    _git_status_snapshot as _git_status_snapshot_impl,
+    _is_git_repo as _is_git_repo_impl,
+    _mask_token as _mask_token_impl,
+)
+from .terminal_ui.processes import _run_bg as _run_bg_impl, _run_capture as _run_capture_impl
 
 try:
     from rich.console import Group
@@ -175,32 +206,11 @@ def _read_lines(path: Path) -> list[str]:
 
 
 def _run_bg(cmd: list[str], cwd: Path | None = None) -> tuple[str, int | None]:
-    try:
-        p = subprocess.Popen(
-            cmd,
-            cwd=str(cwd) if cwd else None,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return (f"started pid={p.pid}: {' '.join(cmd)}", None)
-    except Exception as e:
-        return (f"failed: {e}", 1)
+    return _run_bg_impl(cmd, cwd)
 
 
 def _run_capture(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
-    try:
-        p = subprocess.run(
-            cmd,
-            cwd=str(cwd) if cwd else None,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return p.returncode, (p.stdout + '\n' + p.stderr).strip()
-    except Exception as e:
-        return 1, str(e)
+    return _run_capture_impl(cmd, cwd)
 
 
 def _load_secrets() -> dict[str, str]:
@@ -229,12 +239,7 @@ def _save_secret(key: str, value: str) -> None:
 
 def _git_cfg(cfg: dict | None = None) -> dict:
     cfg = cfg or load_cfg()
-    data = cfg.get('git', {})
-    return {
-        'repoUrl': str(data.get('repoUrl', '')),
-        'branch': str(data.get('branch', 'main')),
-        'remoteName': str(data.get('remoteName', 'origin')),
-    }
+    return _git_cfg_impl(cfg)
 
 
 def _save_git_cfg(repo_url: str, branch: str, remote_name: str = 'origin') -> None:
@@ -248,222 +253,47 @@ def _save_git_cfg(repo_url: str, branch: str, remote_name: str = 'origin') -> No
 
 
 def _is_git_repo(project_root: Path) -> bool:
-    rc, out = _run_capture(['git', 'rev-parse', '--is-inside-work-tree'], cwd=project_root)
-    return rc == 0 and out.splitlines()[-1:].count('true') == 1
+    return _is_git_repo_impl(project_root)
 
 
 def _current_git_branch(project_root: Path) -> str:
-    rc, out = _run_capture(['git', 'rev-parse', '--abbrev-ref', 'HEAD'], cwd=project_root)
-    if rc == 0 and out.strip():
-        return out.splitlines()[-1].strip()
-    return 'main'
+    return _current_git_branch_impl(project_root)
 
 
 def _git_remote_url(project_root: Path, remote_name: str = 'origin') -> str:
-    rc, out = _run_capture(['git', 'remote', 'get-url', remote_name], cwd=project_root)
-    if rc == 0 and out.strip():
-        return out.splitlines()[-1].strip()
-    return ''
+    return _git_remote_url_impl(project_root, remote_name)
 
 
 def _build_auth_url(repo_url: str, token: str) -> str:
-    if not repo_url or not token:
-        return repo_url
-    parts = urlsplit(repo_url)
-    if parts.scheme not in ('http', 'https') or not parts.netloc:
-        return repo_url
-    netloc = parts.netloc.split('@', 1)[-1]
-    auth_netloc = f'oauth2:{quote(token, safe="")}@{netloc}'
-    return urlunsplit((parts.scheme, auth_netloc, parts.path, parts.query, parts.fragment))
+    return _build_auth_url_impl(repo_url, token)
 
 
 def _mask_token(text: str, token: str) -> str:
-    if not token:
-        return text
-    return text.replace(token, '***')
+    return _mask_token_impl(text, token)
 
 
 def _git_status_snapshot(project_root: Path) -> dict:
-    cfg = load_cfg()
-    git_cfg = _git_cfg(cfg)
-    inside = _is_git_repo(project_root)
-    branch = _current_git_branch(project_root) if inside else '-'
-    remote = git_cfg.get('repoUrl') or (_git_remote_url(project_root, git_cfg.get('remoteName', 'origin')) if inside else '')
-    rc, out = _run_capture(['git', 'status', '--short'], cwd=project_root) if inside else (1, '')
-    changes = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
-    return {
-        'inside': inside,
-        'branch': branch,
-        'remote': remote or '-',
-        'dirty': bool(changes),
-        'changes': changes,
-    }
+    return _git_status_snapshot_impl(project_root)
 
 
 def _git_history_lines(project_root: Path, limit: int = 12) -> list[str]:
-    if not _is_git_repo(project_root):
-        return ['Kein Git-Repo im Projekt.']
-    rc, out = _run_capture(['git', 'log', '--oneline', '--decorate', f'-n{limit}'], cwd=project_root)
-    lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
-    return lines or ['Keine Commit-Historie vorhanden.']
+    return _git_history_lines_impl(project_root, limit)
 
 
 def _git_branch_lines(project_root: Path) -> list[str]:
-    if not _is_git_repo(project_root):
-        return ['Kein Git-Repo im Projekt.']
-    rc, out = _run_capture(['git', 'branch', '--all', '--no-color'], cwd=project_root)
-    lines = [line.rstrip() for line in out.splitlines() if line.strip()] if rc == 0 else []
-    return lines or ['Keine Branches gefunden.']
+    return _git_branch_lines_impl(project_root)
 
 
 def _git_diff_lines(project_root: Path, limit: int = 80, mode: str = 'full') -> list[str]:
-    if not _is_git_repo(project_root):
-        return ['Kein Git-Repo im Projekt.']
-
-    if mode == 'full':
-        # Show actual unified diff content
-        sections: list[str] = []
-        for label, cmd in (
-            ('Unstaged Changes', ['git', 'diff', '--no-color', '-U3']),
-            ('Staged Changes', ['git', 'diff', '--cached', '--no-color', '-U3']),
-        ):
-            rc, out = _run_capture(cmd, cwd=project_root)
-            if rc == 0 and out.strip():
-                sections.append(f'--- {label} ---')
-                formatted = _format_diff_output(out, limit=max(10, limit // 2))
-                sections.extend(formatted)
-                sections.append('')
-        if sections:
-            return sections[:limit]
-        # Fall back to git show --stat if no diffs
-        rc, out = _run_capture(['git', 'show', '--stat', '--oneline', '--no-color', '-1'], cwd=project_root)
-        lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
-        return lines[:limit] or ['Kein Diff vorhanden.']
-
-    # stat mode (backward compatible)
-    sections = []
-    for label, cmd in (
-        ('Unstaged Diff', ['git', 'diff', '--stat', '--no-color']),
-        ('Staged Diff', ['git', 'diff', '--cached', '--stat', '--no-color']),
-    ):
-        rc, out = _run_capture(cmd, cwd=project_root)
-        lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
-        if lines:
-            sections.append(label)
-            sections.extend(lines[: max(3, limit // 3)])
-            sections.append('')
-    if sections:
-        return sections[:limit]
-    rc, out = _run_capture(['git', 'show', '--stat', '--oneline', '--no-color', '-1'], cwd=project_root)
-    lines = [line for line in out.splitlines() if line.strip()] if rc == 0 else []
-    return lines[:limit] or ['Kein Diff vorhanden.']
+    return _git_diff_lines_impl(project_root, limit, mode)
 
 
 def _artifact_lines(project_root: Path, limit: int = 14) -> list[str]:
-    coder_dir = project_root / '.coder'
-    if not coder_dir.exists():
-        return ['Kein .coder-Verzeichnis vorhanden.']
-    paths = [
-        path for path in sorted(coder_dir.glob('*'), key=lambda p: p.stat().st_mtime, reverse=True)
-        if path.is_file() and path.name != 'current_run.json'
-    ]
-    rows: list[str] = []
-    meta = _json_file(coder_dir / 'current_run.json') or {}
-    if meta.get('runId'):
-        rows.append(f"Current run: {meta['runId']}")
-    # Show loop history timeline
-    history = _loop_history_lines(project_root, max_loops=3)
-    if history and history[0] != 'Keine Loop-Historie vorhanden.' and history[0] != 'Kein .coder-Verzeichnis vorhanden.':
-        rows.append('--- Loop Timeline ---')
-        rows.extend(history[:4])
-        rows.append('')
-    # Show artifact content summaries
-    artifact_types = {
-        'boss_dispatch': 'boss_dispatch',
-        'coder_loop': 'coder_loop',
-        'verifier_loop': 'verifier_loop',
-        'boss_review': 'boss_review',
-    }
-    artifact_pattern = re.compile(r'^(boss_dispatch|coder_loop|verifier_loop|boss_review)_(\d+)\.json$')
-    shown_artifacts: set[str] = set()
-    for path in paths[: max(0, (limit - len(rows)) * 2)]:
-        if len(rows) >= limit:
-            break
-        match = artifact_pattern.match(path.name)
-        if match:
-            artifact_type = match.group(1)
-            loop_num = match.group(2)
-            key = f'{artifact_type}_{loop_num}'
-            if key in shown_artifacts:
-                continue
-            shown_artifacts.add(key)
-            data = _json_file(path)
-            if data:
-                timestamp = datetime.fromtimestamp(path.stat().st_mtime).strftime('%H:%M:%S')
-                rows.append(f'{artifact_type} #{loop_num} ({timestamp}):')
-                summary_lines = _humanize_artifact(data, artifact_type)
-                for sline in summary_lines[:2]:
-                    rows.append(f'  {sline}')
-            else:
-                rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
-        else:
-            rows.append(f'{path.name} | {datetime.fromtimestamp(path.stat().st_mtime).strftime("%H:%M:%S")}')
-    return rows or ['Keine Artefakte gefunden.']
+    return _artifact_lines_impl(project_root, limit)
 
 
 def _changed_file_lines(project_root: Path, limit: int = 12) -> list[str]:
-    coder_dir = project_root / '.coder'
-    rows: list[str] = []
-    # Show last 3 loops of changes
-    if coder_dir.exists():
-        pattern = re.compile(r'^coder_loop_(\d+)\.json$')
-        loop_nums: list[int] = []
-        for path in coder_dir.iterdir():
-            match = pattern.match(path.name)
-            if match:
-                loop_nums.append(int(match.group(1)))
-        loop_nums.sort(reverse=True)
-        for loop_num in loop_nums[:3]:
-            data = _json_file(coder_dir / f'coder_loop_{loop_num}.json')
-            if not data or not data.get('changes'):
-                continue
-            changes = data.get('changes', [])
-            # Classify changes
-            created: list[str] = []
-            modified: list[str] = []
-            other: list[str] = []
-            for item in changes:
-                item_str = str(item)
-                low = item_str.lower()
-                if 'creat' in low or 'add' in low or 'new' in low:
-                    created.append(item_str.split('/')[-1].split('\\')[-1][:40])
-                elif 'modif' in low or 'updat' in low or 'chang' in low or 'edit' in low:
-                    modified.append(item_str.split('/')[-1].split('\\')[-1][:40])
-                else:
-                    other.append(item_str.split('/')[-1].split('\\')[-1][:40])
-            parts: list[str] = []
-            if created:
-                parts.append(f'created {", ".join(created[:3])}')
-            if modified:
-                parts.append(f'modified {", ".join(modified[:3])}')
-            if other:
-                parts.append(f'{", ".join(other[:3])}')
-            summary = ', '.join(parts) if parts else f'{len(changes)} Aenderungen'
-            rows.append(f'Loop {loop_num}: {_compact_text(summary, 100)}')
-            if len(rows) >= limit - 2:
-                break
-    # If no loop data, fall back to latest or git status
-    if not rows:
-        loop, data = _latest_artifact_json(project_root, 'coder_loop')
-        if data and data.get('changes'):
-            rows = [f'Letzter Loop: {loop}']
-            rows.extend(f'- {_compact_text(str(item), 120)}' for item in data.get('changes', [])[:limit])
-            return rows
-        snap = _git_status_snapshot(project_root)
-        if snap['changes']:
-            return snap['changes'][:limit]
-        return ['Keine geaenderten Dateien erkannt.']
-    return rows
+    return _changed_file_lines_impl(project_root, limit)
 
 
 def _watchdog_file(project_root: Path) -> Path:
@@ -561,52 +391,19 @@ def _watchdog_snapshot(project_root: Path) -> dict:
 
 
 def _json_file(path: Path) -> dict | None:
-    try:
-        return json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
-        return None
+    return _json_file_impl(path)
 
 
 def _latest_artifact_json(project_root: Path, stem: str) -> tuple[int, dict | None]:
-    coder_dir = project_root / '.coder'
-    pattern = re.compile(rf'^{re.escape(stem)}_(\d+)\.json$')
-    latest_loop = 0
-    latest_data: dict | None = None
-    if not coder_dir.exists():
-        return 0, None
-    for path in coder_dir.iterdir():
-        match = pattern.match(path.name)
-        if not match:
-            continue
-        loop = int(match.group(1))
-        if loop >= latest_loop:
-            latest_loop = loop
-            latest_data = _json_file(path)
-    return latest_loop, latest_data
+    return _latest_artifact_json_impl(project_root, stem)
 
 
 def _extract_json_block(text: str) -> dict | None:
-    raw = text.strip()
-    if not raw:
-        return None
-    try:
-        return json.loads(raw)
-    except Exception:
-        pass
-    match = re.search(r'\{.*\}', raw, flags=re.S)
-    if not match:
-        return None
-    try:
-        return json.loads(match.group(0))
-    except Exception:
-        return None
+    return _extract_json_block_impl(text)
 
 
 def _compact_text(value: str, limit: int = 220) -> str:
-    text = ' '.join(value.split())
-    if len(text) <= limit:
-        return text
-    return text[: limit - 3] + '...'
+    return _compact_text_impl(value, limit)
 
 
 WATCHDOG_EXPLANATIONS = {
@@ -707,190 +504,47 @@ def _context_help_text(page: str, state: dict, watchdog: dict) -> list[str]:
 
 
 def _format_diff_output(raw_diff: str, limit: int = 80) -> list[str]:
-    """Format raw unified diff output for display."""
-    lines: list[str] = []
-    for raw_line in raw_diff.splitlines():
-        if len(lines) >= limit:
-            lines.append(f'... ({len(raw_diff.splitlines()) - limit} weitere Zeilen)')
-            break
-        # Truncate long lines
-        display = raw_line[:120] + ('...' if len(raw_line) > 120 else '')
-        lines.append(display)
-    return lines
+    return _format_diff_output_impl(raw_diff, limit)
 
 
 def _humanize_artifact(data: dict, artifact_type: str) -> list[str]:
-    """Convert JSON artifact data to human-readable list of strings."""
-    rows: list[str] = []
-    if artifact_type == 'boss_dispatch':
-        goal = _compact_text(str(data.get('goal', '-')), 100)
-        status = str(data.get('status', '-'))
-        rows.append(f'Goal: {goal}, Status: {status}')
-        if data.get('tasks'):
-            rows.append(f'Tasks: {len(data["tasks"])}')
-    elif artifact_type == 'coder_loop':
-        status = str(data.get('status', '-'))
-        changes = len(data.get('changes', []))
-        tests = len(data.get('tests', []))
-        rows.append(f'Status: {status}, Changes: {changes}, Tests: {tests}')
-        if data.get('summary'):
-            rows.append(f'  {_compact_text(str(data["summary"]), 100)}')
-    elif artifact_type == 'verifier_loop':
-        status = str(data.get('status', '-'))
-        risk = str(data.get('risk_level', '-'))
-        fixes = len(data.get('must_fix', []))
-        rows.append(f'Status: {status}, Risk: {risk}, Fixes: {fixes}')
-        if data.get('summary'):
-            rows.append(f'  {_compact_text(str(data["summary"]), 100)}')
-    elif artifact_type == 'boss_review':
-        decision = _compact_text(str(data.get('decision', '-')), 80)
-        status = str(data.get('status', '-'))
-        rows.append(f'Decision: {decision}, Status: {status}')
-        if data.get('next_goal'):
-            rows.append(f'  Next: {_compact_text(str(data["next_goal"]), 100)}')
-    else:
-        # Generic fallback
-        for key in ('status', 'summary', 'goal', 'decision'):
-            if data.get(key):
-                rows.append(f'{key}: {_compact_text(str(data[key]), 100)}')
-    return rows
+    return _humanize_artifact_impl(data, artifact_type)
 
 
 def _loop_history_lines(project_root: Path, max_loops: int = 5) -> list[str]:
-    """Show a timeline of what happened in each loop."""
-    coder_dir = project_root / '.coder'
-    if not coder_dir.exists():
-        return ['Kein .coder-Verzeichnis vorhanden.']
-    rows: list[str] = []
-    # Find all loop numbers
-    loop_numbers: set[int] = set()
-    pattern = re.compile(r'^(boss_dispatch|coder_loop|verifier_loop|boss_review)_(\d+)\.json$')
-    for path in coder_dir.iterdir():
-        match = pattern.match(path.name)
-        if match:
-            loop_numbers.add(int(match.group(2)))
-    if not loop_numbers:
-        return ['Keine Loop-Historie vorhanden.']
-    for loop_num in sorted(loop_numbers)[-max_loops:]:
-        steps: list[str] = []
-        dispatch = _json_file(coder_dir / f'boss_dispatch_{loop_num}.json')
-        if dispatch:
-            steps.append('Boss dispatched')
-        coder = _json_file(coder_dir / f'coder_loop_{loop_num}.json')
-        if coder:
-            coder_status = str(coder.get('status', ''))
-            steps.append(f'Coder {coder_status}' if coder_status else 'Coder implemented')
-        verifier = _json_file(coder_dir / f'verifier_loop_{loop_num}.json')
-        if verifier:
-            verifier_status = str(verifier.get('status', ''))
-            steps.append(f'Verifier {verifier_status}' if verifier_status else 'Verifier checked')
-        review = _json_file(coder_dir / f'boss_review_{loop_num}.json')
-        if review:
-            review_status = str(review.get('status', ''))
-            steps.append(f'Boss {review_status}' if review_status else 'Boss reviewed')
-        timeline = ' -> '.join(steps) if steps else 'keine Daten'
-        rows.append(f'Loop {loop_num}: {timeline}')
-    return rows
+    return _loop_history_lines_impl(project_root, max_loops)
 
 
 def _short_list(title: str, items: list[str], limit: int = 4) -> list[str]:
-    rows = [title]
-    if not items:
-        rows.append('- keine')
-        return rows
-    for item in items[:limit]:
-        rows.append(f'- {_compact_text(str(item), 140)}')
-    if len(items) > limit:
-        rows.append(f'- ... +{len(items) - limit} weitere')
-    return rows
+    return _short_list_impl(title, items, limit)
 
 
 def _protocol_paths(project_root: Path) -> list[Path]:
-    paths: list[tuple[int, Path]] = []
-    base = project_root / 'Projekt-Plan.md'
-    if base.exists():
-        paths.append((1, base))
-    pattern = re.compile(r'^Projekt-Plan-(\d+)\.md$')
-    for path in project_root.glob('Projekt-Plan-*.md'):
-        match = pattern.match(path.name)
-        if not match:
-            continue
-        paths.append((int(match.group(1)), path))
-    return [path for _, path in sorted(paths, key=lambda item: item[0])]
+    return _protocol_paths_impl(project_root)
 
 
 def _protocol_text(project_root: Path) -> str:
-    parts = [path.read_text(encoding='utf-8', errors='ignore') for path in _protocol_paths(project_root)]
-    return ''.join(parts)
+    return _protocol_text_impl(project_root)
 
 
 def _protocol_tail_lines(project_root: Path, n: int = 12) -> list[str]:
-    text = _protocol_text(project_root)
-    if not text:
-        return [f"(missing) {project_root / 'Projekt-Plan.md'}"]
-    return text.splitlines()[-n:]
+    return _protocol_tail_lines_impl(project_root, n)
 
 
 def _latest_protocol_entries(project_root: Path, limit: int = 4) -> list[tuple[str, str, str]]:
-    text = _protocol_text(project_root)
-    if not text:
-        return []
-    pattern = re.compile(r'^## \[(.*?)\]\s+([^|]+)\|\s*(.+)$', flags=re.M)
-    matches = list(pattern.finditer(text))
-    entries: list[tuple[str, str, str]] = []
-    for idx, match in enumerate(matches):
-        start = match.end()
-        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
-        actor = match.group(2).strip()
-        action = match.group(3).strip()
-        payload = _extract_json_block(body)
-        if payload:
-            summary = payload.get('summary') or payload.get('decision') or payload.get('goal') or json.dumps(payload, ensure_ascii=False)
-        else:
-            first_lines = [line.strip() for line in body.splitlines() if line.strip()]
-            summary = first_lines[0] if first_lines else ''
-        entries.append((actor, action, _compact_text(summary, 160)))
-    return entries[-limit:]
+    return _latest_protocol_entries_impl(project_root, limit)
 
 
 def _humanize_coder(project_root: Path) -> list[str]:
-    loop, data = _latest_artifact_json(project_root, 'coder_loop')
-    if not data:
-        return _tail(project_root / '.coder' / 'coder_live.log', 12)
-    rows = [f'Loop {loop} | Status: {data.get("status", "-")}']
-    if data.get('summary'):
-        rows.append(_compact_text(str(data.get('summary')), 180))
-    rows.extend(_short_list('Aenderungen', [str(x) for x in data.get('changes', [])], limit=5))
-    rows.extend(_short_list('Tests', [str(x) for x in data.get('tests', [])], limit=3))
-    notes = str(data.get('notes') or '').strip()
-    if notes:
-        rows.append(f'Hinweis: {_compact_text(notes, 180)}')
-    return rows
+    return _humanize_coder_impl(project_root, _tail)
 
 
 def _humanize_verifier(project_root: Path) -> list[str]:
-    loop, data = _latest_artifact_json(project_root, 'verifier_loop')
-    if not data:
-        return _tail(project_root / '.coder' / 'verifier_live.log', 12)
-    rows = [f'Loop {loop} | Status: {data.get("status", "-")} | Risiko: {data.get("risk_level", "-")}']
-    if data.get('summary'):
-        rows.append(_compact_text(str(data.get('summary')), 180))
-    rows.extend(_short_list('Pflicht-Fixes', [str(x) for x in data.get('must_fix', [])], limit=4))
-    rows.extend(_short_list('Findings', [str(x) for x in data.get('findings', [])], limit=4))
-    return rows
+    return _humanize_verifier_impl(project_root, _tail)
 
 
 def _humanize_protocol(project_root: Path) -> list[str]:
-    entries = _latest_protocol_entries(project_root, limit=5)
-    if not entries:
-        return _protocol_tail_lines(project_root, 12)
-    rows: list[str] = []
-    for actor, action, summary in entries:
-        rows.append(f'{actor} | {action}')
-        if summary:
-            rows.append(f'  {_compact_text(summary, 160)}')
-    return rows
+    return _humanize_protocol_impl(project_root)
 
 
 def _live_log_path(project_root: Path, actor: str) -> Path:
