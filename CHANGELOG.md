@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.4.0
+- **Final Hardening:** Secret-Verschluesselung mit Fernet (AES), Credential-Validierung gegen Provider APIs, strict Setup-Modus als Default
+- **RoutingEngine SystemMode-Gate:** RoutingEngine prueft SystemMode bevor sie Agenten auswaehlt; nur READY Mode erlaubt Routing
+- **Test-Isolation:** Tests nutzen temporaere Verzeichnisse statt globaler ~/.coder Pfade
+- **Credential-Validierung pro Provider:** validate_anthropic(), validate_openai(), validate_minimax(), validate_zai(), validate_kimi(), validate_gemini(), validate_grok()
+- **SystemMode Enforcement:** READY/DEGRADED/BLOCKED Status; is_agent_execution_allowed() prueft Mode
+- 361 Tests gesamt
+
 ## v2.3.0
 - **Quota-Trend-Tracking:** QuotaMonitor speichert bis zu 10 Messwerte pro Subscription und berechnet Trend (↑/→/↓); TUI-Quota-Panel zeigt Trend-Spalte
 - **Per-Provider Polling-Intervall:** Provider.polling_interval_seconds Feld; QuotaMonitor.set_provider_polling_interval() speichert Provider-spezifisches Intervall; coder admin --set-polling anthropic:60
