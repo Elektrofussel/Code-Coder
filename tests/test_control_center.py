@@ -742,13 +742,11 @@ class TestRoutingEngine(unittest.TestCase):
         self._mode_patcher.start()
 
     def tearDown(self):
-        self._mode_patcher.stop()
-
-    def tearDown(self):
         import coder.control_center.registry as reg_mod
         import coder.control_center.policy as pol_mod
         import coder.control_center.routing as routing_mod
         import coder.control_center.quota as quota_mod
+        self._mode_patcher.stop()
         reg_mod.CC_PROVIDERS = self._orig_providers
         reg_mod.CC_SUBSCRIPTIONS = self._orig_subscriptions
         reg_mod.CC_AGENTS = self._orig_agents
