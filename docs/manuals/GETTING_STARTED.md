@@ -1,155 +1,228 @@
 # Benutzerhandbuch: Erste Schritte
 
-Dieses Handbuch erklaert den praktischen Weg von einer Idee bis zu einem lauffaehigen Workspace.
+Dieses Handbuch ist fuer den normalen Einstieg nach der Installation.
+Es zeigt den kuerzesten sinnvollen Weg von `coder ist installiert` bis zum ersten brauchbaren `coder code`-Lauf.
 
-> **Frischer Server ohne curl/git?** Siehe die [Komplettanleitung](COMPLETE_SETUP.md) fuer den Weg von einem leeren Debian-System bis hierher.
+Wenn du bei Null auf einem frischen System startest, lies zuerst die [Komplettanleitung](COMPLETE_SETUP.md).
 
-## Voraussetzungen
+---
 
-Du brauchst:
-- ein Linux-System oder eine VM/LXC
-- Netzwerkzugriff fuer Installation und Provider
-- eingerichtete Agenten oder Provider im Wizard
-- einen eigenen Projektordner mit einer `Projekt.md`
+## Kurzablauf
 
-## 1. Installation
-
-Empfohlene Installation:
+Wenn das System schon vorbereitet ist, ist das hier der praktische Standardablauf:
 
 ```bash
-curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash
+coder admin
+coder doctor
+
+mkdir -p ~/projekte/demo
+cd ~/projekte/demo
+nano Projekt.md
+
+coder init Projekt.md --no-live
+coder code --max-loops 2 --no-live
+coder tui
 ```
 
-Mit Terminal startet dieser Aufruf standardmaessig den interaktiven Installer-Wizard.
-Die Profil-Auswahl laeuft mit Pfeiltasten und Enter.
+Die drei wichtigsten Punkte sind:
 
-Optionen ansehen oder den Lauf vorab pruefen:
+- erst das AI Control Center sauber einrichten
+- dann eine brauchbare `Projekt.md` schreiben
+- den ersten Run klein und kontrolliert starten
 
-```bash
-curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --help
-curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --interactive
-curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --non-interactive
-curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | bash -s -- --dry-run --with-codex
-```
+---
 
-Wenn du auf dem System auch direkt die Codex CLI mitpflegen willst:
+## 1. Was du vor dem ersten Projekt brauchst
 
-```bash
-curl -fsSL https://git.ezzmor.cloud/ezzmor/Code-Coder/raw/branch/main/install-coder.sh | sudo bash -s -- --with-codex
-```
+Bevor du mit einem echten Projekt startest, solltest du Folgendes haben:
 
-Danach pruefen:
+- `coder` ist installiert und im `PATH`
+- mindestens ein Boss-Agent ist eingerichtet
+- mindestens ein Coder-Agent ist eingerichtet
+- mindestens ein Verifier-Agent ist eingerichtet
+- `coder doctor` meldet keinen offensichtlichen Setup-Bruch
+
+Schnell pruefen:
 
 ```bash
 coder --help
 coder version
+coder control --status
+coder doctor
 ```
 
-## 2. AI Control Center initialisieren (2.0 – Pflicht)
+Wenn `coder` noch nicht installiert ist oder du noch keine funktionierenden Agenten hast:
 
-Code-Coder 2.0 benötigt ein initialisiertes AI Control Center. Beim ersten Start von `coder code` oder `coder run` wird automatisch ein Setup-Wizard ausgelöst, wenn das Control Center noch nicht eingerichtet ist.
-
-Du kannst das Control Center auch manuell öffnen:
-
-```bash
-coder admin
-# oder nach Installation:
-code-coder-control
-```
-
-Der Setup-Wizard führt durch die Einrichtung von:
-- Provider (z. B. Anthropic/Claude, MiniMax, z.ai)
-- Subscription (Zugangsdaten)
-- Agent (Rolle, Modell)
-
-Danach ist das Control Center einsatzbereit. Die TUI zeigt Dashboard, Provider, Subscriptions, Agenten, Quota-Status, Policies und Audit-Log.
+- [Komplettanleitung](COMPLETE_SETUP.md)
 
 ---
 
-## 4. Provider-Setup ueber das AI Control Center (Pflicht)
+## 2. Das AI Control Center zuerst sauber machen
 
-Alle Provider werden ausschliesslich ueber das AI Control Center eingerichtet:
+Der haeufigste Fehler beim Einstieg ist: direkt `coder code` starten, obwohl das Control Center noch nicht fertig eingerichtet ist.
+
+Der richtige Einstieg ist:
 
 ```bash
-coder admin              # CC TUI oeffnen
-coder admin --setup      # Setup-Wizard direkt starten
+coder admin
 ```
 
-Der Wizard fuehrt durch:
-- Provider waehlen (Anthropic/Claude, OpenAI/ChatGPT, MiniMax, z.ai, ...)
-- OAuth-Login (Claude Pro, ChatGPT Plus) oder API-Key eingeben
-- Agent-Rolle und Modell festlegen
-- Weitere Provider hinzufuegen
-
-Das Control Center ist die einzige Schicht fuer Provider-Verwaltung.
-Ohne eingerichtetes Control Center koennen `coder code` und `coder run` nicht starten.
-
-Wenn du spaeter Provider aendern oder hinzufuegen willst:
+oder direkter:
 
 ```bash
 coder admin --setup
 ```
 
-## 5. Projekt vorbereiten
+### Was du dort erledigen musst
 
-Lege fuer jedes Projekt einen eigenen Ordner an und speichere dort eine `Projekt.md`.
+Mindestens:
 
-Beispiel:
+- einen Provider anmelden oder per API-Key hinterlegen
+- eine Subscription anlegen
+- einen Agenten mit Rolle `boss`
+- einen Agenten mit Rolle `coder`
+- einen Agenten mit Rolle `verifier`
+
+### Sinnvolle erste Rollen
+
+Einfach und robust:
+
+- Boss: `claude`
+- Coder: `claude`
+- Verifier: `claude`
+
+Praxisnah fuer viele Setups:
+
+- Boss: `claude`
+- Coder: `codex`
+- Verifier: `claude`
+
+Erst spaeter sinnvoll:
+
+- zusaetzlicher Fallback-Coder
+- dedizierter MiniMax-Verifier
+- Parallel-Coder
+
+### Wann das Setup gut genug ist
+
+Nach `coder admin --setup` direkt pruefen:
 
 ```bash
-mkdir -p ~/projekte/todo-app
-cd ~/projekte/todo-app
-nano Projekt.md
+coder control --status
+coder doctor
 ```
 
-Die `Projekt.md` ist kein Nebendetail, sondern die zentrale Vorgabe fuer den Boss.
-Je klarer diese Datei ist, desto besser funktioniert der gesamte Loop.
+Du willst im Idealfall:
 
-## 6. Gute Projekt.md schreiben
+- sinnvolle Agentenzuordnung
+- keinen offensichtlichen Login-Fehler
+- moeglichst `READY`
 
-Eine gute `Projekt.md` beschreibt:
-- das Ziel
-- Muss-Anforderungen
-- erwartete Struktur
-- Technik oder Framework
-- Randbedingungen
-- Definition of Done
-- ausdrueckliche Nicht-Ziele
+`DEGRADED` ist fuer Tests manchmal akzeptabel, fuer echte Arbeit aber nicht der Zielzustand.
 
-Ein minimales Beispiel:
+---
+
+## 3. Dein erstes Projektverzeichnis
+
+Lege fuer jedes Projekt einen eigenen Ordner an.
+
+```bash
+mkdir -p ~/projekte/todo-demo
+cd ~/projekte/todo-demo
+```
+
+In diesen Ordner kommt deine `Projekt.md`.
+
+Wichtig:
+
+- nicht mehrere Projekte in denselben Workspace mischen
+- nicht im Code-Coder-Repo selbst entwickeln, wenn du ein anderes Projekt bauen willst
+- fuer jedes echte Projekt einen sauberen Ordner verwenden
+
+---
+
+## 4. Eine gute `Projekt.md` schreiben
+
+Code-Coder steht und faellt mit der Qualitaet der `Projekt.md`.
+
+Eine schlechte `Projekt.md` fuehrt fast immer zu:
+
+- unscharfen Plaenen
+- falschen Implementierungen
+- unnoetigen Loops
+- vermeidbaren Verifier-Findings
+
+Eine gute `Projekt.md` beantwortet knapp:
+
+- Was soll gebaut werden?
+- Was muss auf jeden Fall funktionieren?
+- Woran erkenne ich, dass es fertig ist?
+- Welche Technik oder Randbedingungen sind wichtig?
+
+### Einfaches Beispiel
 
 ```md
-# Projekt
+# Todo Demo
 
-Baue eine kleine lokale ToDo-Web-App mit Python und Flask.
+Baue eine kleine lokale Todo-App in Python.
 
 ## Ziel
-Die App soll Aufgaben anlegen, abhaken und loeschen koennen.
+
+Die App soll Aufgaben anlegen, anzeigen und loeschen koennen.
 
 ## Anforderungen
-- Startbar mit `python app.py`
-- Daten lokal in SQLite speichern
-- einfache HTML-Oberflaeche
-- Aufgaben haben Titel und Status
+
+- lokal startbar
+- persistente Speicherung
+- README mit Startanleitung
 
 ## Struktur
-- `app.py`
-- `templates/`
-- `static/`
-- `requirements.txt`
+
+- app.py
+- README.md
+- requirements.txt
 
 ## Definition of Done
-- App startet lokal ohne Fehler
-- Aufgaben koennen erstellt, erledigt und geloescht werden
-- Daten bleiben nach Neustart erhalten
+
+- App startet ohne Fehler
+- Aufgaben lassen sich anlegen und loeschen
+- README beschreibt den Start
 ```
 
-## 7. Vom Konzept zum Workspace
+### Was du besser direkt reinschreibst
 
-Initialisiere das Projekt direkt im Verzeichnis deiner `Projekt.md`:
+Wenn etwas wichtig ist, schreibe es explizit hin:
+
+- Programmiersprache
+- Framework
+- Datenbank
+- Startkommando
+- Testkommando
+- Ordnerstruktur
+- Nicht-Ziele
+
+Schlechte Formulierung:
+
+`Baue eine moderne App.`
+
+Bessere Formulierung:
+
+`Baue eine lokale Flask-App mit SQLite. Start per python3 app.py.`
+
+---
+
+## 5. Vom Konzept zum Workspace
+
+Sobald die `Projekt.md` steht, initialisierst du den Workspace:
 
 ```bash
 coder init Projekt.md
+```
+
+Fuer den Einstieg empfehle ich:
+
+```bash
+coder init Projekt.md --no-live
 ```
 
 Oder gefuehrt:
@@ -158,85 +231,228 @@ Oder gefuehrt:
 coder init --wizard
 ```
 
-Was `init` macht:
-- liest die `Projekt.md`
-- verwendet das Verzeichnis der Datei als Workspace
-- erzeugt Steuerdateien und den ersten Projektkontext
-- legt `.coder/`, `Coder/` und `Verifier/` an
+### Was `coder init` macht
 
-Wichtige erzeugte Dateien:
+`coder init` verwendet den Ordner deiner `Projekt.md` als Workspace und legt die Steuerdateien fuer den Loop an.
+
+Typische Artefakte danach:
+
 - `Projekt-Plan.md`
-- `.coder/boss_init.json`
-- `Coder/BOSS_ASSIGNMENT.md`
-- `Coder/BOSS_PLAN.md`
-- `Verifier/MiniMax.md`
+- `.coder/`
+- `Coder/`
+- `Verifier/`
 
-## 8. Ersten Coding-Lauf starten
+Wichtig:
 
-Danach startest du den eigentlichen Arbeitslauf:
+- `init` ist kein "alles bauen"-Schritt
+- `init` richtet den Arbeitsraum ein
+- der eigentliche Bau startet erst mit `coder code`
+
+---
+
+## 6. Den ersten Run richtig starten
+
+Fuer den ersten Lauf gilt:
+
+- klein starten
+- nicht gleich parallel
+- nicht gleich live
+- erst Verhalten verstehen, dann optimieren
+
+Empfehlung:
 
 ```bash
-coder code
+coder code --max-loops 2 --no-live
 ```
 
-Oder kontrollierter:
+Warum genau so:
 
-```bash
-coder code --max-loops 3 --no-live
-```
+- `--max-loops 2` begrenzt die erste Runde
+- `--no-live` vermeidet zusaetzliche tmux-/Live-Komplexitaet
+- du bekommst schnell Rueckmeldung, ohne gleich einen langen Lauf zu erzeugen
 
-Ein Loop bedeutet:
-1. Der Boss waehlt das naechste Arbeitspaket.
-2. Der Coder setzt es im Workspace um.
-3. Der Verifier prueft die Umsetzung.
-4. Der Boss entscheidet ueber `continue`, `blocked` oder `done`.
+### Was ein Loop ist
 
-## 9. Was waehrend eines Laufs wichtig ist
+Ein Loop besteht grob aus:
 
-Die wichtigsten Beobachtungspunkte:
-- `Projekt-Plan.md`
-- `.coder/loop_state.json`
-- `.coder/boss_dispatch_<n>.json`
-- `.coder/coder_loop_<n>.json`
-- `.coder/verifier_loop_<n>.json`
-- `.coder/boss_review_<n>.json`
+1. Boss plant den naechsten Schritt.
+2. Coder setzt ihn um.
+3. Verifier prueft das Ergebnis.
+4. Boss entscheidet ueber weiter, fertig oder nachbessern.
 
-Nutzliche Kommandos:
+Wenn du das beim ersten Mal verstehst, wird der Rest des Tools deutlich einfacher.
+
+---
+
+## 7. Was du waehrend des Runs beobachten solltest
+
+Die wichtigsten Kommandos:
 
 ```bash
 coder status
-coder doctor
 coder logs -n 120
 coder tui
 ```
 
-## 10. Live oder no-live
+Die wichtigsten Dateien:
 
-`--no-live` ist sinnvoll, wenn du:
-- einen reproduzierbaren nicht-interaktiven Lauf willst
+- `Projekt-Plan.md`
+- `.coder/`
+- Boss-/Coder-/Verifier-Artefakte im Projekt
+
+Praktisch heisst das:
+
+- `coder status` fuer den groben Zustand
+- `coder logs` fuer schnelle Diagnose
+- `coder tui` fuer den Gesamtueberblick
+- `Projekt-Plan.md` fuer die fachliche Entwicklung des Projekts
+
+---
+
+## 8. Wann `--no-live` sinnvoll ist
+
+`--no-live` ist fuer den Einstieg fast immer die bessere Wahl.
+
+Nutze `--no-live`, wenn du:
+
+- gerade erst verstehst, wie der Loop arbeitet
 - auf einem Server arbeitest
-- gezielt kurze Testlaeufe machen willst
+- kurze Testlaeufe willst
+- einen reproduzierbaren Start bevorzugst
 
-Ohne `--no-live` kann zusaetzlich eine Boss-Live-Session ueber `tmux` genutzt werden.
+Ohne `--no-live` kommt zusaetzlich Live-Verhalten ueber `tmux` dazu.
+Das ist spaeter nuetzlich, aber fuer den ersten produktiven Kontakt oft eher Ablenkung.
 
-## 11. Empfohlener sicherer Erstlauf
+---
+
+## 9. Der erste sichere Praxisablauf
+
+Wenn du moeglichst wenig Risiko willst, nimm genau diesen Ablauf:
 
 ```bash
-coder admin              # Control Center einrichten (Provider, Credentials)
+coder admin
+coder doctor
+
+mkdir -p ~/projekte/demo
+cd ~/projekte/demo
+nano Projekt.md
+
 coder init Projekt.md --no-live
 coder code --max-loops 2 --no-live
 coder doctor
 ```
 
 Danach:
-- Workspace pruefen
+
 - `Projekt-Plan.md` lesen
-- bei Bedarf `Projekt.md` verschaerfen
-- erneut `coder code` starten
+- Ergebnisse kritisch pruefen
+- `Projekt.md` verschaerfen, wenn der Boss zu unklar geplant hat
+- erst dann den naechsten Lauf starten
 
-## 10. Naechste Handbuecher
+---
 
-- [TUI-Handbuch](TUI.md)
-- [Wizard-Kommandos](WIZARDS.md)
-- [Betrieb und Alltag](OPERATIONS.md)
-- [Troubleshooting](TROUBLESHOOTING.md)
+## 10. Typische Anfaengerfehler
+
+### Fehler 1: Zu frueh mit `coder code` anfangen
+
+Wenn das Control Center noch nicht sauber eingerichtet ist, arbeitest du gegen das System.
+
+Dann zuerst:
+
+```bash
+coder admin --setup
+coder control --status
+coder doctor
+```
+
+### Fehler 2: Schlechte `Projekt.md`
+
+Wenn die Anforderungen zu vage sind, ist nicht der Coder "dumm", sondern die Vorgabe zu weich.
+
+Dann:
+
+- Ziel scharf machen
+- Startkommando nennen
+- Definition of Done konkretisieren
+- Struktur benennen
+
+### Fehler 3: Gleich mit Parallelmodus starten
+
+Mach das am Anfang nicht.
+
+Zuerst:
+
+- Single-Coder
+- `--no-live`
+- wenige Loops
+
+Dann erst:
+
+- Fallback-Coder
+- Parallelmodus
+- groessere Workerpools
+
+### Fehler 4: Logs nicht ansehen
+
+Wenn ein Lauf komisch wirkt:
+
+```bash
+coder status
+coder logs -n 120
+coder doctor
+```
+
+---
+
+## 11. Was du tun solltest, wenn der erste Lauf nicht gut war
+
+Nicht sofort alles gleichzeitig aendern.
+
+Sauberer Ablauf:
+
+1. `coder doctor`
+2. `coder logs -n 120`
+3. `Projekt-Plan.md` lesen
+4. `Projekt.md` verbessern
+5. Run erneut klein starten
+
+Wenn das Problem am Setup liegt:
+
+```bash
+coder admin --setup
+```
+
+Wenn das Problem an der Projektvorgabe liegt:
+
+- `Projekt.md` ueberarbeiten
+- danach erneut `coder init` nur wenn dein Grundsetup im Projekt wirklich neu aufgesetzt werden soll
+- sonst direkt den naechsten `coder code`-Lauf starten
+
+---
+
+## 12. Was du als Naechstes lesen solltest
+
+Wenn der erste Lauf grundsaetzlich funktioniert:
+
+- [CLI-Referenz](../reference/CLI.md) fuer konkrete Kommandos
+- [TUI-Handbuch](TUI.md) fuer die Oberflaechen
+- [Wizard-Kommandos](WIZARDS.md) fuer Setup, Config, Update und Uninstall
+- [Betrieb und Alltag](OPERATIONS.md) fuer den normalen Arbeitsmodus
+- [Troubleshooting](TROUBLESHOOTING.md) fuer konkrete Fehlerbilder
+
+---
+
+## Empfehlung zum Schluss
+
+Halte den Einstieg absichtlich klein.
+
+Der beste erste Erfolgspfad ist nicht der maximale, sondern der stabilste:
+
+1. Control Center sauber
+2. kleine `Projekt.md`
+3. `coder init --no-live`
+4. kurzer `coder code --no-live`
+5. Ergebnisse lesen
+6. dann erst ausbauen
+
+So verstehst du das System schnell und vermeidest die meisten typischen Startprobleme.
