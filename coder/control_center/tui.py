@@ -728,7 +728,7 @@ def run_control_center_tui() -> None:
     console = Console()
 
     # Check if terminal supports interactive mode
-    if not sys.stdout.isatty():
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
         data = _load_data()
         tui = ControlCenterTUI()
         tui.print_dashboard(data["status"], data["providers"], data["subscriptions"], data["agents"], data["quotas"])
@@ -748,6 +748,8 @@ def run_control_center_tui() -> None:
     show_help = False
     data = _load_data()
     last_refresh = time.time()
+    key = ""
+    needs_render = True
     REFRESH_INTERVAL = 30  # auto-refresh every 30s
 
     def get_key(fd: int) -> str:
@@ -763,15 +765,18 @@ def run_control_center_tui() -> None:
 
     try:
         tty.setraw(fd)
-        with Live(console=console, refresh_per_second=2, screen=True) as live:
+        with Live(console=console, auto_refresh=False, screen=False) as live:
             while True:
                 # Auto-refresh
                 now = time.time()
                 if now - last_refresh > REFRESH_INTERVAL:
                     data = _load_data()
                     last_refresh = now
+                    needs_render = True
 
-                live.update(_make_layout(current_page, data, show_help))
+                if needs_render:
+                    live.update(_make_layout(current_page, data, show_help), refresh=True)
+                    needs_render = False
 
                 key = get_key(fd)
                 if not key:
@@ -782,14 +787,18 @@ def run_control_center_tui() -> None:
                 elif key in "1234567":
                     current_page = int(key) - 1
                     show_help = False
+                    needs_render = True
                 elif key in ("\t", "p"):  # Tab or p
                     current_page = (current_page + 1) % len(PAGES)
                     show_help = False
+                    needs_render = True
                 elif key in ("h", "?"):
                     show_help = not show_help
+                    needs_render = True
                 elif key == "r":
                     data = _load_data()
                     last_refresh = time.time()
+                    needs_render = True
                 elif key == "s":
                     # Exit Live mode and run setup
                     break

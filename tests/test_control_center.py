@@ -1958,5 +1958,91 @@ class TestQuotaMonitorErrorCounter(unittest.TestCase):
         self.assertIsNone(monitor.get_last_sync("sub-x"))
 
 
+class TestControlCenterTui(unittest.TestCase):
+    def test_interactive_tui_only_renders_when_state_changes(self):
+        from coder.control_center import tui as tui_mod
+
+        render_calls = []
+        live_kwargs: dict[str, object] = {}
+        select_responses = [([], [], []), ([0], [], [])]
+        keys = iter(["q"])
+
+        class FakeLive:
+            def __init__(self, *args, **kwargs):
+                live_kwargs.update(kwargs)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def update(self, layout, refresh=False):
+                render_calls.append((layout, refresh))
+
+        with patch("coder.control_center.tui.Live", FakeLive), \
+             patch("coder.control_center.tui._load_data", return_value={"status": {}, "providers": [], "subscriptions": [], "agents": [], "quotas": [], "policies": [], "events": []}), \
+             patch("coder.control_center.tui._make_layout", side_effect=lambda page, data, show_help: f"layout:{page}:{show_help}"), \
+             patch("coder.control_center.tui.Console"), \
+             patch("coder.control_center.tui.time.time", return_value=0), \
+             patch.object(tui_mod.sys.stdin, "isatty", return_value=True), \
+             patch.object(tui_mod.sys.stdout, "isatty", return_value=True), \
+             patch.object(tui_mod.sys.stdin, "fileno", return_value=0), \
+             patch("tty.setraw"), \
+             patch("termios.tcgetattr", return_value="old-settings"), \
+             patch("termios.tcsetattr"), \
+             patch("select.select", side_effect=select_responses), \
+             patch.object(tui_mod.sys.stdin, "read", side_effect=lambda n: next(keys)):
+            tui_mod.run_control_center_tui()
+
+        self.assertEqual(len(render_calls), 1)
+        self.assertEqual(render_calls[0], ("layout:0:False", True))
+        self.assertFalse(live_kwargs["screen"])
+        self.assertFalse(live_kwargs["auto_refresh"])
+
+    def test_interactive_tui_rerenders_after_manual_refresh(self):
+        from coder.control_center import tui as tui_mod
+
+        render_calls = []
+        load_calls = []
+        select_responses = [([0], [], []), ([0], [], [])]
+        keys = iter(["r", "q"])
+
+        class FakeLive:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def update(self, layout, refresh=False):
+                render_calls.append((layout, refresh))
+
+        def load_data():
+            load_calls.append("load")
+            return {"status": {}, "providers": [], "subscriptions": [], "agents": [], "quotas": [], "policies": [], "events": []}
+
+        with patch("coder.control_center.tui.Live", FakeLive), \
+             patch("coder.control_center.tui._load_data", side_effect=load_data), \
+             patch("coder.control_center.tui._make_layout", side_effect=lambda page, data, show_help: f"layout:{len(load_calls)}"), \
+             patch("coder.control_center.tui.Console"), \
+             patch("coder.control_center.tui.time.time", return_value=0), \
+             patch.object(tui_mod.sys.stdin, "isatty", return_value=True), \
+             patch.object(tui_mod.sys.stdout, "isatty", return_value=True), \
+             patch.object(tui_mod.sys.stdin, "fileno", return_value=0), \
+             patch("tty.setraw"), \
+             patch("termios.tcgetattr", return_value="old-settings"), \
+             patch("termios.tcsetattr"), \
+             patch("select.select", side_effect=select_responses), \
+             patch.object(tui_mod.sys.stdin, "read", side_effect=lambda n: next(keys)):
+            tui_mod.run_control_center_tui()
+
+        self.assertEqual(load_calls, ["load", "load"])
+        self.assertEqual(render_calls, [("layout:1", True), ("layout:2", True)])
+
+
 if __name__ == "__main__":
     unittest.main()
