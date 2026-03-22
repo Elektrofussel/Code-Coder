@@ -440,6 +440,64 @@ def _resolve_provider_choice(provider_choice: str) -> str | None:
     return None
 
 
+def _prompt_secret_value(prompt: str) -> str:
+    """Read a secret from the terminal with masked feedback.
+
+    `getpass()` hides all feedback completely, which is easy to misread as a
+    blocked terminal in the Control-Center setup flow. This helper shows `*`
+    per typed character so API key entry remains obvious and interactive.
+    """
+    import sys
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        try:
+            return input(f"{prompt}: ").strip()
+        except EOFError:
+            return ""
+
+    try:
+        import termios
+        import tty
+    except Exception:
+        try:
+            import getpass
+            return getpass.getpass(f"{prompt}: ")
+        except Exception:
+            try:
+                return input(f"{prompt}: ").strip()
+            except EOFError:
+                return ""
+
+    sys.stdout.write(f"{prompt}: ")
+    sys.stdout.flush()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    chars: list[str] = []
+    try:
+        tty.setraw(fd)
+        while True:
+            ch = sys.stdin.read(1)
+            if ch in ("\n", "\r"):
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+                break
+            if ch == "\x03":
+                raise KeyboardInterrupt
+            if ch in ("\x08", "\x7f"):
+                if chars:
+                    chars.pop()
+                    sys.stdout.write("\b \b")
+                    sys.stdout.flush()
+                continue
+            chars.append(ch)
+            sys.stdout.write("*")
+            sys.stdout.flush()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+    return "".join(chars).strip()
+
+
 def _run_oauth_login(console, provider_id: str) -> bool:
     """Run an interactive OAuth login flow for a provider.
 
@@ -595,11 +653,10 @@ def _run_interactive_setup_wizard_impl() -> dict:
         if auth_choice == "1":
             oauth_ok = _run_oauth_login(console, selected_provider_id)
         else:
-            import getpass
-            try:
-                api_key = getpass.getpass("API-Key (Enter = überspringen): ")
-            except Exception:
-                api_key = Prompt.ask("API-Key (leer = überspringen)", default="", password=True)
+            console.print("[dim]API-Key-Eingabe: Zeichen werden als * angezeigt. Leer lassen = ueberspringen.[/dim]")
+            api_key = _prompt_secret_value("API-Key (Enter = ueberspringen)")
+            if api_key:
+                console.print(f"[green]API-Key erfasst ({len(api_key)} Zeichen).[/green]")
 
     elif supports_oauth:
         # OAuth only (e.g. Anthropic/Claude)
@@ -613,12 +670,10 @@ def _run_interactive_setup_wizard_impl() -> dict:
     elif supports_api_key:
         # API-Key only (MiniMax, z.ai, Kimi, Gemini, Grok)
         console.print(f"\n[bold yellow]Zugangsdaten fuer {selected_provider_id}:[/bold yellow]")
-        console.print("[dim](Eingabe wird verschluesselt gespeichert. Leer lassen = ueberspringen)[/dim]")
-        import getpass
-        try:
-            api_key = getpass.getpass("API-Key (Enter = überspringen): ")
-        except Exception:
-            api_key = Prompt.ask("API-Key (leer = überspringen)", default="", password=True)
+        console.print("[dim]Eingabe wird verschluesselt gespeichert. Zeichen werden als * angezeigt. Leer lassen = ueberspringen.[/dim]")
+        api_key = _prompt_secret_value("API-Key (Enter = ueberspringen)")
+        if api_key:
+            console.print(f"[green]API-Key erfasst ({len(api_key)} Zeichen).[/green]")
 
     else:
         console.print(f"\n[yellow]Keine bekannte Authentifizierung fuer {selected_provider_id}.[/yellow]")
