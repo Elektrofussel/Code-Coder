@@ -235,6 +235,7 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
             env['MINIMAX_BASE_URL'] = base_url
         if api_key:
             env['ANTHROPIC_API_KEY'] = api_key
+            env['ANTHROPIC_AUTH_TOKEN'] = api_key
             env['MINIMAX_API_KEY'] = api_key
         if model:
             env['ANTHROPIC_MODEL'] = model

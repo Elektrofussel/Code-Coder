@@ -5273,6 +5273,27 @@ def classify_provider_issue(detail: str) -> str:
 def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
     if agent.name not in ('minimax', 'zai', 'openrouter', 'kimi', 'grok', 'gemini') and not agent.provider_base_url:
         return True, 'n/a'
+    if agent.name == 'minimax':
+        try:
+            from .adapters import build_env
+            from .control_center.credentials import CredentialStatus, validate_credential_for_provider
+
+            env = build_env(agent)
+            api_key = (
+                env.get('MINIMAX_API_KEY', '')
+                or env.get('ANTHROPIC_AUTH_TOKEN', '')
+                or env.get('ANTHROPIC_API_KEY', '')
+            )
+            if api_key:
+                result = validate_credential_for_provider('minimax', api_key)
+                status = result.get('status')
+                error = str(result.get('error') or '').strip()
+                if status == CredentialStatus.VALID:
+                    return True, 'credential validation ok'
+                detail = error or str(getattr(status, 'value', status) or 'validation failed')
+                return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
+        except Exception:
+            pass
     try:
         out = run_agent(agent, 'Reply exactly: OK', workdir, timeout=60)
         snippet = out.strip().replace('\n', ' ')[:160]
@@ -5299,7 +5320,7 @@ def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
             hints.append(f'Login/API für `{agent}` erneuern: `coder config --wizard` und Zugangsdaten neu setzen.')
         elif issue.startswith('provider.minimax '):
             if 'model not included in current plan' in issue:
-                hints.append('MiniMax-Modell wechseln: `coder config --wizard` und z.B. `MiniMax-M2.1` statt nicht freigeschaltetem Modell wählen.')
+                hints.append('MiniMax-Modell wechseln: `coder config --wizard` und ein aktuell verfuegbares MiniMax-Modell aus der Setup-Liste waehlen.')
             else:
                 hints.append('MiniMax prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im MiniMax-Schritt neu testen.')
         elif issue.startswith('provider.zai '):

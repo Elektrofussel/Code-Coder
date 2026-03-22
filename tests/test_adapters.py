@@ -108,6 +108,7 @@ class AdapterHelpersTest(TestCase):
         self.assertEqual(env['ANTHROPIC_BASE_URL'], 'https://api.minimax.io/anthropic')
         self.assertEqual(env['MINIMAX_BASE_URL'], 'https://api.minimax.io/anthropic')
         self.assertEqual(env['ANTHROPIC_API_KEY'], 'mm-secret')
+        self.assertEqual(env['ANTHROPIC_AUTH_TOKEN'], 'mm-secret')
         self.assertEqual(env['MINIMAX_API_KEY'], 'mm-secret')
 
     @patch('coder.adapters._load_control_center_secret', return_value='zai-secret')

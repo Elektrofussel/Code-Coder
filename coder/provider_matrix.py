@@ -74,8 +74,16 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
     'minimax': AgentCatalogEntry(
         name='minimax',
         default_cmd='claude',
-        default_model='MiniMax-M2.1',
-        selectable_models=('MiniMax-M2.1', 'MiniMax-M2.5'),
+        default_model='MiniMax-M2.7',
+        selectable_models=(
+            'MiniMax-M2.7',
+            'MiniMax-M2.7-highspeed',
+            'MiniMax-M2.5',
+            'MiniMax-M2.5-highspeed',
+            'MiniMax-M2.1',
+            'MiniMax-M2.1-highspeed',
+            'MiniMax-M2',
+        ),
         auth_kind='claude_provider_baseurl',
         role_capabilities=('coder', 'verifier'),
         execution_mode='review_provider',

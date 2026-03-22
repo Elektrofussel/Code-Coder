@@ -297,6 +297,20 @@ line 2",
         self.assertIn('model or endpoint not found', detail)
         run_agent_mock.assert_called_once()
 
+    @patch('coder.orchestrator.run_agent')
+    def test_provider_probe_minimax_prefers_direct_credential_validation_when_key_present(self, run_agent_mock) -> None:
+        from coder.control_center.credentials import CredentialStatus
+
+        with patch('coder.adapters.build_env', return_value={'MINIMAX_API_KEY': 'mm-secret'}):
+            with patch('coder.control_center.credentials.validate_credential_for_provider') as validate_mock:
+                validate_mock.return_value = {'status': CredentialStatus.INVALID, 'error': 'Invalid API key'}
+                ok, detail = provider_probe(AgentSpec(name='minimax', cmd='claude', model='MiniMax-M2.7'), Path('/tmp'))
+
+        self.assertFalse(ok)
+        self.assertIn('authentication failed', detail)
+        validate_mock.assert_called_once_with('minimax', 'mm-secret')
+        run_agent_mock.assert_not_called()
+
     def test_doctor_suggestions_for_zai_plan_issue(self) -> None:
         hints = doctor_suggestions(
             ['provider.zai model not included in current plan | http=429 ...'],

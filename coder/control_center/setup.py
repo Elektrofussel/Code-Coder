@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import re
+import urllib.error
+import urllib.request
 from enum import Enum
 from pathlib import Path
 
@@ -31,6 +34,27 @@ class SystemMode(Enum):
     READY = "READY"       # All credentials set and validated
     DEGRADED = "DEGRADED"  # Initialized but credentials missing/untested
     BLOCKED = "BLOCKED"   # Not initialized or critical error
+
+
+MINIMAX_FALLBACK_MODELS = (
+    "MiniMax-M2.7",
+    "MiniMax-M2.7-highspeed",
+    "MiniMax-M2.5",
+    "MiniMax-M2.5-highspeed",
+    "MiniMax-M2.1",
+    "MiniMax-M2.1-highspeed",
+    "MiniMax-M2",
+)
+
+MINIMAX_MODEL_SOURCES = (
+    "https://api.minimax.io/v1/models",
+    "https://api.minimax.io/anthropic/v1/models",
+)
+
+MINIMAX_DOC_SOURCES = (
+    "https://platform.minimax.io/docs/guides/pricing-coding-plan",
+    "https://platform.minimax.io/docs/guides/text-ai-coding-tools",
+)
 
 
 def get_system_mode() -> SystemMode:
@@ -368,6 +392,98 @@ def _provider_default_model(provider_id: str, access_type: AccessType | None = N
     return agent_default_model(provider_to_agent.get(provider_id, provider_id))
 
 
+def _extract_minimax_models(payload: object) -> list[str]:
+    items = []
+    if isinstance(payload, dict):
+        for key in ("data", "models", "items"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                items = value
+                break
+    elif isinstance(payload, list):
+        items = payload
+    models: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            candidate = item.get("id") or item.get("model") or item.get("name")
+        else:
+            candidate = item
+        text = str(candidate or "").strip()
+        if text.startswith("MiniMax-M") and text not in models:
+            models.append(text)
+    return models
+
+
+def _fetch_minimax_models_from_api(api_key: str) -> list[str]:
+    if not api_key:
+        return []
+    for url in MINIMAX_MODEL_SOURCES:
+        header_sets = [
+            {"Authorization": f"Bearer {api_key}"},
+            {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        ]
+        for headers in header_sets:
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    if resp.status != 200:
+                        continue
+                    models = _extract_minimax_models(json.loads(resp.read().decode("utf-8")))
+                    if models:
+                        return models
+            except urllib.error.HTTPError:
+                continue
+            except Exception:
+                continue
+    return []
+
+
+def _fetch_minimax_models_from_docs() -> list[str]:
+    matches: list[str] = []
+    for url in MINIMAX_DOC_SOURCES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Code-Coder/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        for model in re.findall(r"MiniMax-M\d(?:\.\d)?(?:-highspeed)?", html):
+            if not model.startswith("MiniMax-M2"):
+                continue
+            if model not in matches:
+                matches.append(model)
+    return matches
+
+
+def _discover_minimax_models(api_key: str) -> tuple[list[str], str]:
+    models = _fetch_minimax_models_from_api(api_key)
+    if models:
+        return models, "api"
+    models = _fetch_minimax_models_from_docs()
+    if models:
+        merged = list(models)
+        for fallback_model in MINIMAX_FALLBACK_MODELS:
+            if fallback_model not in merged:
+                merged.append(fallback_model)
+        return merged, "docs"
+    return list(MINIMAX_FALLBACK_MODELS), "fallback"
+
+
+def _resolve_named_choice(choice: str, values: list[str]) -> str | None:
+    normalized = str(choice or "").strip()
+    if not normalized:
+        return None
+    if normalized.isdigit():
+        index = int(normalized) - 1
+        if 0 <= index < len(values):
+            return values[index]
+    lower = normalized.lower()
+    for value in values:
+        if lower == value.lower():
+            return value
+    return None
+
+
 def _candidate_cli_paths(cli_name: str) -> list[Path]:
     import os
 
@@ -653,6 +769,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
     api_key = ""
     oauth_ok = False
     selected_access_type = AccessType.OAUTH if supports_oauth else AccessType.API_KEY
+    discovered_models: list[str] = []
 
     if supports_oauth and supports_api_key:
         # Provider supports both (e.g. OpenAI) — let user choose
@@ -692,6 +809,19 @@ def _run_interactive_setup_wizard_impl() -> dict:
     else:
         console.print(f"\n[yellow]Keine bekannte Authentifizierung fuer {selected_provider_id}.[/yellow]")
 
+    if selected_provider_id == "minimax" and api_key:
+        discovered_models, model_source = _discover_minimax_models(api_key)
+        if discovered_models:
+            console.print("\n[bold yellow]Verfuegbare MiniMax-Modelle:[/bold yellow]")
+            for idx, model_name in enumerate(discovered_models, 1):
+                console.print(f"  [cyan]{idx}[/cyan]. {model_name}")
+            if model_source == "api":
+                console.print("[dim]Quelle: MiniMax API[/dim]")
+            elif model_source == "docs":
+                console.print("[dim]Quelle: aktuelle offizielle MiniMax-Doku (kein listbarer API-Endpoint verfuegbar)[/dim]")
+            else:
+                console.print("[dim]Quelle: interner Fallback auf aktuelle bekannte MiniMax-Modelle[/dim]")
+
     # Ask for agent configuration
     console.print("\n[bold yellow]Agenten-Konfiguration:[/bold yellow]")
     agent_name = Prompt.ask("Agenten-Name", default="main")
@@ -712,7 +842,16 @@ def _run_interactive_setup_wizard_impl() -> dict:
 
     # Default model by provider
     default_model = _provider_default_model(selected_provider_id, access_type=selected_access_type)
-    if default_model:
+    if selected_provider_id == "minimax" and discovered_models:
+        default_model = default_model if default_model in discovered_models else discovered_models[0]
+        while True:
+            model_choice = Prompt.ask("Modell (Nummer oder Name)", default=default_model)
+            resolved = _resolve_named_choice(model_choice, discovered_models)
+            if resolved:
+                model = resolved
+                break
+            console.print("[yellow]Bitte eine gueltige Nummer oder einen der gelisteten Modellnamen eingeben.[/yellow]")
+    elif default_model:
         model = Prompt.ask("Modell", default=default_model)
     else:
         model = Prompt.ask("Modell (leer = CLI-Default)", default="")

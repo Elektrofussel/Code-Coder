@@ -524,11 +524,22 @@ def _validate_openrouter(api_key: str) -> dict:
 
 
 def _validate_minimax(api_key: str) -> dict:
-    """Validate MiniMax API key with a balance check."""
+    """Validate MiniMax API key with a tiny OpenAI-compatible chat request."""
     try:
         status, data = _http_request(
-            "https://api.minimax.io/v1/account/balance",
-            headers={"Authorization": f"Bearer {api_key}"},
+            "https://api.minimax.io/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+            payload=json.dumps(
+                {
+                    "model": "MiniMax-M2.7",
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                }
+            ).encode("utf-8"),
         )
         if status == 200:
             return {"status": CredentialStatus.VALID, "error": ""}

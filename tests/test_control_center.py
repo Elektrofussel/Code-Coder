@@ -290,6 +290,21 @@ class TestProviderValidation(unittest.TestCase):
             self.assertEqual(result["status"], CredentialStatus.INVALID)
             self.assertIn("Invalid bearer", result["error"])
 
+    def test_validate_minimax_uses_chat_completions_probe(self):
+        from coder.control_center.credentials import _validate_minimax, CredentialStatus
+        with patch("coder.control_center.credentials._http_request") as mock:
+            mock.return_value = (401, {"error": {"message": "Invalid API key"}})
+            result = _validate_minimax("mm-bad")
+
+        self.assertEqual(result["status"], CredentialStatus.INVALID)
+        self.assertEqual(result["error"], "Invalid API key")
+        args = mock.call_args.args
+        kwargs = mock.call_args.kwargs
+        self.assertEqual(args[0], "https://api.minimax.io/v1/chat/completions")
+        self.assertEqual(kwargs["method"], "POST")
+        self.assertIn("Authorization", kwargs["headers"])
+        self.assertIn(b"MiniMax-M2.7", kwargs["payload"])
+
     def test_validate_gemini_invalid(self):
         from coder.control_center.credentials import _validate_gemini, CredentialStatus
         with patch("coder.control_center.credentials._http_request") as mock:
@@ -1496,15 +1511,57 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                 "minimax-m1",   # model
             ]
             with patch("coder.control_center.setup._prompt_secret_value", return_value="mm-secret") as secret_mock:
-                with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
-                    with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
-                        with patch("coder.control_center.bridge.sync_cc_to_config"):
-                            result = run_interactive_setup_wizard()
+                with patch("coder.control_center.setup._discover_minimax_models", return_value=([], "fallback")):
+                    with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
+                        with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
+                            with patch("coder.control_center.bridge.sync_cc_to_config"):
+                                result = run_interactive_setup_wizard()
 
         self.assertTrue(result["success"])
         self.assertEqual(secret_mock.call_count, 1)
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "minimax")
         self.assertEqual(setup_mock.call_args.kwargs["api_key"], "mm-secret")
+
+    def test_interactive_setup_minimax_discovers_models_after_api_key(self):
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        setup_result = {
+            "success": True,
+            "provider": {"id": "minimax"},
+            "subscription": {"id": "sub-1"},
+            "agent": {"id": "agent-1"},
+        }
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "3",          # provider = minimax
+                "default",    # subscription
+                "main",       # agent name
+                "verifier",   # role
+                "2",          # model choice -> MiniMax-M2.7-highspeed
+            ]
+            with patch("coder.control_center.setup._prompt_secret_value", return_value="mm-secret"):
+                with patch("coder.control_center.setup._discover_minimax_models", return_value=(["MiniMax-M2.7", "MiniMax-M2.7-highspeed"], "api")):
+                    with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
+                        with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
+                            with patch("coder.control_center.bridge.sync_cc_to_config"):
+                                result = run_interactive_setup_wizard()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(setup_mock.call_args.kwargs["model"], "MiniMax-M2.7-highspeed")
+
+    def test_discover_minimax_models_filters_irrelevant_doc_hits_and_appends_known_fallbacks(self):
+        from coder.control_center.setup import _discover_minimax_models
+
+        with patch("coder.control_center.setup._fetch_minimax_models_from_api", return_value=[]):
+            with patch("coder.control_center.setup._fetch_minimax_models_from_docs", return_value=["MiniMax-M2.7", "MiniMax-M2.7-highspeed"]):
+                models, source = _discover_minimax_models("mm-secret")
+
+        self.assertEqual(source, "docs")
+        self.assertEqual(models[0], "MiniMax-M2.7")
+        self.assertEqual(models[1], "MiniMax-M2.7-highspeed")
+        self.assertIn("MiniMax-M2.5", models)
+        self.assertNotIn("MiniMax-M1", models)
 
     def test_interactive_setup_openai_api_key_branch_uses_masked_prompt(self):
         from coder.control_center.setup import run_interactive_setup_wizard
