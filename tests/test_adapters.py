@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
-from coder.adapters import AgentSpec, _remaining_attempt_timeout, _sanitize_prompt, _timeout_slices, build_cmd, run_agent, run_codex_agent, run_zai_agent
+from coder.adapters import AgentSpec, _remaining_attempt_timeout, _sanitize_prompt, _timeout_slices, build_cmd, build_env, run_agent, run_codex_agent, run_zai_agent
 
 
 class AdapterHelpersTest(TestCase):
@@ -91,6 +91,41 @@ class AdapterHelpersTest(TestCase):
         self.assertIn('--permission-mode', cmd)
         self.assertIn('bypassPermissions', cmd)
         self.assertIn('--allow-dangerously-skip-permissions', cmd)
+
+    @patch('coder.adapters._load_control_center_secret', return_value='mm-secret')
+    def test_build_env_minimax_uses_control_center_secret(self, cc_secret_mock) -> None:
+        agent = AgentSpec(
+            name='minimax',
+            cmd='claude',
+            provider_base_url='https://api.minimax.io/anthropic',
+            cc_provider_id='minimax',
+            cc_subscription_id='sub-1',
+            cc_credential_ref='cred-1',
+        )
+
+        env = build_env(agent)
+
+        self.assertEqual(env['ANTHROPIC_BASE_URL'], 'https://api.minimax.io/anthropic')
+        self.assertEqual(env['MINIMAX_BASE_URL'], 'https://api.minimax.io/anthropic')
+        self.assertEqual(env['ANTHROPIC_API_KEY'], 'mm-secret')
+        self.assertEqual(env['MINIMAX_API_KEY'], 'mm-secret')
+
+    @patch('coder.adapters._load_control_center_secret', return_value='zai-secret')
+    def test_build_env_openai_compatible_provider_uses_control_center_secret(self, cc_secret_mock) -> None:
+        agent = AgentSpec(
+            name='codex',
+            cmd='python3',
+            execution_mode='api_json_agent',
+            provider_base_url='https://api.openai.com/v1',
+            provider_env_key='OPENAI_API_KEY',
+            cc_provider_id='openai',
+            cc_subscription_id='sub-openai',
+            cc_credential_ref='cred-openai',
+        )
+
+        env = build_env(agent)
+
+        self.assertEqual(env['OPENAI_API_KEY'], 'zai-secret')
 
     @patch('coder.adapters.build_cmd', return_value=['codex'])
     @patch('coder.adapters.build_env', return_value={})

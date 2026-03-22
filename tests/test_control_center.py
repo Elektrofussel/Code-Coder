@@ -1535,6 +1535,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
         self.assertEqual(secret_mock.call_count, 1)
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "openai")
         self.assertEqual(setup_mock.call_args.kwargs["api_key"], "sk-openai")
+        self.assertEqual(setup_mock.call_args.kwargs["model"], "gpt-4o")
 
 
 class TestControlCenterBridge(unittest.TestCase):
@@ -1636,6 +1637,51 @@ class TestControlCenterBridge(unittest.TestCase):
         self.assertEqual(cfg["agents"]["grok"]["cmd"], "python3")
         self.assertEqual(cfg["fallbacks"]["coder"], "grok")
 
+    def test_sync_openai_api_key_subscription_uses_openai_compatible_runtime(self):
+        from coder.control_center.bridge import sync_cc_to_config
+        from coder.control_center.models import AccessType, Agent, AgentRole, AgentState, Provider, Subscription
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry, set_control_center_initialized
+
+        pr = ProviderRegistry()
+        pr.add(Provider.from_dict({"id": "openai", "name": "openai", "display_name": "OpenAI"}))
+
+        sr = SubscriptionRegistry()
+        sub = sr.add(
+            Subscription(
+                name="default",
+                provider_id="openai",
+                access_type=AccessType.API_KEY,
+                credential_ref="cred-openai",
+            )
+        )
+
+        ar = AgentRegistry()
+        ar.add(
+            Agent(
+                name="codex-api",
+                role=AgentRole.CODER,
+                preferred_provider_id="openai",
+                subscription_id=sub.id,
+                state=AgentState.READY,
+                enabled=True,
+            )
+        )
+
+        set_control_center_initialized(True)
+        cfg = sync_cc_to_config()
+        agent_cfg = cfg["agents"]["codex"]
+
+        self.assertEqual(agent_cfg["cmd"], "python3")
+        self.assertEqual(agent_cfg["executionMode"], "api_json_agent")
+        self.assertEqual(agent_cfg["providerBaseUrl"], "https://api.openai.com/v1")
+        self.assertEqual(agent_cfg["providerEnvKey"], "OPENAI_API_KEY")
+        self.assertEqual(agent_cfg["authMethod"]["kind"], "openai_compatible_provider")
+        self.assertEqual(agent_cfg["model"], "gpt-4o")
+        self.assertEqual(agent_cfg["ccProviderId"], "openai")
+        self.assertEqual(agent_cfg["ccSubscriptionId"], sub.id)
+        self.assertEqual(agent_cfg["ccCredentialRef"], "cred-openai")
+        self.assertTrue(agent_cfg["oauthReady"])
+
 
 class TestSubscriptionValidationFields(unittest.TestCase):
     """Tests for new validation fields on Subscription model."""
@@ -1735,6 +1781,30 @@ class TestControlCenterSetupModelDefaults(unittest.TestCase):
         agent = AgentRegistry().get_by_name("codex")
         self.assertIsNotNone(agent)
         self.assertEqual(agent.model, "")
+
+    def test_noninteractive_openai_api_key_uses_api_access_type_and_default_model(self):
+        from coder.control_center.models import AccessType
+        from coder.control_center.registry import AgentRegistry, SubscriptionRegistry
+        from coder.control_center.setup import run_setup_wizard
+
+        result = run_setup_wizard(
+            interactive=False,
+            provider_id="openai",
+            subscription_name="api",
+            agent_name="codex-api",
+            agent_role="coder",
+            api_key="sk-openai",
+            strict=False,
+        )
+
+        self.assertTrue(result["success"])
+        agent = AgentRegistry().get_by_name("codex-api")
+        subscription = SubscriptionRegistry().get_by_name_and_provider("api", "openai")
+        self.assertIsNotNone(agent)
+        self.assertIsNotNone(subscription)
+        self.assertEqual(agent.model, "gpt-4o")
+        self.assertEqual(subscription.access_type, AccessType.API_KEY)
+        self.assertTrue(bool(subscription.credential_ref))
 
 
 # ---------------------------------------------------------------------------

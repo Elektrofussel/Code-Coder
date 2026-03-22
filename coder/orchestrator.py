@@ -311,7 +311,7 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
     return AgentSpec(
         name=agent_name,
         cmd=a['cmd'],
-        execution_mode=agent_execution_mode(agent_name),
+        execution_mode=a.get('executionMode', '') or agent_execution_mode(agent_name),
         yolo_flags=yolo_flags,
         model=model,
         profile=a.get('profile', ''),
@@ -330,6 +330,9 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
         allow_dangerously_skip_permissions=bool(a.get('allowDangerouslySkipPermissions', False)),
         allowed_tools=allowed_tools,
         tools=a.get('tools', ''),
+        cc_provider_id=a.get('ccProviderId', ''),
+        cc_subscription_id=a.get('ccSubscriptionId', ''),
+        cc_credential_ref=a.get('ccCredentialRef', ''),
     )
 
 
@@ -5244,6 +5247,8 @@ def classify_provider_issue(detail: str) -> str:
     low = detail.lower()
     if 'missing minimax api key' in low or re.search(r'missing [a-z0-9_]+api[_-]?key', low):
         return 'missing api key'
+    if 'not logged in' in low or 'please run /login' in low:
+        return 'authentication failed'
     if '401' in low or 'unauthorized' in low or 'invalid api key' in low:
         return 'authentication failed'
     if '403' in low or 'forbidden' in low:
@@ -5312,6 +5317,8 @@ def doctor_suggestions(diagnostics: list[str], cfg: dict) -> list[str]:
             hints.append('Grok prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im Grok-Schritt neu testen.')
         elif issue.startswith('provider.gemini '):
             hints.append('Gemini prüfen: `coder config --wizard` und Base-URL/API-Key/Modell im Gemini-Schritt neu testen.')
+        elif issue.startswith('provider.openai '):
+            hints.append('OpenAI prüfen: `coder admin --setup` und fuer OpenAI gezielt OAuth oder API-Key neu einrichten; bei API-Key ein gueltiges Modell und den Key neu setzen.')
         elif issue.startswith('watchdog.') and issue.endswith(' slow'):
             hints.append('Agent läuft auffällig langsam: `coder tui` prüfen, ggf. Auto-Recovery mit `E` oder CLI `coder recover` nutzen.')
         elif issue.startswith('watchdog.'):
@@ -5408,11 +5415,13 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
             issues.append(f'agent.{name}.cmd missing')
         if not a.get('oauthReady', False):
             issues.append(f'agent.{name}.oauthReady false')
-        if name in ('minimax', 'zai') and cmd:
+        provider_label = str(a.get('ccProviderId') or a.get('profile') or name)
+        should_probe_provider = bool(a.get('providerBaseUrl')) or provider_label in ('minimax', 'zai', 'openrouter', 'kimi', 'grok', 'gemini', 'openai')
+        if should_probe_provider and cmd:
             ok, detail = provider_probe(agent_from_name(cfg, name), workspace if workspace.exists() else Path('/tmp'))
-            print(f'provider.{name}: {"OK" if ok else "FAIL"} | {detail}')
+            print(f'provider.{provider_label}: {"OK" if ok else "FAIL"} | {detail}')
             if not ok:
-                issues.append(f'provider.{name} {detail}')
+                issues.append(f'provider.{provider_label} {detail}')
 
     # Parallel config validation
     parallel_cfg = normalize_parallel_config(cfg).get('parallel', {})
@@ -5549,17 +5558,37 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
                 # Verify encryption
                 try:
                     import json as _json
+                    from .control_center.credentials import _ENCRYPTED_PREFIX
                     sec_data = _json.loads(CC_SECRETS_FILE.read_text(encoding='utf-8'))
+                    if isinstance(sec_data, dict) and isinstance(sec_data.get('credentials'), list):
+                        entries = [entry for entry in sec_data.get('credentials', []) if isinstance(entry, dict)]
+                    elif isinstance(sec_data, dict):
+                        entries = []
+                        for name, entry in sec_data.items():
+                            if isinstance(entry, dict):
+                                item = dict(entry)
+                                item.setdefault('name', name)
+                                entries.append(item)
+                            else:
+                                entries.append({'name': name, 'secret_value': str(entry)})
+                    else:
+                        entries = []
                     plaintext_keys = []
-                    for name, entry in sec_data.items():
-                        val = entry.get('secret_value', '') if isinstance(entry, dict) else str(entry)
-                        if val and not val.startswith('gAAAAA'):
+                    for idx, entry in enumerate(entries, start=1):
+                        val = str(entry.get('secret_value', '') or '')
+                        if val and not val.startswith(_ENCRYPTED_PREFIX):
+                            name = (
+                                str(entry.get('name') or '')
+                                or str(entry.get('id') or '')
+                                or str(entry.get('provider_id') or '')
+                                or f'credential-{idx}'
+                            )
                             plaintext_keys.append(name)
                     if plaintext_keys:
                         issues.append(f'cc.secrets UNENCRYPTED: {", ".join(plaintext_keys)}')
                         print(f"cc.secrets.encrypted: FAIL ({len(plaintext_keys)} Klartext)")
                     else:
-                        print(f"cc.secrets.encrypted: OK ({len(sec_data)} Eintraege)")
+                        print(f"cc.secrets.encrypted: OK ({len(entries)} Eintraege)")
                 except Exception:
                     print("cc.secrets.encrypted: parse error")
             else:

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import shutil
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -14,10 +16,15 @@ logger = logging.getLogger(__name__)
 from .registry import (
     AgentRegistry,
     ProviderRegistry,
+    SubscriptionRegistry,
     is_control_center_initialized,
 )
+from .models import AccessType
 from .setup import SystemMode, get_system_mode, is_agent_execution_allowed
 from ..provider_matrix import AGENT_CATALOG, agent_default_cmd, agent_default_model
+
+OPENAI_API_BASE_URL = "https://api.openai.com/v1"
+OPENAI_API_DEFAULT_MODEL = "gpt-4o"
 
 # Provider IDs that intentionally differ from the main config agent names.
 _PROVIDER_AGENT_ALIASES = {
@@ -39,6 +46,15 @@ def cc_provider_to_agent_name(provider_id: str) -> str:
     return candidate if candidate in AGENT_CATALOG else provider_id
 
 
+def _command_available(cmd: str) -> bool:
+    if not cmd:
+        return False
+    if shutil.which(cmd):
+        return True
+    candidate = Path(cmd).expanduser()
+    return candidate.exists() and os.access(candidate, os.X_OK)
+
+
 def sync_cc_to_config() -> dict:
     """Sync Control Center state into main coder config.
 
@@ -55,10 +71,12 @@ def sync_cc_to_config() -> dict:
         return cfg
 
     pr = ProviderRegistry()
+    sr = SubscriptionRegistry()
     ar = AgentRegistry()
 
     cc_agents = ar.list_all()
     cc_providers = {p.id: p for p in pr.list_all()}
+    cc_subscriptions = {s.id: s for s in sr.list_all()}
 
     if not cc_agents:
         return cfg
@@ -77,6 +95,12 @@ def sync_cc_to_config() -> dict:
         provider_id = cc_agent.preferred_provider_id
         agent_name = cc_provider_to_agent_name(provider_id)
         catalog_entry = AGENT_CATALOG.get(agent_name)
+        subscription = cc_subscriptions.get(cc_agent.subscription_id)
+        credential_ref = ""
+        access_type = None
+        if subscription:
+            credential_ref = str(subscription.credential_ref or "").strip()
+            access_type = subscription.access_type
 
         # Build agent entry in main config format
         if catalog_entry:
@@ -92,7 +116,11 @@ def sync_cc_to_config() -> dict:
         if provider:
             auth_types = [a.value for a in provider.auth_types]
 
-        if catalog_entry:
+        uses_openai_api = provider_id == "openai" and access_type == AccessType.API_KEY
+
+        if uses_openai_api:
+            auth_method = {"kind": "openai_compatible_provider"}
+        elif catalog_entry:
             auth_method = {"kind": catalog_entry.auth_kind}
         elif "oauth" in auth_types or "device_auth" in auth_types:
             auth_method = {"kind": "oauth_or_device_code"}
@@ -102,10 +130,18 @@ def sync_cc_to_config() -> dict:
             auth_method = {}
 
         agent_entry = agents.get(agent_name, {})
+        if uses_openai_api:
+            cmd = "python3"
+            if not model:
+                model = OPENAI_API_DEFAULT_MODEL
+            agent_entry["executionMode"] = "api_json_agent"
+        else:
+            agent_entry.pop("executionMode", None)
         agent_entry["cmd"] = cmd
         agent_entry["model"] = model
         agent_entry["authMethod"] = auth_method
         agent_entry.pop("baseUrl", None)
+        agent_entry.pop("providerKeySource", None)
         provider_base_url = ""
         provider_env_key = ""
         provider_profile = ""
@@ -113,6 +149,10 @@ def sync_cc_to_config() -> dict:
             provider_base_url = catalog_entry.provider_base_url or ""
             provider_env_key = catalog_entry.provider_env_key or ""
             provider_profile = catalog_entry.provider_profile or ""
+        if uses_openai_api:
+            provider_base_url = OPENAI_API_BASE_URL
+            provider_env_key = "OPENAI_API_KEY"
+            provider_profile = ""
         if provider and provider.api_base_url:
             provider_base_url = provider.api_base_url
         if provider_base_url:
@@ -127,6 +167,20 @@ def sync_cc_to_config() -> dict:
             agent_entry["profile"] = provider_profile
         else:
             agent_entry.pop("profile", None)
+        if provider_id:
+            agent_entry["ccProviderId"] = provider_id
+        else:
+            agent_entry.pop("ccProviderId", None)
+        if cc_agent.subscription_id:
+            agent_entry["ccSubscriptionId"] = cc_agent.subscription_id
+        else:
+            agent_entry.pop("ccSubscriptionId", None)
+        if credential_ref:
+            agent_entry["ccCredentialRef"] = credential_ref
+        else:
+            agent_entry.pop("ccCredentialRef", None)
+        agent_entry["oauthReady"] = bool(credential_ref)
+        agent_entry["available"] = _command_available(cmd)
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 

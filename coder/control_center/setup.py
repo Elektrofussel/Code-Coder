@@ -151,6 +151,9 @@ def run_setup_wizard(
     # Get the provider
     provider = provider_registry.get_or_create_default(provider_id)
     result["provider"] = provider.to_dict()
+    selected_access_type = AccessType.API_KEY if api_key else (
+        AccessType.OAUTH if AccessType.OAUTH in provider.auth_types else AccessType.API_KEY
+    )
 
     audit_logger.log(
         event_type=EventType.PROVIDER_ADDED,
@@ -164,7 +167,7 @@ def run_setup_wizard(
     existing_sub = subscription_registry.get_by_name_and_provider(subscription_name, provider.id)
     if existing_sub:
         # Reuse and update existing subscription
-        existing_sub.access_type = AccessType.OAUTH if AccessType.OAUTH in provider.auth_types else AccessType.API_KEY
+        existing_sub.access_type = selected_access_type
         existing_sub.state = SubscriptionState.CONFIGURED
         existing_sub.enabled = True
         subscription = subscription_registry.update(existing_sub)
@@ -174,7 +177,7 @@ def run_setup_wizard(
         subscription = Subscription(
             name=subscription_name,
             provider_id=provider.id,
-            access_type=AccessType.OAUTH if AccessType.OAUTH in provider.auth_types else AccessType.API_KEY,
+            access_type=selected_access_type,
             state=SubscriptionState.CONFIGURED,
             enabled=True,
         )
@@ -192,7 +195,9 @@ def run_setup_wizard(
         message=audit_msg,
     )
 
-    resolved_model = _provider_default_model(provider_id) if model is None else model
+    resolved_model = _provider_default_model(provider_id, access_type=selected_access_type) if model is None else model
+    if not resolved_model and provider_id == "openai" and selected_access_type == AccessType.API_KEY:
+        resolved_model = _provider_default_model(provider_id, access_type=selected_access_type)
 
     # Create or update agent
     agent_role_enum = AgentRole(agent_role)
@@ -268,6 +273,7 @@ def run_setup_wizard(
         subscription.credential_ref = credential.id
         subscription.credential_status = credential.status.value
         subscription_registry.update(subscription)
+        result["subscription"] = subscription.to_dict()
 
     # Strict mode enforcement
     if strict:
@@ -295,6 +301,7 @@ def run_setup_wizard(
 
     result["success"] = True
     result["system_mode"] = get_system_mode().value
+    result["subscription"] = subscription.to_dict()
     return result
 
 
@@ -351,7 +358,9 @@ def _oauth_login_commands(provider_id: str) -> dict:
     return commands.get(provider_id, {})
 
 
-def _provider_default_model(provider_id: str) -> str:
+def _provider_default_model(provider_id: str, access_type: AccessType | None = None) -> str:
+    if provider_id == "openai" and access_type == AccessType.API_KEY:
+        return "gpt-4o"
     provider_to_agent = {
         "anthropic": "claude",
         "openai": "codex",
@@ -643,6 +652,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
     # Step 3: Credential — different flow for OAuth vs API-Key
     api_key = ""
     oauth_ok = False
+    selected_access_type = AccessType.OAUTH if supports_oauth else AccessType.API_KEY
 
     if supports_oauth and supports_api_key:
         # Provider supports both (e.g. OpenAI) — let user choose
@@ -651,8 +661,10 @@ def _run_interactive_setup_wizard_impl() -> dict:
         console.print(f"  [cyan]2[/cyan]. API-Key manuell eingeben")
         auth_choice = Prompt.ask("Authentifizierung", choices=["1", "2"], default="1")
         if auth_choice == "1":
+            selected_access_type = AccessType.OAUTH
             oauth_ok = _run_oauth_login(console, selected_provider_id)
         else:
+            selected_access_type = AccessType.API_KEY
             console.print("[dim]API-Key-Eingabe: Zeichen werden als * angezeigt. Leer lassen = ueberspringen.[/dim]")
             api_key = _prompt_secret_value("API-Key (Enter = ueberspringen)")
             if api_key:
@@ -660,6 +672,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
 
     elif supports_oauth:
         # OAuth only (e.g. Anthropic/Claude)
+        selected_access_type = AccessType.OAUTH
         console.print(f"\n[bold yellow]Login fuer {selected_provider_id}:[/bold yellow]")
         console.print("[dim]Dieser Provider verwendet OAuth-Login (z.B. Claude Pro Abo).[/dim]")
         if Confirm.ask("OAuth-Login jetzt starten?", default=True):
@@ -669,6 +682,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
 
     elif supports_api_key:
         # API-Key only (MiniMax, z.ai, Kimi, Gemini, Grok)
+        selected_access_type = AccessType.API_KEY
         console.print(f"\n[bold yellow]Zugangsdaten fuer {selected_provider_id}:[/bold yellow]")
         console.print("[dim]Eingabe wird verschluesselt gespeichert. Zeichen werden als * angezeigt. Leer lassen = ueberspringen.[/dim]")
         api_key = _prompt_secret_value("API-Key (Enter = ueberspringen)")
@@ -697,11 +711,13 @@ def _run_interactive_setup_wizard_impl() -> dict:
     agent_role = Prompt.ask("Agenten-Rolle", default=default_role)
 
     # Default model by provider
-    default_model = _provider_default_model(selected_provider_id)
+    default_model = _provider_default_model(selected_provider_id, access_type=selected_access_type)
     if default_model:
         model = Prompt.ask("Modell", default=default_model)
     else:
         model = Prompt.ask("Modell (leer = CLI-Default)", default="")
+    if not model and selected_provider_id == "openai" and selected_access_type == AccessType.API_KEY:
+        model = default_model
 
     # Parallel-Coder settings (only ask after all providers are configured)
     parallel_settings = None
@@ -782,6 +798,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
     if oauth_ok and result.get("success"):
         try:
             from .credentials import get_credential_store, CredentialType, CredentialStatus
+            from .registry import SubscriptionRegistry
             store = get_credential_store()
             sub_id = result.get("subscription", {}).get("id", "")
             cred = store.create_secret(
@@ -793,6 +810,15 @@ def _run_interactive_setup_wizard_impl() -> dict:
                 notes="OAuth login verified via probe",
             )
             store.update_secret(cred.id, status=CredentialStatus.VALID)
+            subscription = SubscriptionRegistry().get(sub_id)
+            if subscription:
+                subscription.credential_ref = cred.id
+                subscription.credential_status = CredentialStatus.VALID.value
+                subscription.validation_status = CredentialStatus.VALID.value
+                subscription.last_validated = cred.last_validated
+                subscription.validation_error = ""
+                subscription_registry.update(subscription)
+                result["subscription"] = subscription.to_dict()
         except Exception:
             pass
 

@@ -53,6 +53,9 @@ class AgentSpec:
     allow_dangerously_skip_permissions: bool = False
     allowed_tools: str = ''
     tools: str = ''
+    cc_provider_id: str = ''
+    cc_subscription_id: str = ''
+    cc_credential_ref: str = ''
 
 
 def is_available(cmd: str) -> bool:
@@ -179,19 +182,60 @@ def _load_env_file(path: str) -> dict[str, str]:
     return env
 
 
+def _load_control_center_secret(agent: AgentSpec) -> str:
+    credential_ref = str(agent.cc_credential_ref or '').strip()
+    subscription_id = str(agent.cc_subscription_id or '').strip()
+    provider_id = str(agent.cc_provider_id or '').strip()
+    if not (credential_ref or subscription_id or provider_id):
+        return ''
+    try:
+        from .control_center.credentials import get_credential_store
+
+        store = get_credential_store()
+        credential = None
+        if credential_ref:
+            credential = store.get_secret(credential_ref)
+        if credential is None and subscription_id:
+            credential = store.get_by_subscription(subscription_id)
+        if credential is None and provider_id:
+            provider_creds = [c for c in store.get_by_provider(provider_id) if c.is_set()]
+            if len(provider_creds) == 1:
+                credential = provider_creds[0]
+        if credential and credential.is_set():
+            return credential.secret_value
+    except Exception:
+        return ''
+    return ''
+
+
 def build_env(agent: AgentSpec) -> dict[str, str]:
     env = os.environ.copy()
     secrets = _load_env_file(agent.provider_key_source)
+    cc_secret = _load_control_center_secret(agent)
     # Check for minimax by name or profile (supports both agent.name and agent.profile)
     if agent.name == 'minimax' or agent.profile == 'minimax':
-        base_url = agent.provider_base_url or secrets.get('MINIMAX_BASE_URL', '')
-        api_key = secrets.get('MINIMAX_API_KEY', '')
+        base_url = (
+            agent.provider_base_url
+            or env.get('ANTHROPIC_BASE_URL', '')
+            or env.get('MINIMAX_BASE_URL', '')
+            or secrets.get('ANTHROPIC_BASE_URL', '')
+            or secrets.get('MINIMAX_BASE_URL', '')
+        )
+        api_key = (
+            env.get('ANTHROPIC_API_KEY', '')
+            or env.get('MINIMAX_API_KEY', '')
+            or secrets.get('ANTHROPIC_API_KEY', '')
+            or secrets.get('MINIMAX_API_KEY', '')
+            or cc_secret
+        )
         model = agent.model or agent_default_model('minimax')
 
         if base_url:
             env['ANTHROPIC_BASE_URL'] = base_url
+            env['MINIMAX_BASE_URL'] = base_url
         if api_key:
             env['ANTHROPIC_API_KEY'] = api_key
+            env['MINIMAX_API_KEY'] = api_key
         if model:
             env['ANTHROPIC_MODEL'] = model
             env['ANTHROPIC_DEFAULT_OPUS_MODEL'] = model
@@ -200,7 +244,7 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
         return env
 
     if agent.provider_env_key:
-        api_key = secrets.get(agent.provider_env_key, '')
+        api_key = env.get(agent.provider_env_key, '') or secrets.get(agent.provider_env_key, '') or cc_secret
         if api_key:
             env[agent.provider_env_key] = api_key
     return env
@@ -650,6 +694,8 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
     last_err = ''
     for idx, payload in enumerate(attempts, start=1):
         model_name = agent.model or agent_default_model(agent.profile or agent.name or 'zai')
+        if not model_name:
+            raise RuntimeError(f'Agent {agent.name} failed: missing model')
         body = {
             'model': model_name,
             'messages': payload['messages'],

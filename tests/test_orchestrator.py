@@ -32,6 +32,7 @@ from coder.orchestrator import (
     _configured_project_root,
     ensure_warmup_profiles,
     export_config_bundle,
+    doctor,
     doctor_exit_code,
     doctor_suggestions,
     import_config_bundle,
@@ -96,6 +97,31 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(agent.yolo_flags, '')
         self.assertTrue(agent.append_system_prompt_file.endswith('BOSS_ROLE.md'))
         self.assertTrue(boss_file_exists)
+
+    def test_agent_from_name_honors_execution_mode_override_and_cc_metadata(self) -> None:
+        cfg = {
+            'roles': {'boss': 'codex', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {
+                'codex': {
+                    'cmd': 'python3',
+                    'executionMode': 'api_json_agent',
+                    'providerBaseUrl': 'https://api.openai.com/v1',
+                    'providerEnvKey': 'OPENAI_API_KEY',
+                    'ccProviderId': 'openai',
+                    'ccSubscriptionId': 'sub-openai',
+                    'ccCredentialRef': 'cred-openai',
+                },
+            },
+        }
+
+        agent = agent_from_name(cfg, 'codex', role_key='coder')
+
+        self.assertEqual(agent.execution_mode, 'api_json_agent')
+        self.assertEqual(agent.provider_base_url, 'https://api.openai.com/v1')
+        self.assertEqual(agent.provider_env_key, 'OPENAI_API_KEY')
+        self.assertEqual(agent.cc_provider_id, 'openai')
+        self.assertEqual(agent.cc_subscription_id, 'sub-openai')
+        self.assertEqual(agent.cc_credential_ref, 'cred-openai')
 
     def test_bash_completion_script_lists_core_commands(self) -> None:
         script = bash_completion_script()
@@ -277,6 +303,13 @@ line 2",
             {'lastProjectFile': '/tmp/Projekt.md'},
         )
         self.assertIn('z.ai-Modell wechseln: `coder config --wizard` und `glm-4.7` statt `glm-5` wählen.', hints)
+
+    def test_doctor_suggestions_for_openai_provider_issue(self) -> None:
+        hints = doctor_suggestions(
+            ['provider.openai missing api key | Agent codex failed: missing OPENAI_API_KEY'],
+            {},
+        )
+        self.assertTrue(any('OpenAI' in h for h in hints))
 
     def test_doctor_suggestions_for_role_issue(self) -> None:
         hints = doctor_suggestions(['invalid role.coder=minimax'], {})
@@ -2037,6 +2070,68 @@ class DoctorParallelValidationTest(TestCase):
     def test_doctor_suggestions_parallel_unknown_issue_falls_through(self) -> None:
         hints = doctor_suggestions(['parallel.worker.codex not in agents'], {})
         self.assertTrue(any('codex' in h for h in hints))
+
+
+class DoctorControlCenterSecretsTest(TestCase):
+    def test_doctor_accepts_encrypted_control_center_credentials_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / 'workspace'
+            workspace.mkdir()
+            cc_base = root / 'control-center'
+            cc_base.mkdir()
+            providers = cc_base / 'providers.json'
+            subscriptions = cc_base / 'subscriptions.json'
+            agents = cc_base / 'agents.json'
+            cc_config = cc_base / 'config.json'
+            cc_secrets = cc_base / 'secrets.json'
+            master_key = cc_base / 'master.key'
+
+            providers.write_text('{"providers":[]}', encoding='utf-8')
+            subscriptions.write_text('{"subscriptions":[]}', encoding='utf-8')
+            agents.write_text('{"agents":[]}', encoding='utf-8')
+            cc_config.write_text('{"initialized": true}', encoding='utf-8')
+            cc_secrets.write_text(
+                '{"credentials":[{"id":"cred-1","name":"zai-key","secret_value":"enc:v1:test-token"}]}',
+                encoding='utf-8',
+            )
+            master_key.write_text('dummy', encoding='utf-8')
+
+            cfg = {
+                'workspace': str(workspace),
+                'lastProjectRoot': str(root / 'missing-project-root'),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'sh', 'oauthReady': True},
+                    'codex': {'cmd': 'sh', 'oauthReady': True},
+                    'minimax': {'cmd': 'sh', 'oauthReady': True, 'providerBaseUrl': 'https://api.minimax.io/anthropic'},
+                },
+            }
+
+            import coder.control_center.credentials as creds_mod
+            import coder.control_center.registry as reg_mod
+            from io import StringIO
+            import sys
+
+            with patch.object(reg_mod, 'CC_BASE', cc_base), \
+                patch.object(reg_mod, 'CC_PROVIDERS', providers), \
+                patch.object(reg_mod, 'CC_SUBSCRIPTIONS', subscriptions), \
+                patch.object(reg_mod, 'CC_AGENTS', agents), \
+                patch.object(reg_mod, 'CC_CONFIG', cc_config), \
+                patch.object(reg_mod, 'is_control_center_initialized', return_value=True), \
+                patch.object(creds_mod, 'SECRETS_FILE', cc_secrets), \
+                patch.object(creds_mod, 'MASTER_KEY_FILE', master_key), \
+                patch('coder.orchestrator.load_cfg', return_value=cfg), \
+                patch('coder.orchestrator.reconcile_runtime_state', return_value={'status': 'idle'}), \
+                patch('coder.orchestrator.provider_probe', return_value=(True, 'OK')), \
+                patch('coder.orchestrator.has_tmux', return_value=False):
+                buffer = StringIO()
+                with patch.object(sys, 'stdout', buffer):
+                    doctor()
+
+            output = buffer.getvalue()
+
+        self.assertIn('cc.secrets.encrypted: OK (1 Eintraege)', output)
 
 
 class ErrorLogHandlingTest(TestCase):
