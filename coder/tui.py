@@ -702,7 +702,7 @@ def _pipeline_snapshot(project_root: Path, cfg: dict, state: dict) -> dict:
     }
 
 
-def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
+def _project_status_panel(project_root: Path, cfg: dict, state: dict, compact: bool = False) -> Panel:
     snap = _pipeline_snapshot(project_root, cfg, state)
     watchdog = _watchdog_snapshot(project_root)
     support = {'label': '-', 'status': '-'}
@@ -715,6 +715,30 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict) -> Panel:
         pass
     txt = Text()
     txt.append('Projektstatus\n', style='bold cyan')
+    if compact:
+        txt.append(
+            f"State: {snap['state']} | Loop: {snap['loop'] or '-'} | Rolle: {snap['active_role'] or '-'}\n",
+            style='green' if snap['state'] in ('done', 'idle') else ('red' if snap['state'] == 'blocked' else 'yellow'),
+        )
+        txt.append(f"Support: {support.get('label', '-')} ({support.get('status', '-')})\n")
+        txt.append(f"Aktiv: {snap['activity']}\n")
+        txt.append(f"Offene Punkte: {len(snap['pending'])}\n")
+        if parallel.get('enabled'):
+            txt.append(
+                f"Parallel: {len(parallel.get('workers') or [])} Worker | VQ {len(parallel.get('verifierQueue') or [])}\n",
+                style='bold',
+            )
+        issue_parts: list[str] = []
+        for label in ('stuck', 'slow', 'recovering', 'degraded', 'starting'):
+            actors = watchdog.get(label) or []
+            if actors:
+                issue_parts.append(f"{label}={','.join(actors[:2])}")
+        txt.append(f"Watchdog: {' | '.join(issue_parts) if issue_parts else 'ok'}\n", style='yellow' if issue_parts else 'dim')
+        if state.get('status') in ('resumeable', 'paused'):
+            txt.append('Resume: letzter sichere Punkt verfuegbar\n', style='bold yellow')
+        if snap['goal']:
+            txt.append(f"Ziel: {snap['goal']}\n", style='dim')
+        return Panel(txt, title='Project', border_style='bright_green')
     txt.append(f"State: {snap['state']}\n", style='green' if snap['state'] in ('done', 'idle') else ('red' if snap['state'] == 'blocked' else 'yellow'))
     # Support tier with visual styling
     support_status = support.get('status', '-')
@@ -814,9 +838,22 @@ def _session_panel(
     live_search: str,
     live_search_hit: int,
     live_search_total: int,
+    compact: bool = False,
 ) -> Panel:
     txt = Text()
     txt.append('UI Session\n', style='bold cyan')
+    if compact:
+        txt.append(f'Seite: {_page_label(page)} | View: {view_mode}\n')
+        if page == 'live':
+            txt.append(f'Fokus: {_live_focus_label(live_focus)} | Tail: {tail} | Scroll: {live_scroll}\n')
+            txt.append(f'Suche: {live_search or "-"} | Treffer: {(live_search_hit + 1) if live_search_total else 0}/{live_search_total}\n')
+            txt.append('[1-3]/[0] fokus  [k/j] scroll  [/] suche\n', style='dim')
+        elif page == 'review':
+            txt.append(f'Fokus: {focus if focus else "all"} | [1] files [2] diff [3] art\n', style='dim')
+        else:
+            txt.append(f'Fokus: {focus if focus else "all"} | [1] coder [2] verifier [3] protocol\n', style='dim')
+        txt.append('[p]/Tab seite  [h] hilfe', style='dim')
+        return Panel(txt, title='Session', border_style='bright_cyan')
     txt.append(f'Seite: {_page_label(page)}\n')
     if page == 'live':
         txt.append(f'Live-Fokus: {_live_focus_label(live_focus)}\n')
@@ -839,10 +876,15 @@ def _session_panel(
     return Panel(txt, title='Session', border_style='bright_cyan')
 
 
-def _git_panel(project_root: Path) -> Panel:
+def _git_panel(project_root: Path, compact: bool = False) -> Panel:
     snap = _git_status_snapshot(project_root)
     txt = Text()
     txt.append('Git / Gitea\n', style='bold cyan')
+    if compact:
+        txt.append(f"Repo: {'ja' if snap['inside'] else 'nein'} | Branch: {snap['branch']}\n")
+        txt.append(f"Status: {'dirty' if snap['dirty'] else 'clean'} | Remote: {_compact_text(snap['remote'], 32)}\n")
+        txt.append('[G] git menu', style='dim')
+        return Panel(txt, title='Git', border_style='bright_magenta')
     txt.append(f"Repo: {'ja' if snap['inside'] else 'nein'}\n")
     txt.append(f"Branch: {snap['branch']}\n")
     txt.append(f"Remote: {_compact_text(snap['remote'], 52)}\n")
@@ -853,12 +895,17 @@ def _git_panel(project_root: Path) -> Panel:
     return Panel(txt, title='Git', border_style='bright_magenta')
 
 
-def _benchmark_panel() -> Panel:
+def _benchmark_panel(compact: bool = False) -> Panel:
     snap = benchmark_status_for_doctor()
     status = str(snap.get('status') or 'warn')
     status_style = 'green' if status == 'ok' else ('yellow' if status == 'warn' else 'red')
     txt = Text()
     txt.append('Benchmark\n', style='bold cyan')
+    if compact:
+        txt.append(f'Status: {status}\n', style=status_style)
+        txt.append(f"Score: {snap.get('last_score') if snap.get('last_score') is not None else '-'}\n")
+        txt.append('[B] quick  [F] full', style='dim')
+        return Panel(txt, title='Benchmark', border_style='bright_yellow')
     txt.append(f'Status: {status}\n', style=status_style)
     txt.append(f"Score: {snap.get('last_score') if snap.get('last_score') is not None else '-'}\n")
     txt.append(f"Zeitpunkt: {_compact_text(str(snap.get('last_timestamp') or '-'), 40)}\n")
@@ -900,14 +947,15 @@ def _agent_led_state(name: str, cfg: dict, watchdog: dict, state: dict | None = 
     return ('●', 'red', 'nicht benutzt')
 
 
-def _agent_table(cfg: dict, watchdog: dict | None = None, state: dict | None = None) -> Table:
+def _agent_table(cfg: dict, watchdog: dict | None = None, state: dict | None = None, compact: bool = False) -> Table:
     watchdog = watchdog or {}
     t = Table(box=box.SIMPLE_HEAVY, expand=True)
     t.add_column("LED")
     t.add_column("Agent", style="bold")
-    t.add_column("Cmd")
-    t.add_column("Avail")
-    t.add_column("OAuth")
+    if not compact:
+        t.add_column("Cmd")
+        t.add_column("Avail")
+        t.add_column("OAuth")
     t.add_column("Role")
     t.add_column("Status")
     roles = cfg.get("roles", {})
@@ -922,7 +970,11 @@ def _agent_table(cfg: dict, watchdog: dict | None = None, state: dict | None = N
         avail = "✅" if a.get("available") else "❌"
         oauth = "✅" if a.get("oauthReady") else "⚠"
         led, led_style, status = _agent_led_state(n, cfg, watchdog, state)
-        t.add_row(f'[{led_style}]{led}[/{led_style}]', n, str(a.get("cmd", "")), avail, oauth, role_map.get(n, "-"), status)
+        if compact:
+            compact_status = status.replace('bereit/wartet', 'bereit').replace('defekt/offline', 'offline')
+            t.add_row(f'[{led_style}]{led}[/{led_style}]', n, role_map.get(n, "-"), compact_status)
+        else:
+            t.add_row(f'[{led_style}]{led}[/{led_style}]', n, str(a.get("cmd", "")), avail, oauth, role_map.get(n, "-"), status)
     return t
 
 
@@ -948,13 +1000,19 @@ def _health_line(cfg: dict, last_action: str, last_rc: int | None) -> Text:
     return txt
 
 
-def _boss_box(project_root: Path) -> Panel:
+def _boss_box(project_root: Path, compact: bool = False) -> Panel:
     tmux_running = shutil.which('tmux') is not None and os.system('tmux has-session -t coder-boss >/dev/null 2>&1') == 0
     txt = Text()
-    txt.append('Session: ', style='bold')
-    txt.append('RUNNING\n' if tmux_running else 'STOPPED\n', style='green' if tmux_running else 'red')
-    txt.append('attach: [a]  start: [b]  stop run/boss: [x]\n', style='dim')
-    txt.append(f'project: {project_root}\n', style='dim')
+    if compact:
+        txt.append('Boss: ', style='bold')
+        txt.append('RUNNING\n' if tmux_running else 'STOPPED\n', style='green' if tmux_running else 'red')
+        txt.append('[a] attach  [b] start  [x] stop\n', style='dim')
+        txt.append(f'{_compact_text(str(project_root), 44)}\n', style='dim')
+    else:
+        txt.append('Session: ', style='bold')
+        txt.append('RUNNING\n' if tmux_running else 'STOPPED\n', style='green' if tmux_running else 'red')
+        txt.append('attach: [a]  start: [b]  stop run/boss: [x]\n', style='dim')
+        txt.append(f'project: {project_root}\n', style='dim')
     return Panel(txt, title='Boss', border_style='cyan')
 
 
@@ -963,7 +1021,15 @@ def _log_panel(title: str, lines: list[str], color: str, search_term: str = '') 
     return Panel(body, title=title, border_style=color)
 
 
-def _help_panel() -> Panel:
+def _help_panel(compact: bool = False) -> Panel:
+    if compact:
+        txt = Text()
+        txt.append('TUI Hilfe\n', style='bold cyan')
+        txt.append('- [p]/Tab Seite  [1-3]/[0] Fokus  [h] Hilfe\n')
+        txt.append('- [w]/[W]/[O] Run  [P]/[e] Pause/Resume  [d] Doctor\n')
+        txt.append('- [G] Git  [B]/[F] Benchmark  [a]/[b]/[x] Boss\n')
+        txt.append('- [:] Palette fuer volle Befehle\n', style='dim')
+        return Panel(txt, title='Help', border_style='bright_blue')
     txt = Text()
     txt.append('TUI Hilfe\n', style='bold cyan')
     txt.append('Panels\n', style='bold')
@@ -997,10 +1063,17 @@ def _help_panel() -> Panel:
     return Panel(txt, title='Help', border_style='bright_blue')
 
 
-def _footer(status_msg: str, theme: str) -> Panel:
+def _footer(status_msg: str, theme: str, mode: str = 'wide') -> Panel:
     line = Text()
-    line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [Z]dash [V]ver', style='bold')
-    line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
+    if mode == 'compact':
+        line.append('[w]code [O]parallel [d]doctor [G]git [B]bench [a]attach [x]stop', style='bold')
+        line.append('\n[p/tab]page [1-3/0]focus [h]help [t]theme [q]quit', style='dim')
+    elif mode == 'medium':
+        line.append('[g]setup [i]init [w]code [O]parallel [W]warmup [d]doctor [G]git [z]agent [V]ver', style='bold')
+        line.append('\n[P]pause [E]recover [e]resume [a]attach [x]stop [t]theme [v]view [p/tab]page [q]quit', style='dim')
+    else:
+        line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [Z]dash [V]ver', style='bold')
+        line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
     # Support tier indicator in footer
     try:
         from .orchestrator import runtime_support_profile
@@ -1034,6 +1107,14 @@ def _theme_styles(theme: str) -> dict:
 def _viewport() -> tuple[int, int]:
     size = shutil.get_terminal_size((140, 40))
     return size.columns, size.lines
+
+
+def _layout_mode(width: int, height: int) -> str:
+    if width < 100 or height < 30:
+        return 'compact'
+    if width < 140 or height < 36:
+        return 'medium'
+    return 'wide'
 
 
 def _read_key(fd: int) -> str:
@@ -1117,7 +1198,7 @@ def _worker_logs_panel(project_root: Path, worker_id: str = '', max_lines: int =
     return Panel(txt, title=f"Worker Logs", border_style=theme.get('border', 'bright_black'))
 
 
-def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
+def _meta_table(cfg: dict, project_root: Path, state: dict, compact: bool = False) -> Table:
     roles = cfg.get('roles', {})
     fallback = cfg.get('fallbacks', {}).get('coder', '-')
     support = {'label': '-', 'status': '-'}
@@ -1129,9 +1210,9 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
     except Exception:
         pass
     t = Table(box=box.MINIMAL, show_header=False, expand=True)
-    t.add_column('Key', style='bold', no_wrap=True, width=10)
+    t.add_column('Key', style='bold', no_wrap=True, width=8 if compact else 10)
     t.add_column('Value', overflow='fold')
-    t.add_row('Project', str(project_root))
+    t.add_row('Project', _compact_text(str(project_root), 56 if compact else 220))
     t.add_row('State', str(state.get('status', 'idle')))
     t.add_row('Boss', str(roles.get('boss', '-')))
     t.add_row('Coder', str(roles.get('coder', '-')))
@@ -1143,12 +1224,189 @@ def _meta_table(cfg: dict, project_root: Path, state: dict) -> Table:
         vq_count = len(parallel.get('verifierQueue') or [])
         worker_summary = ', '.join(f"{w.get('id','?')}={w.get('agent','-')}:{w.get('status','idle')}" for w in workers_list)
         t.add_row('Parallel', f"{len(workers_list)} Worker | VQ:{vq_count}")
-        if worker_summary:
+        if worker_summary and not compact:
             t.add_row('Workers', worker_summary)
     t.add_row('Support', f"{support.get('label', '-')} ({support.get('status', '-')})")
     if state.get('runId'):
         t.add_row('Run', str(state.get('runId')))
     return t
+
+
+def _compact_overview_panel(
+    project_root: Path,
+    cfg: dict,
+    state: dict,
+    page: str,
+    view_mode: str,
+    focus: int,
+    live_focus: int,
+    tail: int,
+    live_scroll: int,
+    live_search: str,
+    live_search_hit: int,
+    live_search_total: int,
+) -> Panel:
+    snap = _pipeline_snapshot(project_root, cfg, state)
+    watchdog = _watchdog_snapshot(project_root)
+    git = _git_status_snapshot(project_root)
+    roles = cfg.get('roles', {})
+    fallback = (cfg.get('fallbacks') or {}).get('coder', '-')
+    support = {'label': '-', 'status': '-'}
+    parallel = {'enabled': False, 'workers': [], 'verifierQueue': []}
+    try:
+        from .orchestrator import runtime_support_profile, parallel_runtime_snapshot
+        support = runtime_support_profile(cfg)
+        parallel = parallel_runtime_snapshot(project_root, cfg)
+    except Exception:
+        pass
+
+    agents = cfg.get('agents', {})
+    total = len(agents)
+    avail = sum(1 for item in agents.values() if item.get('available'))
+    oauth = sum(1 for item in agents.values() if item.get('oauthReady'))
+    issue_parts: list[str] = []
+    for label in ('stuck', 'slow', 'recovering', 'degraded'):
+        actors = watchdog.get(label) or []
+        if actors:
+            issue_parts.append(f"{label}={','.join(actors[:2])}")
+
+    txt = Text()
+    txt.append('Compact Overview\n', style='bold cyan')
+    txt.append(f"State: {snap['state']} | Page: {_page_label(page)} | View: {view_mode}\n")
+    txt.append(
+        f"Roles: b={roles.get('boss', '-')} c={roles.get('coder', '-')} v={roles.get('verifier', '-')}"
+        + (f" fb={fallback}" if fallback != '-' else '')
+        + "\n"
+    )
+    txt.append(f"Loop: {snap['loop'] or '-'} | Aktiv: {snap['active_role'] or '-'} | Pending: {len(snap['pending'])}\n")
+    txt.append(f"Support: {support.get('label', '-')} ({support.get('status', '-')})\n")
+    if parallel.get('enabled'):
+        txt.append(
+            f"Parallel: {len(parallel.get('workers') or [])}W | VQ {len(parallel.get('verifierQueue') or [])}\n",
+            style='bold',
+        )
+    txt.append(
+        f"Boss: {'RUNNING' if shutil.which('tmux') is not None and os.system('tmux has-session -t coder-boss >/dev/null 2>&1') == 0 else 'STOPPED'}"
+        f" | Git: {git['branch']} ({'dirty' if git['dirty'] else 'clean'})\n"
+    )
+    txt.append(f"Agents: {avail}/{total} avail | OAuth {oauth}/{total}\n")
+    if page == 'live':
+        txt.append(
+            f"Live: {_live_focus_label(live_focus)} | Tail {tail} | Scroll {live_scroll}"
+            f" | Suche {live_search or '-'} | Treffer {(live_search_hit + 1) if live_search_total else 0}/{live_search_total}\n",
+            style='dim',
+        )
+    else:
+        txt.append(f"Fokus: {focus if focus else 'all'}\n", style='dim')
+    txt.append(f"Watchdog: {' | '.join(issue_parts) if issue_parts else 'ok'}\n", style='yellow' if issue_parts else 'dim')
+    if snap['goal']:
+        txt.append(f"Ziel: {snap['goal']}\n", style='dim')
+    return Panel(txt, title='Overview', border_style='bright_cyan')
+
+
+def _combine_sections(sections: list[tuple[str, list[str]]], per_section: int = 5) -> list[str]:
+    lines: list[str] = []
+    for idx, (title, section_lines) in enumerate(sections):
+        lines.append(f'[{title}]')
+        if section_lines:
+            lines.extend(section_lines[:per_section])
+        else:
+            lines.append('(empty)')
+        if idx != len(sections) - 1:
+            lines.append('')
+    return lines
+
+
+def _compact_page_renderable(
+    project_root: Path,
+    page: str,
+    view_mode: str,
+    focus: int,
+    live_focus: int,
+    tail: int,
+    live_scroll: int,
+    live_search: str,
+) -> Panel:
+    if page == 'live':
+        boss_lines = _live_actor_lines(project_root, 'boss', tail, live_scroll)
+        coder_lines = _live_actor_lines(project_root, 'coder', tail, live_scroll)
+        verifier_lines = _live_actor_lines(project_root, 'verifier', tail, live_scroll)
+        if live_focus == 1:
+            return _log_panel('Boss Live (focus)', boss_lines, 'cyan', live_search)
+        if live_focus == 2:
+            return _log_panel('Coder Live (focus)', coder_lines, 'yellow', live_search)
+        if live_focus == 3:
+            return _log_panel('Verifier Live (focus)', verifier_lines, 'magenta', live_search)
+        return _log_panel(
+            'Live Snapshot',
+            _combine_sections(
+                [
+                    ('Boss', boss_lines),
+                    ('Coder', coder_lines),
+                    ('Verifier', verifier_lines),
+                ],
+                per_section=max(3, min(6, tail // 2)),
+            ),
+            'cyan',
+            live_search,
+        )
+
+    if page == 'review':
+        change_lines = _changed_file_lines(project_root)
+        diff_lines = _git_diff_lines(project_root, limit=max(20, tail * 2))
+        artifact_lines = _artifact_lines(project_root)
+        if focus == 1:
+            return _log_panel('Changed Files (focus)', change_lines, 'yellow')
+        if focus == 2:
+            return _log_panel('Diff / History (focus)', diff_lines, 'magenta')
+        if focus == 3:
+            return _log_panel('Artifacts (focus)', artifact_lines, 'blue')
+        return _log_panel(
+            'Review Snapshot',
+            _combine_sections(
+                [
+                    ('Changed Files', change_lines),
+                    ('Diff / History', diff_lines),
+                    ('Artifacts', artifact_lines),
+                ],
+                per_section=max(3, min(8, tail // 2)),
+            ),
+            'magenta',
+        )
+
+    if view_mode == 'raw':
+        coder_lines = _tail(project_root / '.coder' / 'coder_live.log', tail)
+        verifier_lines = _tail(project_root / '.coder' / 'verifier_live.log', tail)
+        proto_lines = _protocol_tail_lines(project_root, tail)
+        coder_title = 'Coder log (raw)'
+        verifier_title = 'Verifier log (raw)'
+        protocol_title = 'Protocol (raw)'
+    else:
+        coder_lines = _humanize_coder(project_root)
+        verifier_lines = _humanize_verifier(project_root)
+        proto_lines = _humanize_protocol(project_root)
+        coder_title = 'Coder Summary'
+        verifier_title = 'Verifier Summary'
+        protocol_title = 'Protocol Summary'
+
+    if focus == 1:
+        return _log_panel(f'{coder_title} (focus)', coder_lines, 'yellow')
+    if focus == 2:
+        return _log_panel(f'{verifier_title} (focus)', verifier_lines, 'magenta')
+    if focus == 3:
+        return _log_panel(f'{protocol_title} (focus)', proto_lines, 'blue')
+    return _log_panel(
+        'Run Snapshot',
+        _combine_sections(
+            [
+                (coder_title, coder_lines),
+                (verifier_title, verifier_lines),
+                (protocol_title, proto_lines),
+            ],
+            per_section=max(3, min(6, tail // 2)),
+        ),
+        'blue',
+    )
 
 
 def _tmux_missing() -> tuple[str, int]:
@@ -1564,9 +1822,14 @@ def _run_git_action(live, fd: int, old, project_root: Path, action: str) -> tupl
         _resume_live(live, fd)
 
 
-def _actions_panel() -> Panel:
+def _actions_panel(compact: bool = False) -> Panel:
     txt = Text()
     txt.append('Project Actions\n', style='bold cyan')
+    if compact:
+        txt.append('[g] CC setup  [i] init  [w] code  [O] parallel  [W] warmup\n')
+        txt.append('[P] pause  [e] resume  [d] doctor  [G] git  [B]/[F] bench\n')
+        txt.append('[b] boss  [a] attach  [x] stop  [:] palette\n', style='dim')
+        return Panel(txt, title='Actions', border_style='bright_blue')
     txt.append('[g] control center setup  [i] init wizard  [w] code run (voller Loop)\n')
     txt.append('[B] benchmark quick  [F] benchmark full\n')
     txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
@@ -1761,25 +2024,20 @@ def build_layout(
     pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
     sty = _theme_styles(theme)
     width, height = _viewport()
-    compact = width < 140 or height < 34
+    mode = _layout_mode(width, height)
+    compact = mode == 'compact'
+    medium = mode == 'medium'
 
-    layout = Layout()
-    layout.split_column(
-        Layout(name='top', size=20 if compact else 17),
-        Layout(name='middle', ratio=2),
-        Layout(name='bottom', size=4),
+    header_text = (
+        f' CODER | {_page_label(page)} ' if compact else
+        f' CODER TERMINAL UI | {_page_label(page)} '
     )
-    if compact:
-        layout['middle'].split_column(Layout(name='left', size=23), Layout(name='right', ratio=2))
-    else:
-        layout['middle'].split_row(Layout(name='left', size=max(46, min(60, width // 3))), Layout(name='right'))
-
     header = Text(
-        f' CODER TERMINAL UI | {_page_label(page)} ',
+        header_text,
         style='bold black on cyan' if theme == 'dark' else 'bold black on bright_white',
     )
-    meta = _meta_table(cfg, pr, st)
-    project_panel = _project_status_panel(pr, cfg, st)
+    meta = _meta_table(cfg, pr, st, compact=mode != 'wide')
+    project_panel = _project_status_panel(pr, cfg, st, compact=mode != 'wide')
     watchdog = _watchdog_snapshot(pr)
     live_search_total = len(_find_live_matches(pr, live_search_scope, live_search)) if page == 'live' and live_search else 0
     session_panel = _session_panel(
@@ -1792,23 +2050,83 @@ def build_layout(
         live_search,
         live_search_hit,
         live_search_total,
+        compact=mode != 'wide',
     )
+    health = _health_line(cfg, last_action, last_rc)
+    toast_line = Text(f'🔔 {toast_msg}', style='bold yellow') if toast_msg else None
 
-    top_group = Group(header, _health_line(cfg, last_action, last_rc), meta, project_panel, session_panel)
-    if toast_msg:
-        top_group = Group(
-            header,
-            Text(f'🔔 {toast_msg}', style='bold yellow'),
-            _health_line(cfg, last_action, last_rc),
-            meta,
-            project_panel,
-            session_panel,
+    if compact:
+        layout = Layout()
+        layout.split_column(
+            Layout(name='top', size=5),
+            Layout(name='middle', ratio=1),
+            Layout(name='bottom', size=3),
         )
+        compact_top = Group(header, health) if not toast_line else Group(header, toast_line, health)
+        layout['top'].update(Panel(compact_top, border_style=sty['top'], box=box.ROUNDED))
+
+        if show_help:
+            layout['middle'].update(_help_panel(compact=True))
+        else:
+            middle = Layout()
+            summary_size = max(9, min(12, height // 3))
+            middle.split_column(
+                Layout(name='overview', size=summary_size),
+                Layout(name='content', ratio=1),
+            )
+            middle['overview'].update(
+                _compact_overview_panel(
+                    pr,
+                    cfg,
+                    st,
+                    page,
+                    view_mode,
+                    focus,
+                    live_focus,
+                    tail,
+                    live_scroll,
+                    live_search,
+                    live_search_hit,
+                    live_search_total,
+                )
+            )
+            middle['content'].update(
+                _compact_page_renderable(pr, page, view_mode, focus, live_focus, tail, live_scroll, live_search)
+            )
+            layout['middle'].update(middle)
+
+        layout['bottom'].update(_footer(f'{status_msg} | page={page} | view={view_mode}', theme, mode=mode))
+        return layout
+
+    layout = Layout()
+    layout.split_column(
+        Layout(name='top', size=16 if medium else 17),
+        Layout(name='middle', ratio=2),
+        Layout(name='bottom', size=3 if medium else 4),
+    )
+    layout['middle'].split_row(Layout(name='left', size=max(40, min(50, width // 3))), Layout(name='right'))
+
+    top_group = Group(header, health, meta, project_panel, session_panel)
+    if toast_line:
+        top_group = Group(header, toast_line, health, meta, project_panel, session_panel)
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
-    left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _agent_table(cfg, watchdog, st))
+    left_group = Group(
+        _boss_box(pr, compact=medium),
+        _actions_panel(compact=medium),
+        _git_panel(pr, compact=medium),
+        _benchmark_panel(compact=medium),
+        _agent_table(cfg, watchdog, st, compact=medium),
+    )
     if show_help:
-        left_group = Group(_boss_box(pr), _actions_panel(), _git_panel(pr), _benchmark_panel(), _help_panel(), _agent_table(cfg, watchdog, st))
+        left_group = Group(
+            _boss_box(pr, compact=medium),
+            _actions_panel(compact=medium),
+            _git_panel(pr, compact=medium),
+            _benchmark_panel(compact=medium),
+            _help_panel(compact=medium),
+            _agent_table(cfg, watchdog, st, compact=medium),
+        )
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
 
     right = Layout()
@@ -1874,7 +2192,7 @@ def build_layout(
             )
     layout['right'].update(right)
 
-    layout['bottom'].update(_footer(f'{status_msg} | page={page} | view={view_mode}', theme))
+    layout['bottom'].update(_footer(f'{status_msg} | page={page} | view={view_mode}', theme, mode=mode))
     return layout
 
 

@@ -45,6 +45,13 @@ HELP_TEXT = """[bold cyan]AI Control Center 2.0 - Tastenkürzel[/bold cyan]
   [cyan]q[/cyan]     Beenden
 """
 
+COMPACT_HELP_TEXT = """[bold cyan]AI Control Center 2.0[/bold cyan]
+
+[yellow]Kurzbefehle:[/yellow]
+  [cyan]1-7[/cyan] Seite  [cyan]p/Tab[/cyan] weiter  [cyan]r[/cyan] refresh
+  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]h[/cyan] hilfe  [cyan]q[/cyan] quit
+"""
+
 
 class ControlCenterTUI:
     """Terminal UI for AI Control Center administration."""
@@ -261,25 +268,72 @@ def _load_data() -> dict:
     }
 
 
-def _make_header(current_page: int, show_help: bool) -> Panel:
+def _truncate(value: Any, limit: int = 48) -> str:
+    text = str(value or "-").replace("\n", " ").strip()
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)] + "..."
+
+
+def _size_mode(width: int, height: int) -> str:
+    if width < 100 or height < 28:
+        return "compact"
+    if width < 140 or height < 36:
+        return "medium"
+    return "wide"
+
+
+def _mode_for_console(console: Console) -> str:
+    size = console.size
+    return _size_mode(size.width, size.height)
+
+
+def _help_text(mode: str) -> str:
+    return COMPACT_HELP_TEXT if mode == "compact" else HELP_TEXT
+
+
+def _markup_block(lines: list[str]) -> str:
+    return "\n".join(lines)
+
+
+def _list_panel(title: str, rows: list[str], border_style: str = "cyan") -> Panel:
+    if not rows:
+        rows = ["[dim]Keine Daten verfügbar.[/dim]"]
+    return Panel(Text.from_markup(_markup_block(rows)), title=title, border_style=border_style)
+
+
+def _make_header(current_page: int, show_help: bool, mode: str = "wide") -> Panel:
     """Create the header panel."""
-    page_names = [p[1] for p in PAGES]
+    if mode == "compact":
+        _, page_name = PAGES[current_page]
+        body = Text.from_markup(
+            f"[bold cyan]AI Control Center 2.0[/bold cyan]\n"
+            f"[bold white on blue] {current_page + 1}:{page_name} [/bold white on blue]  "
+            "[dim]1-7 wechseln | p weiter | h hilfe[/dim]"
+        )
+        return Panel(body, style="cyan")
+
     tabs = []
     for i, (key, name) in enumerate(PAGES):
+        label = f"{key}:{name}" if mode == "wide" else f"{key}:{_truncate(name, 8)}"
         if i == current_page:
-            tabs.append(f"[bold white on blue] {key}:{name} [/bold white on blue]")
+            tabs.append(f"[bold white on blue] {label} [/bold white on blue]")
         else:
-            tabs.append(f"[dim] {key}:{name} [/dim]")
+            tabs.append(f"[dim] {label} [/dim]")
     tabs_text = "  ".join(tabs)
-    title = Text("AI Control Center 2.0", style="bold cyan")
     return Panel(
         Align.center(Text.from_markup(f"[bold cyan]AI Control Center 2.0[/bold cyan]\n{tabs_text}")),
         style="cyan",
     )
 
 
-def _make_footer(current_page: int) -> Panel:
-    keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
+def _make_footer(current_page: int, mode: str = "wide") -> Panel:
+    if mode == "compact":
+        keys = "[cyan]1-7[/cyan] Seite  [cyan]p[/cyan] weiter  [cyan]r[/cyan] refresh  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]q[/cyan] quit"
+    elif mode == "medium":
+        keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Refresh  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Quit"
+    else:
+        keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
     return Panel(Text.from_markup(keys), style="dim")
 
 
@@ -313,7 +367,7 @@ def _format_countdown(reset_dt: "datetime | None") -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-def _make_dashboard_panel(data: dict) -> Panel:
+def _make_dashboard_panel(data: dict, mode: str = "wide") -> Panel:
     """Create the dashboard overview panel."""
     status = data["status"]
     providers = data["providers"]
@@ -341,26 +395,34 @@ def _make_dashboard_panel(data: dict) -> Panel:
     exhausted_subs = sum(1 for s in subscriptions if s.state == SubscriptionState.QUOTA_EXHAUSTED)
 
     content = Text()
-    content.append_text(Text.from_markup(f"Modus:        {mode_text}\n"))
-    content.append("System:       ", style="dim")
-    content.append_text(Text.from_markup(init_text))
-    content.append("\n")
-    content.append(f"Provider:     {len(providers)}\n", style="white")
-    content.append(f"Subscriptions: {len(subscriptions)} gesamt", style="white")
-    if active_subs or warning_subs or exhausted_subs:
-        content.append(f"  ({active_subs} aktiv", style="green")
-        if warning_subs:
-            content.append(f", {warning_subs} Warnung", style="yellow")
-        if exhausted_subs:
-            content.append(f", {exhausted_subs} erschöpft", style="red")
-        content.append(")")
-    content.append(f"\nAgenten:      {len(agents)} gesamt", style="white")
-    if active_agents or ready_agents:
-        content.append(f"  ({active_agents} aktiv", style="green")
-        if ready_agents:
-            content.append(f", {ready_agents} bereit", style="cyan")
-        content.append(")")
-    content.append(f"\nQuota-Eintr.: {len(quotas)}\n", style="white")
+    if mode == "compact":
+        content.append_text(Text.from_markup(f"Modus: {mode_text}\n"))
+        content.append("System: ", style="dim")
+        content.append_text(Text.from_markup(init_text))
+        content.append("\n")
+        content.append(f"Provider {len(providers)} | Subs {len(subscriptions)} | Agenten {len(agents)}\n")
+        content.append(f"Aktiv {active_subs} Subs | Bereit {ready_agents} Agenten | Quota {len(quotas)}\n")
+    else:
+        content.append_text(Text.from_markup(f"Modus:        {mode_text}\n"))
+        content.append("System:       ", style="dim")
+        content.append_text(Text.from_markup(init_text))
+        content.append("\n")
+        content.append(f"Provider:     {len(providers)}\n", style="white")
+        content.append(f"Subscriptions: {len(subscriptions)} gesamt", style="white")
+        if active_subs or warning_subs or exhausted_subs:
+            content.append(f"  ({active_subs} aktiv", style="green")
+            if warning_subs:
+                content.append(f", {warning_subs} Warnung", style="yellow")
+            if exhausted_subs:
+                content.append(f", {exhausted_subs} erschöpft", style="red")
+            content.append(")")
+        content.append(f"\nAgenten:      {len(agents)} gesamt", style="white")
+        if active_agents or ready_agents:
+            content.append(f"  ({active_agents} aktiv", style="green")
+            if ready_agents:
+                content.append(f", {ready_agents} bereit", style="cyan")
+            content.append(")")
+        content.append(f"\nQuota-Eintr.: {len(quotas)}\n", style="white")
     try:
         from .credentials import get_credential_store
         store = get_credential_store()
@@ -377,9 +439,12 @@ def _make_dashboard_panel(data: dict) -> Panel:
         if p_cfg.get("enabled"):
             max_w = p_cfg.get("maxWorkers", 1)
             backlog = p_cfg.get("verifierBacklogThreshold", 2)
-            content.append(f"Parallel:     [green]Aktiv[/green] ({max_w} Worker, Backlog: {backlog})\n")
+            if mode == "compact":
+                content.append(f"Parallel: [green]Aktiv[/green] ({max_w}W / Backlog {backlog})\n")
+            else:
+                content.append(f"Parallel:     [green]Aktiv[/green] ({max_w} Worker, Backlog: {backlog})\n")
         else:
-            content.append("Parallel:     [dim]Deaktiviert[/dim]\n")
+            content.append("Parallel: [dim]Aus[/dim]\n" if mode == "compact" else "Parallel:     [dim]Deaktiviert[/dim]\n")
     except Exception:
         pass
 
@@ -401,16 +466,35 @@ def _make_dashboard_panel(data: dict) -> Panel:
     return Panel(content, title="[bold]Dashboard[/bold]", border_style=border)
 
 
-def _make_providers_panel(providers: list) -> Panel:
+def _make_providers_panel(providers: list, mode: str = "wide") -> Panel:
     """Create providers table panel with health and operational status."""
     if not providers:
         return Panel("[dim]Keine Provider konfiguriert.[/dim]", title="[bold]Provider[/bold]", border_style="cyan")
     from .models import HealthStatus, IntegrationClass
+    if mode == "compact":
+        rows: list[str] = []
+        for p in providers:
+            health = getattr(p, "health_status", HealthStatus.UNKNOWN).value
+            op_status = "BLOCKED" if not p.enabled or health == HealthStatus.FAILED.value else "READY"
+            if p.integration_class == IntegrationClass.MANAGED_ONLY and p.enabled:
+                op_status = "MANAGED"
+            elif health in (HealthStatus.DEGRADED.value, HealthStatus.WARNING.value):
+                op_status = "DEGRADED"
+            rows.extend(
+                [
+                    f"[bold cyan]{p.id}[/bold cyan] | {_truncate(p.display_name, 28)}",
+                    f"  modelle: {_truncate(', '.join(p.model_families), 56)}",
+                    f"  health: {health} | betrieb: {op_status.lower()}",
+                    "",
+                ]
+            )
+        return _list_panel(f"[bold]Provider[/bold] ({len(providers)})", rows[:-1], border_style="cyan")
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("ID", style="cyan", min_width=10)
     table.add_column("Name", style="white", min_width=18)
     table.add_column("Modelle", style="yellow")
-    table.add_column("Integration", style="magenta")
+    if mode == "wide":
+        table.add_column("Integration", style="magenta")
     table.add_column("Health")
     table.add_column("Betrieb")
     HEALTH_MARKUP = {
@@ -439,25 +523,48 @@ def _make_providers_panel(providers: list) -> Panel:
             p.id,
             p.display_name,
             ", ".join(p.model_families[:2]) + ("..." if len(p.model_families) > 2 else ""),
-            ic,
+            *( [ic] if mode == "wide" else [] ),
             Text.from_markup(health_markup),
             Text.from_markup(op_status),
         )
     return Panel(table, title=f"[bold]Provider[/bold] ({len(providers)})", border_style="cyan")
 
 
-def _make_subscriptions_panel(subscriptions: list) -> Panel:
+def _make_subscriptions_panel(subscriptions: list, mode: str = "wide") -> Panel:
     """Create subscriptions table panel."""
     if not subscriptions:
         return Panel("[dim]Keine Subscriptions konfiguriert.[/dim]", title="[bold]Subscriptions[/bold]", border_style="cyan")
     from .models import SubscriptionState
+    if mode == "compact":
+        rows: list[str] = []
+        cred_store = None
+        try:
+            from .credentials import get_credential_store
+            cred_store = get_credential_store()
+        except Exception:
+            pass
+        for s in subscriptions:
+            last_sync = s.last_sync.strftime("%H:%M:%S") if s.last_sync else "Nie"
+            cred_text = "n/a"
+            if cred_store is not None:
+                cred = cred_store.get_by_subscription(s.id)
+                cred_text = "gesetzt" if cred and cred.is_set() else "fehlt"
+            rows.extend(
+                [
+                    f"[bold cyan]{s.name}[/bold cyan] ({s.provider_id}) | {s.state.value}",
+                    f"  health: {_truncate(getattr(s.health_status, 'value', s.health_status), 20)} | cred: {cred_text} | sync: {last_sync}",
+                    "",
+                ]
+            )
+        return _list_panel(f"[bold]Subscriptions[/bold] ({len(subscriptions)})", rows[:-1], border_style="cyan")
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Name", style="cyan")
     table.add_column("Provider", style="white")
     table.add_column("Zustand")
     table.add_column("Health", style="white")
     table.add_column("Credential", style="white")
-    table.add_column("Letzte Sync", style="dim")
+    if mode == "wide":
+        table.add_column("Letzte Sync", style="dim")
     STATE_COLORS = {
         SubscriptionState.ACTIVE: "green",
         SubscriptionState.WARNING: "yellow",
@@ -507,18 +614,32 @@ def _make_subscriptions_panel(subscriptions: list) -> Panel:
             f"[{color}]{s.state.value}[/{color}]",
             health_val,
             cred_text,
-            last_sync,
+            *( [last_sync] if mode == "wide" else [] ),
         )
     return Panel(table, title=f"[bold]Subscriptions[/bold] ({len(subscriptions)})", border_style="cyan")
 
 
-def _make_agents_panel(agents: list) -> Panel:
+def _make_agents_panel(agents: list, mode: str = "wide") -> Panel:
     """Create agents table panel with trust-level and health display."""
     if not agents:
         return Panel("[dim]Keine Agenten konfiguriert.[/dim]", title="[bold]Agenten[/bold]", border_style="cyan")
     from .models import AgentState, HealthStatus
     from .quota import get_quota_monitor, TrustLevel
     monitor = get_quota_monitor()
+    if mode == "compact":
+        rows: list[str] = []
+        for a in agents:
+            health = getattr(a, "health_status", HealthStatus.UNKNOWN)
+            quota = monitor.get_quota(a.subscription_id) if a.subscription_id else None
+            trust = quota.trust_level.value if quota else TrustLevel.UNKNOWN.value
+            rows.extend(
+                [
+                    f"[bold cyan]{a.name}[/bold cyan] [{a.role.value}] | {_truncate(a.preferred_provider_id or '-', 16)} / {_truncate(a.model or '-', 20)}",
+                    f"  state: {a.state.value} | health: {health.value} | trust: {trust} | prio: {a.priority}",
+                    "",
+                ]
+            )
+        return _list_panel(f"[bold]Agenten[/bold] ({len(agents)})", rows[:-1], border_style="cyan")
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Name", style="cyan")
     table.add_column("Rolle", style="white")
@@ -526,7 +647,8 @@ def _make_agents_panel(agents: list) -> Panel:
     table.add_column("Modell", style="yellow")
     table.add_column("Zustand")
     table.add_column("Health")
-    table.add_column("Trust", style="dim")
+    if mode == "wide":
+        table.add_column("Trust", style="dim")
     table.add_column("Prio", style="dim")
     STATE_COLORS = {
         AgentState.ACTIVE: "green",
@@ -567,28 +689,43 @@ def _make_agents_panel(agents: list) -> Panel:
             a.model or "-",
             Text.from_markup(f"[{color}]{a.state.value}[/{color}]"),
             Text.from_markup(health_markup),
-            Text.from_markup(trust_markup),
+            *( [Text.from_markup(trust_markup)] if mode == "wide" else [] ),
             str(a.priority),
         )
     return Panel(table, title=f"[bold]Agenten[/bold] ({len(agents)})", border_style="cyan")
 
 
-def _make_quota_panel(quotas: list) -> Panel:
+def _make_quota_panel(quotas: list, mode: str = "wide") -> Panel:
     """Create quota status panel with visual bars, countdown, trend, and error counts."""
     if not quotas:
         return Panel("[dim]Keine Quota-Daten verfügbar.[/dim]", title="[bold]Quota Monitor[/bold]", border_style="cyan")
     from .quota import QuotaStatus, get_next_reset_time, get_quota_monitor
     monitor = get_quota_monitor()
+    if mode == "compact":
+        rows: list[str] = []
+        for q in quotas:
+            next_reset = get_next_reset_time(q)
+            countdown = _format_countdown(next_reset)
+            trend = monitor.get_trend(q.subscription_id) or "-"
+            rows.extend(
+                [
+                    f"[bold cyan]{_truncate(q.subscription_id, 28)}[/bold cyan] | {_make_quota_bar(q.remaining_percentage(), 10)}",
+                    f"  rest: {q.remaining:.1f} | trend: {trend} | status: {q.status.value} | reset: {countdown}",
+                    "",
+                ]
+            )
+        return _list_panel("[bold]Quota Monitor[/bold]", rows[:-1], border_style="cyan")
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Subscription", style="cyan")
-    table.add_column("Auslastung", min_width=22)
+    table.add_column("Auslastung", min_width=14 if mode == "medium" else 22)
     table.add_column("Verbleibend", style="white")
     table.add_column("Trend", no_wrap=True)
     table.add_column("Status")
     table.add_column("Reset in")
-    table.add_column("Letzte Sync", style="dim")
-    table.add_column("Fehler", style="dim")
-    table.add_column("Vertrauen", style="dim")
+    if mode == "wide":
+        table.add_column("Letzte Sync", style="dim")
+        table.add_column("Fehler", style="dim")
+        table.add_column("Vertrauen", style="dim")
     STATUS_COLORS = {
         QuotaStatus.OK: "green",
         QuotaStatus.WARNING: "yellow",
@@ -623,44 +760,67 @@ def _make_quota_panel(quotas: list) -> Panel:
             Text.from_markup(TREND_MARKUP.get(trend, "[dim]-[/dim]")),
             Text.from_markup(f"[{color}]{q.status.value}[/{color}]"),
             Text.from_markup(countdown),
-            last_sync_str,
-            Text.from_markup(f"[red]{err_count}[/red]" if err_count > 0 else "[dim]0[/dim]"),
-            trust_str,
+            *( [last_sync_str, Text.from_markup(f"[red]{err_count}[/red]" if err_count > 0 else "[dim]0[/dim]"), trust_str] if mode == "wide" else [] ),
         )
     return Panel(table, title="[bold]Quota Monitor[/bold]", border_style="cyan")
 
 
-def _make_policies_panel(policies: list) -> Panel:
+def _make_policies_panel(policies: list, mode: str = "wide") -> Panel:
     """Create policies table panel."""
     if not policies:
         return Panel("[dim]Keine Policies konfiguriert.[/dim]", title="[bold]Policies[/bold]", border_style="cyan")
+    if mode == "compact":
+        rows: list[str] = []
+        for p in policies:
+            rows.extend(
+                [
+                    f"[bold cyan]{_truncate(p.name, 34)}[/bold cyan]",
+                    f"  {p.trigger.value} -> {p.action.value} | {'aktiv' if p.enabled else 'aus'} | prio {p.priority}",
+                    "",
+                ]
+            )
+        return _list_panel(f"[bold]Policies[/bold] ({len(policies)})", rows[:-1], border_style="cyan")
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Name", style="cyan")
     table.add_column("Trigger", style="yellow")
     table.add_column("Aktion", style="magenta")
     table.add_column("Status")
-    table.add_column("Priorität", style="dim")
+    if mode == "wide":
+        table.add_column("Priorität", style="dim")
     for p in policies:
         table.add_row(
             p.name,
             p.trigger.value,
             p.action.value,
             "[green]Aktiv[/green]" if p.enabled else "[red]Deaktiviert[/red]",
-            str(p.priority),
+            *( [str(p.priority)] if mode == "wide" else [] ),
         )
     return Panel(table, title=f"[bold]Policies[/bold] ({len(policies)})", border_style="cyan")
 
 
-def _make_audit_panel(events: list) -> Panel:
+def _make_audit_panel(events: list, mode: str = "wide") -> Panel:
     """Create audit log panel."""
     if not events:
         return Panel("[dim]Keine Audit-Ereignisse.[/dim]", title="[bold]Audit Log[/bold]", border_style="cyan")
     from .policy import EventSeverity
     events = list(reversed(events[-50:]))
+    if mode == "compact":
+        rows: list[str] = []
+        for e in events[:12]:
+            entity = f"{e.entity_type}:{e.entity_name}" if e.entity_name else e.entity_type
+            rows.extend(
+                [
+                    f"[dim]{e.timestamp.strftime('%H:%M:%S')}[/dim] [bold cyan]{e.event_type.value}[/bold cyan] ({e.severity.value})",
+                    f"  {_truncate(entity, 28)} | {_truncate(e.message, 56)}",
+                    "",
+                ]
+            )
+        return _list_panel(f"[bold]Audit Log[/bold] (letzte {min(len(events), 12)})", rows[:-1], border_style="cyan")
     table = Table(box=box.SIMPLE, show_header=True, header_style="bold cyan")
     table.add_column("Zeit", style="dim", no_wrap=True)
     table.add_column("Schwere")
-    table.add_column("Quelle", style="dim")
+    if mode == "wide":
+        table.add_column("Quelle", style="dim")
     table.add_column("Ereignis", style="green")
     table.add_column("Entität", style="yellow")
     table.add_column("Meldung", style="white")
@@ -675,12 +835,13 @@ def _make_audit_panel(events: list) -> Panel:
         table.add_row(
             e.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
             Text.from_markup(sev_markup),
-            e.source or "-",
+            *( [e.source or "-"] if mode == "wide" else [] ),
             e.event_type.value,
             f"{e.entity_type}:{e.entity_name}" if e.entity_name else e.entity_type,
             e.message[:60],
         )
-    return Panel(table, title=f"[bold]Audit Log[/bold] (letzte {min(len(events), 30)})", border_style="cyan")
+    limit = 30 if mode == "wide" else 20
+    return Panel(table, title=f"[bold]Audit Log[/bold] (letzte {min(len(events), limit)})", border_style="cyan")
 
 
 def _make_layout(current_page: int, data: dict, show_help: bool) -> Layout:
@@ -717,31 +878,32 @@ def _make_layout(current_page: int, data: dict, show_help: bool) -> Layout:
     return layout
 
 
-def _make_body_panel(current_page: int, data: dict, show_help: bool) -> Panel:
+def _make_body_panel(current_page: int, data: dict, show_help: bool, mode: str = "wide") -> Panel:
     """Build the main body panel for the current page without full-screen layout."""
     if show_help:
-        return Panel(HELP_TEXT, title="[bold]Hilfe[/bold]", border_style="yellow")
+        return Panel(_help_text(mode), title="[bold]Hilfe[/bold]", border_style="yellow")
     if current_page == 0:
-        return _make_dashboard_panel(data)
+        return _make_dashboard_panel(data, mode=mode)
     if current_page == 1:
-        return _make_providers_panel(data["providers"])
+        return _make_providers_panel(data["providers"], mode=mode)
     if current_page == 2:
-        return _make_subscriptions_panel(data["subscriptions"])
+        return _make_subscriptions_panel(data["subscriptions"], mode=mode)
     if current_page == 3:
-        return _make_agents_panel(data["agents"])
+        return _make_agents_panel(data["agents"], mode=mode)
     if current_page == 4:
-        return _make_quota_panel(data["quotas"])
+        return _make_quota_panel(data["quotas"], mode=mode)
     if current_page == 5:
-        return _make_policies_panel(data["policies"])
-    return _make_audit_panel(data["events"])
+        return _make_policies_panel(data["policies"], mode=mode)
+    return _make_audit_panel(data["events"], mode=mode)
 
 
 def _render_current_page(console: Console, current_page: int, data: dict, show_help: bool) -> None:
     """Render the current page with explicit clear+print instead of Live updates."""
+    mode = _mode_for_console(console)
     console.clear(home=True)
-    console.print(_make_header(current_page, show_help))
-    console.print(_make_body_panel(current_page, data, show_help))
-    console.print(_make_footer(current_page))
+    console.print(_make_header(current_page, show_help, mode=mode))
+    console.print(_make_body_panel(current_page, data, show_help, mode=mode))
+    console.print(_make_footer(current_page, mode=mode))
 
 
 def _run_doctor_from_admin_tui(console: Console) -> None:

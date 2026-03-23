@@ -1,4 +1,5 @@
 """Tests for AI Control Center 2.0 components."""
+import io
 import json
 import os
 import subprocess
@@ -2173,6 +2174,40 @@ class TestQuotaMonitorErrorCounter(unittest.TestCase):
 
 
 class TestControlCenterTui(unittest.TestCase):
+    def test_render_current_page_uses_compact_admin_layout_on_narrow_console(self):
+        from rich.console import Console
+
+        from coder.control_center import tui as tui_mod
+        from coder.control_center.models import HealthStatus, IntegrationClass, Provider
+
+        provider = Provider(
+            id="anthropic",
+            name="anthropic",
+            display_name="Anthropic / Claude",
+            model_families=["claude-sonnet-4-6", "claude-opus-4-6"],
+            integration_class=IntegrationClass.FULLY_INTEGRATED,
+            enabled=True,
+            health_status=HealthStatus.HEALTHY,
+        )
+        data = {
+            "status": {"initialized": True, "system_mode": "READY"},
+            "providers": [provider],
+            "subscriptions": [],
+            "agents": [],
+            "quotas": [],
+            "policies": [],
+            "events": [],
+        }
+        console = Console(record=True, width=90, file=io.StringIO())
+
+        with patch("coder.control_center.tui._mode_for_console", return_value="compact"):
+            tui_mod._render_current_page(console, 1, data, False)
+
+        rendered = console.export_text()
+        self.assertIn("health: healthy", rendered)
+        self.assertIn("doctor", rendered.lower())
+        self.assertNotIn("Integration", rendered)
+
     def test_interactive_tui_only_renders_when_state_changes(self):
         from coder.control_center import tui as tui_mod
 

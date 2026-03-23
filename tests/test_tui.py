@@ -417,6 +417,46 @@ class TuiHelpersTest(unittest.TestCase):
         self.assertIn('Diff / History', rendered)
         self.assertIn('Artifacts', rendered)
 
+    @patch('coder.tui._artifact_lines', return_value=['boss_dispatch_1.json | 12:00:00'])
+    @patch('coder.tui._git_diff_lines', return_value=['README.md | 3 ++'])
+    @patch('coder.tui._changed_file_lines', return_value=['README.md'])
+    @patch('coder.tui._viewport', return_value=(96, 30))
+    @patch('coder.tui._runtime_state', return_value={'status': 'running'})
+    def test_build_layout_compact_mode_renders_combined_snapshot(
+        self,
+        runtime_state_mock,
+        viewport_mock,
+        changed_mock,
+        diff_mock,
+        artifact_mock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+            (coder_dir / 'boss_live.log').write_text('boss line\n', encoding='utf-8')
+            (coder_dir / 'coder_live.log').write_text('coder line\n', encoding='utf-8')
+            (coder_dir / 'verifier_live.log').write_text('verifier line\n', encoding='utf-8')
+
+            cfg = {
+                'lastProjectRoot': str(root),
+                'workspace': str(root),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'claude': {}, 'codex': {}, 'minimax': {}},
+            }
+
+            with patch('coder.tui.load_cfg', return_value=cfg):
+                layout = build_layout(page='review', focus=0, tail=10)
+
+            console = Console(record=True, width=96, file=io.StringIO())
+            console.print(layout)
+            rendered = console.export_text()
+
+        self.assertIn('Compact Overview', rendered)
+        self.assertIn('Review Snapshot', rendered)
+        self.assertIn('Changed Files', rendered)
+        self.assertNotIn('Control Plane', rendered)
+
 
 class ParallelTuiTest(unittest.TestCase):
     def test_meta_table_shows_worker_summary_when_parallel_enabled(self) -> None:
