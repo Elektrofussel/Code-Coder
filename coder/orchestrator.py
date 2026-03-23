@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from .benchmark import main as benchmark_main
 from .config import load_cfg, save_cfg, append_log, set_state, get_state, _default_workspace_dir
-from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd, claude_runs_as_root
+from .adapters import AgentSpec, DEFAULT_CLAUDE_MODEL, run_agent, build_cmd, claude_runs_as_root, detect_claude_runner_user
 from .json_utils import extract_json as shared_extract_json
 from .orchestration.cli import (
     COMMAND_OPTIONS,
@@ -5454,7 +5454,17 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         permission_mode = a.get('permissionMode', '')
         model = a.get('model', DEFAULT_CLAUDE_MODEL if name == 'claude' else '')
         avail = subprocess.call(['bash','-lc', f'command -v {cmd} >/dev/null 2>&1']) == 0 if cmd else False
-        print(f"agent.{name}: cmd={cmd} | model={model or '-'} | available={avail} | permissionMode={permission_mode or '-'} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}")
+        line = (
+            f"agent.{name}: cmd={cmd} | model={model or '-'} | available={avail} "
+            f"| permissionMode={permission_mode or '-'} | yoloFlags={yf!r} | oauthReady={a.get('oauthReady')}"
+        )
+        if name == 'claude':
+            dangerous_skip = bool(a.get('allowDangerouslySkipPermissions')) or '--dangerously-skip-permissions' in str(yf)
+            runner_user = str(a.get('claudeRunnerUser') or detect_claude_runner_user(str(cmd or '')) or '-')
+            line += f" | dangerousSkip={dangerous_skip} | runnerUser={runner_user}"
+            if dangerous_skip and runner_user in ('', '-'):
+                warnings.append('claude dangerous autonomy configured without detected runner user')
+        print(line)
         if not cmd:
             issues.append(f'agent.{name}.cmd missing')
         if not a.get('oauthReady', False):

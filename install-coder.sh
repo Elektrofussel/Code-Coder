@@ -13,6 +13,10 @@ CLAUDE_WRAPPER_DIR="${CODER_CLAUDE_WRAPPER_DIR:-/usr/local/lib/code-coder}"
 CLAUDE_WRAPPER_EXEC="${CODER_CLAUDE_WRAPPER_EXEC:-$CLAUDE_WRAPPER_DIR/claude-exec}"
 CLAUDE_WRAPPER_BIN="${CODER_CLAUDE_WRAPPER_BIN:-/usr/local/bin/claude}"
 CLAUDE_SUDOERS_PATH="${CODER_CLAUDE_SUDOERS_PATH:-/etc/sudoers.d/code-coder-claude}"
+CLAUDE_DANGEROUS_PERMISSION_MODE="${CODER_CLAUDE_DANGEROUS_PERMISSION_MODE:-bypassPermissions}"
+CLAUDE_DANGEROUS_YOLO_FLAGS="${CODER_CLAUDE_DANGEROUS_YOLO_FLAGS:---dangerously-skip-permissions}"
+CLAUDE_RUNTIME_ALLOWED_TOOLS="${CODER_CLAUDE_ALLOWED_TOOLS:-Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS}"
+CLAUDE_RUNTIME_SETTING_SOURCES="${CODER_CLAUDE_SETTING_SOURCES:-user}"
 
 DRY_RUN=0
 DRY_RUN_SET=0
@@ -982,10 +986,158 @@ validate_sudoers_fragment() {
   fi
 }
 
+copy_claude_state_dir() {
+  local src="$1"
+  local dst="$2"
+  local runner_group=""
+  local dst_has_content=""
+
+  [ -e "$src" ] || return 1
+  [ "$src" = "$dst" ] && return 1
+  if [ -e "$dst" ]; then
+    if [ ! -d "$dst" ]; then
+      return 1
+    fi
+    dst_has_content="$(find "$dst" -mindepth 1 -print -quit 2>/dev/null || true)"
+    if [ -n "$dst_has_content" ]; then
+      return 1
+    fi
+  fi
+
+  runner_group="$(id -gn "$CLAUDE_RUNNER_USER" 2>/dev/null || echo "$CLAUDE_RUNNER_USER")"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: migrate Claude state $(printf '%q' "$src") -> $(printf '%q' "$dst")"
+    return 0
+  fi
+
+  run_privileged_cmd install -d -m 755 -o "$CLAUDE_RUNNER_USER" -g "$runner_group" "$(dirname "$dst")"
+  if [ -d "$src" ]; then
+    run_privileged_cmd install -d -m 755 -o "$CLAUDE_RUNNER_USER" -g "$runner_group" "$dst"
+    run_privileged_cmd cp -a "$src"/. "$dst"/
+  else
+    run_privileged_cmd cp -a "$src" "$dst"
+  fi
+  run_privileged_cmd chown -R "$CLAUDE_RUNNER_USER:$runner_group" "$dst"
+  log "Migrated Claude state: $src -> $dst"
+  return 0
+}
+
+migrate_claude_auth_state() {
+  local homes=()
+  local home=""
+  local src=""
+  local dst=""
+  local migrated=0
+  local suffix=""
+
+  if [ "$INSTALL_CLAUDE" -ne 1 ]; then
+    return 0
+  fi
+
+  homes=("$TARGET_HOME" "$HOME" "/root")
+  for home in "${homes[@]}"; do
+    [ -n "$home" ] || continue
+    [ "$home" = "$CLAUDE_RUNNER_HOME" ] && continue
+    for suffix in ".claude" ".config/claude"; do
+      src="$home/$suffix"
+      dst="$CLAUDE_RUNNER_HOME/$suffix"
+      if copy_claude_state_dir "$src" "$dst"; then
+        migrated=1
+      fi
+    done
+  done
+
+  if [ "$migrated" -eq 0 ]; then
+    log "Claude Login-Status wurde nicht automatisch migriert. Falls noetig: 'claude' starten und erneut einloggen."
+  fi
+}
+
+repair_claude_runtime_configs() {
+  local main_cfg="$TARGET_HOME/.coder/config.json"
+  local cc_cfg="$TARGET_HOME/.coder/control_center/config.json"
+
+  if [ "$INSTALL_CLAUDE" -ne 1 ]; then
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 nicht gefunden. Claude-Runtime-Konfiguration wurde nicht automatisch gepatcht."
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: patch Claude runtime in $(printf '%q' "$main_cfg")"
+    log "DRY-RUN: patch Claude runtime in $(printf '%q' "$cc_cfg")"
+    return 0
+  fi
+
+  python3 - "$main_cfg" "$cc_cfg" "$CLAUDE_RUNNER_USER" "$CLAUDE_DANGEROUS_PERMISSION_MODE" "$CLAUDE_DANGEROUS_YOLO_FLAGS" "$CLAUDE_RUNTIME_ALLOWED_TOOLS" "$CLAUDE_RUNTIME_SETTING_SOURCES" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+main_cfg = Path(sys.argv[1])
+cc_cfg = Path(sys.argv[2])
+runner_user = sys.argv[3]
+permission_mode = sys.argv[4]
+yolo_flags = sys.argv[5]
+allowed_tools = sys.argv[6]
+setting_sources = sys.argv[7]
+
+
+def load_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+cfg = load_json(main_cfg)
+agents = cfg.get("agents")
+roles = cfg.get("roles") if isinstance(cfg.get("roles"), dict) else {}
+fallbacks = cfg.get("fallbacks") if isinstance(cfg.get("fallbacks"), dict) else {}
+if isinstance(agents, dict):
+    claude_referenced = "claude" in agents or "claude" in roles.values() or fallbacks.get("coder") == "claude"
+    if claude_referenced:
+        agent = agents.setdefault("claude", {})
+        agent["cmd"] = "claude"
+        agent["permissionMode"] = permission_mode
+        agent["yoloFlags"] = yolo_flags
+        agent["allowDangerouslySkipPermissions"] = True
+        agent["allowedTools"] = allowed_tools
+        agent["settingSources"] = setting_sources
+        agent["claudeRunnerUser"] = runner_user
+        agent["claudeDangerousAutonomy"] = True
+        cfg["agents"] = agents
+        save_json(main_cfg, cfg)
+
+cc = load_json(cc_cfg)
+cc["claudeRuntime"] = {
+    "dangerousAutonomy": True,
+    "runnerUser": runner_user,
+    "permissionMode": permission_mode,
+    "yoloFlags": yolo_flags,
+    "allowDangerouslySkipPermissions": True,
+    "allowedTools": allowed_tools,
+    "settingSources": setting_sources,
+}
+save_json(cc_cfg, cc)
+PY
+
+  log "Patched Claude runtime configuration for dangerous autonomy."
+}
+
 install_or_update_claude() {
   log "Installing/updating Claude Code via https://claude.ai/install.sh for dedicated runner user '$CLAUDE_RUNNER_USER' ..."
   log "NOTE: This downloads and executes a remote script. Review at https://claude.ai/install.sh"
   ensure_claude_runner_user
+  migrate_claude_auth_state
   if [ "$DRY_RUN" -eq 1 ]; then
     log "DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash"
     install_claude_wrappers
@@ -995,6 +1147,8 @@ install_or_update_claude() {
     die "Claude Code install failed."
   fi
   install_claude_wrappers
+  migrate_claude_auth_state
+  repair_claude_runtime_configs
   log "Claude Code installed/updated successfully."
 }
 

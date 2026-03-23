@@ -20,7 +20,14 @@ from .registry import (
     is_control_center_initialized,
 )
 from .models import AccessType
-from .setup import SystemMode, get_system_mode, is_agent_execution_allowed
+from .setup import (
+    CLAUDE_RUNTIME_ALLOWED_TOOLS,
+    CLAUDE_RUNTIME_SETTING_SOURCES,
+    SystemMode,
+    get_system_mode,
+    is_agent_execution_allowed,
+    _load_claude_runtime_settings,
+)
 from ..provider_matrix import AGENT_CATALOG, agent_default_cmd, agent_default_model
 
 OPENAI_API_BASE_URL = "https://api.openai.com/v1"
@@ -67,6 +74,30 @@ def _command_available(cmd: str) -> bool:
     return candidate.exists() and os.access(candidate, os.X_OK)
 
 
+def _apply_claude_runtime(agent_entry: dict, settings: dict) -> None:
+    dangerous = bool(settings.get("dangerousAutonomy"))
+    runner_user = str(settings.get("runnerUser") or "").strip()
+    if runner_user:
+        agent_entry["claudeRunnerUser"] = runner_user
+    else:
+        agent_entry.pop("claudeRunnerUser", None)
+    agent_entry["claudeDangerousAutonomy"] = dangerous
+
+    if dangerous:
+        agent_entry["permissionMode"] = str(settings.get("permissionMode") or "bypassPermissions")
+        agent_entry["yoloFlags"] = str(settings.get("yoloFlags") or "--dangerously-skip-permissions")
+        agent_entry["allowDangerouslySkipPermissions"] = True
+        agent_entry["allowedTools"] = str(settings.get("allowedTools") or CLAUDE_RUNTIME_ALLOWED_TOOLS)
+        agent_entry["settingSources"] = str(settings.get("settingSources") or CLAUDE_RUNTIME_SETTING_SOURCES)
+        return
+
+    agent_entry.pop("permissionMode", None)
+    agent_entry.pop("yoloFlags", None)
+    agent_entry.pop("allowDangerouslySkipPermissions", None)
+    agent_entry.pop("allowedTools", None)
+    agent_entry.pop("settingSources", None)
+
+
 def sync_cc_to_config() -> dict:
     """Sync Control Center state into main coder config.
 
@@ -103,6 +134,7 @@ def sync_cc_to_config() -> dict:
     fallbacks: dict[str, str] = {}
 
     active_cc_agents = [cc_agent for cc_agent in cc_agents if cc_agent.enabled]
+    claude_runtime = _load_claude_runtime_settings()
     canonical_agents: dict[str, object] = {}
     for cc_agent in active_cc_agents:
         candidate_name = cc_provider_to_agent_name(cc_agent.preferred_provider_id)
@@ -199,6 +231,8 @@ def sync_cc_to_config() -> dict:
             agent_entry.pop("ccCredentialRef", None)
         agent_entry["oauthReady"] = bool(credential_ref)
         agent_entry["available"] = _command_available(cmd)
+        if agent_name == "claude":
+            _apply_claude_runtime(agent_entry, claude_runtime)
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 

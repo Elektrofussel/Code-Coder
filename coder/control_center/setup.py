@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import urllib.error
 import urllib.request
@@ -72,6 +73,12 @@ ZAI_DOC_SOURCES = (
     "https://docs.z.ai/devpack/tool/opencode",
     "https://docs.z.ai/devpack/tool/crush",
 )
+
+CLAUDE_DANGEROUS_PERMISSION_MODE = "bypassPermissions"
+CLAUDE_DANGEROUS_YOLO_FLAGS = "--dangerously-skip-permissions"
+CLAUDE_RUNTIME_ALLOWED_TOOLS = "Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS"
+CLAUDE_RUNTIME_SETTING_SOURCES = "user"
+CLAUDE_DEFAULT_RUNNER_USER = "claude-code"
 
 
 def get_system_mode() -> SystemMode:
@@ -377,6 +384,76 @@ def _load_parallel_settings() -> dict:
         except Exception:
             pass
     return {}
+
+
+def _default_claude_runner_user() -> str:
+    return str(os.environ.get("CODER_CLAUDE_RUNNER_USER", CLAUDE_DEFAULT_RUNNER_USER) or CLAUDE_DEFAULT_RUNNER_USER).strip()
+
+
+def _parse_claude_wrapper_runner_user(wrapper_path: str | Path) -> str:
+    try:
+        text = Path(wrapper_path).expanduser().read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return ""
+    patterns = [
+        r"sudo\s+-n\s+-H\s+-u\s+([A-Za-z0-9._-]+)",
+        r'export USER=([A-Za-z0-9._-]+)',
+        r'export USER=.*?([A-Za-z0-9._-]+)',
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return str(match.group(1) or "").strip().strip('"').strip("'")
+    return ""
+
+
+def _detect_claude_runner_user() -> str:
+    cli_path = _resolve_cli_path("claude")
+    if not cli_path:
+        return _default_claude_runner_user()
+    detected = _parse_claude_wrapper_runner_user(cli_path)
+    return detected or _default_claude_runner_user()
+
+
+def _normalize_claude_runtime_settings(settings: dict | None = None) -> dict:
+    data = dict(settings or {})
+    runner_user = str(data.get("runnerUser") or "").strip() or _default_claude_runner_user()
+    dangerous = bool(data.get("dangerousAutonomy"))
+    return {
+        "dangerousAutonomy": dangerous,
+        "runnerUser": runner_user,
+        "permissionMode": str(data.get("permissionMode") or CLAUDE_DANGEROUS_PERMISSION_MODE),
+        "yoloFlags": str(data.get("yoloFlags") or CLAUDE_DANGEROUS_YOLO_FLAGS),
+        "allowDangerouslySkipPermissions": bool(data.get("allowDangerouslySkipPermissions", dangerous)),
+        "allowedTools": str(data.get("allowedTools") or CLAUDE_RUNTIME_ALLOWED_TOOLS),
+        "settingSources": str(data.get("settingSources") or CLAUDE_RUNTIME_SETTING_SOURCES),
+    }
+
+
+def _save_claude_runtime_settings(settings: dict) -> None:
+    from .registry import CC_CONFIG, ensure_cc_dir
+
+    ensure_cc_dir()
+    cc_cfg = {}
+    if CC_CONFIG.exists():
+        try:
+            cc_cfg = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    cc_cfg["claudeRuntime"] = _normalize_claude_runtime_settings(settings)
+    CC_CONFIG.write_text(json.dumps(cc_cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def _load_claude_runtime_settings() -> dict:
+    from .registry import CC_CONFIG
+
+    if CC_CONFIG.exists():
+        try:
+            cc_cfg = json.loads(CC_CONFIG.read_text(encoding="utf-8"))
+            return _normalize_claude_runtime_settings(cc_cfg.get("claudeRuntime", {}))
+        except Exception:
+            pass
+    return _normalize_claude_runtime_settings({})
 
 
 def _oauth_login_commands(provider_id: str) -> dict:
@@ -848,6 +925,7 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
     selected_access_type = AccessType.OAUTH if supports_oauth else AccessType.API_KEY
     discovered_models: list[str] = []
     discovered_model_source = ""
+    claude_runtime_settings: dict | None = None
 
     if supports_oauth and supports_api_key:
         # Provider supports both (e.g. OpenAI) — let user choose
@@ -968,6 +1046,37 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
     if not model and selected_provider_id == "openai" and selected_access_type == AccessType.API_KEY:
         model = default_model
 
+    if selected_provider_id == "anthropic":
+        current_runtime = _load_claude_runtime_settings()
+        runner_default = current_runtime.get("runnerUser") or _detect_claude_runner_user()
+        console.print("\n[bold yellow]Claude Runtime:[/bold yellow]")
+        dangerous_enabled = Confirm.ask(
+            "Claude Dangerous-Autonomy aktivieren? (Wrapper-User + bypassPermissions + skip-permissions)",
+            default=bool(current_runtime.get("dangerousAutonomy")),
+        )
+        claude_runtime_settings = dict(current_runtime)
+        claude_runtime_settings["dangerousAutonomy"] = dangerous_enabled
+        if dangerous_enabled:
+            runner_user = Prompt.ask("Claude Runner-User", default=runner_default)
+            claude_runtime_settings = _normalize_claude_runtime_settings({
+                **claude_runtime_settings,
+                "dangerousAutonomy": True,
+                "runnerUser": runner_user,
+                "allowDangerouslySkipPermissions": True,
+            })
+            console.print(
+                f"  [green]Claude Runtime: Dangerous-Autonomy aktiv[/green] "
+                f"[dim](Runner-User: {claude_runtime_settings['runnerUser']})[/dim]"
+            )
+        else:
+            claude_runtime_settings = _normalize_claude_runtime_settings({
+                **claude_runtime_settings,
+                "dangerousAutonomy": False,
+                "runnerUser": runner_default,
+                "allowDangerouslySkipPermissions": False,
+            })
+            console.print("  [dim]Claude Runtime: Standardmodus[/dim]")
+
     # Parallel-Coder settings (only ask after all providers are configured)
     parallel_settings = None
     if agent_role == "coder":
@@ -992,6 +1101,13 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
     console.print(f"  Subscription: [green]{subscription_name}[/green]")
     model_display = model or "(CLI-Default)"
     console.print(f"  Agent:        [green]{agent_name}[/green] (Rolle: {agent_role}, Modell: {model_display})")
+    if selected_provider_id == "anthropic" and claude_runtime_settings:
+        runtime_label = (
+            f"[green]Dangerous-Autonomy[/green] ({claude_runtime_settings['runnerUser']})"
+            if claude_runtime_settings.get("dangerousAutonomy")
+            else "[dim]Standard[/dim]"
+        )
+        console.print(f"  Claude RT:    {runtime_label}")
     if parallel_settings and parallel_settings.get("enabled"):
         console.print(f"  Parallel:     [green]{parallel_settings['maxWorkers']} Worker[/green]")
     if oauth_ok:
@@ -1086,6 +1202,10 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
     if result.get("success") and parallel_settings:
         result["parallel_settings"] = parallel_settings
         _save_parallel_settings(parallel_settings)
+
+    if result.get("success") and selected_provider_id == "anthropic" and claude_runtime_settings is not None:
+        _save_claude_runtime_settings(claude_runtime_settings)
+        result["claude_runtime"] = dict(claude_runtime_settings)
 
     # Sync CC data to main coder config
     if result.get("success"):

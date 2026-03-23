@@ -1,5 +1,7 @@
+import json
 import os
 import pty
+import pwd
 import subprocess
 import tempfile
 import time
@@ -428,3 +430,187 @@ exit 1
         self.assertIn("Verified python3 at", result.stdout)
         self.assertIn("Verified coder at", result.stdout)
         self.assertIn("Verified code-coder-control at", result.stdout)
+
+    def test_reinstall_repairs_claude_runtime_and_migrates_auth_state(self) -> None:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        root = Path(tmpdir.name)
+        fakebin = root / "fakebin"
+        home = root / "home"
+        runner_home = root / "claude-runner"
+        wrapper_dir = root / "lib" / "code-coder"
+        wrapper_exec = wrapper_dir / "claude-exec"
+        wrapper_bin = root / "bin" / "claude"
+        sudoers_path = root / "etc" / "sudoers.d" / "code-coder-claude"
+        current_user = pwd.getpwuid(os.getuid()).pw_name
+        home.mkdir()
+        (home / ".coder" / "control_center").mkdir(parents=True)
+        (home / ".coder" / "config.json").write_text(
+            json.dumps(
+                {
+                    "roles": {"boss": "claude", "coder": "codex", "verifier": "minimax"},
+                    "agents": {
+                        "claude": {"cmd": "claude", "model": "claude-sonnet-4-6"},
+                        "codex": {"cmd": "codex"},
+                        "minimax": {"cmd": "claude"},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (home / ".coder" / "control_center" / "config.json").write_text(
+            json.dumps({"initialized": True}),
+            encoding="utf-8",
+        )
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / "session.json").write_text('{"token":"abc"}', encoding="utf-8")
+        (home / ".config" / "claude").mkdir(parents=True)
+        (home / ".config" / "claude" / "settings.json").write_text('{"profile":"migrated"}', encoding="utf-8")
+
+        (runner_home / ".claude").mkdir(parents=True)
+        (runner_home / ".config" / "claude").mkdir(parents=True)
+        (runner_home / "bin").mkdir(parents=True)
+        self._write_executable(
+            runner_home / "bin" / "curl",
+            """#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "-fsSL" ] && [ "${2:-}" = "https://claude.ai/install.sh" ]; then
+  cat <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$HOME/.local/bin" "$HOME/.config/claude"
+cat > "$HOME/.local/bin/claude" <<'INNER'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "--help" ]; then
+  echo "claude help"
+  exit 0
+fi
+exit 0
+INNER
+chmod +x "$HOME/.local/bin/claude"
+touch "$HOME/.config/claude/runtime-created"
+EOF
+  exit 0
+fi
+exit 1
+""",
+        )
+
+        self._write_executable(
+            fakebin / "sudo",
+            """#!/usr/bin/env bash
+set -euo pipefail
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -n|-H)
+      shift
+      ;;
+    -u)
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+exec "$@"
+""",
+        )
+        self._write_executable(
+            fakebin / "install",
+            """#!/usr/bin/env bash
+set -euo pipefail
+args=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o|-g)
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+exec /usr/bin/install "${args[@]}"
+""",
+        )
+        self._write_executable(
+            fakebin / "chown",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n",
+        )
+        self._write_executable(
+            fakebin / "visudo",
+            "#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n",
+        )
+        self._write_executable(
+            fakebin / "getent",
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+if [ "${{1:-}}" = "passwd" ] && [ "${{2:-}}" = "{current_user}" ]; then
+  printf '%s\\n' "{current_user}:x:{os.getuid()}:{os.getgid()}::{home}:/bin/bash"
+  exit 0
+fi
+exit 2
+""",
+        )
+
+        env = self._build_env(
+            root,
+            path_prefix=fakebin,
+            env_extra={
+                "HOME": str(home),
+                "SUDO_USER": current_user,
+                "CODER_CLAUDE_RUNNER_USER": current_user,
+                "CODER_CLAUDE_RUNNER_HOME": str(runner_home),
+                "CODER_CLAUDE_WRAPPER_DIR": str(wrapper_dir),
+                "CODER_CLAUDE_WRAPPER_EXEC": str(wrapper_exec),
+                "CODER_CLAUDE_WRAPPER_BIN": str(wrapper_bin),
+                "CODER_CLAUDE_SUDOERS_PATH": str(sudoers_path),
+            },
+        )
+
+        result = subprocess.run(
+            [
+                "bash",
+                str(INSTALLER),
+                "--non-interactive",
+                "--agents-only",
+                "--skip-system-deps",
+                "--skip-shell-hook",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("Patched Claude runtime configuration for dangerous autonomy.", result.stdout)
+        self.assertIn("Verified claude at", result.stdout)
+        self.assertTrue(wrapper_bin.exists())
+        self.assertEqual((runner_home / ".claude" / "session.json").read_text(encoding="utf-8"), '{"token":"abc"}')
+        self.assertEqual(
+            (runner_home / ".config" / "claude" / "settings.json").read_text(encoding="utf-8"),
+            '{"profile":"migrated"}',
+        )
+        self.assertTrue((runner_home / ".config" / "claude" / "runtime-created").exists())
+
+        main_cfg = json.loads((home / ".coder" / "config.json").read_text(encoding="utf-8"))
+        claude_cfg = main_cfg["agents"]["claude"]
+        self.assertEqual(claude_cfg["permissionMode"], "bypassPermissions")
+        self.assertEqual(claude_cfg["yoloFlags"], "--dangerously-skip-permissions")
+        self.assertTrue(claude_cfg["allowDangerouslySkipPermissions"])
+        self.assertEqual(claude_cfg["claudeRunnerUser"], current_user)
+        self.assertTrue(claude_cfg["claudeDangerousAutonomy"])
+
+        cc_cfg = json.loads((home / ".coder" / "control_center" / "config.json").read_text(encoding="utf-8"))
+        self.assertTrue(cc_cfg["claudeRuntime"]["dangerousAutonomy"])
+        self.assertEqual(cc_cfg["claudeRuntime"]["runnerUser"], current_user)
+        self.assertEqual(cc_cfg["claudeRuntime"]["permissionMode"], "bypassPermissions")
+        self.assertEqual(cc_cfg["claudeRuntime"]["yoloFlags"], "--dangerously-skip-permissions")

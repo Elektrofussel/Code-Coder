@@ -2233,6 +2233,53 @@ class DoctorControlCenterSecretsTest(TestCase):
         self.assertIn('cc.subscriptions: 3 Eintraege', output)
         self.assertIn('cc.agents: 2 Eintraege', output)
 
+    def test_doctor_reports_claude_dangerous_runtime_details(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            workspace.mkdir()
+            wrapper = root / "bin" / "claude"
+            wrapper.parent.mkdir(parents=True)
+            wrapper.write_text(
+                "#!/usr/bin/env bash\n"
+                "# CODE_CODER_CLAUDE_WRAPPER\n"
+                "exec sudo -n -H -u claude-code /tmp/claude-exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o755)
+
+            cfg = {
+                "workspace": str(workspace),
+                "roles": {"boss": "claude", "coder": "codex", "verifier": "minimax"},
+                "agents": {
+                    "claude": {
+                        "cmd": str(wrapper),
+                        "oauthReady": True,
+                        "permissionMode": "bypassPermissions",
+                        "yoloFlags": "--dangerously-skip-permissions",
+                        "allowDangerouslySkipPermissions": True,
+                    },
+                    "codex": {"cmd": "sh", "oauthReady": True},
+                    "minimax": {"cmd": "sh", "oauthReady": True, "providerBaseUrl": "https://api.minimax.io/anthropic"},
+                },
+            }
+
+            from io import StringIO
+            import sys
+
+            with patch("coder.orchestrator.load_cfg", return_value=cfg), \
+                patch("coder.orchestrator.reconcile_runtime_state", return_value={"status": "idle"}), \
+                patch("coder.orchestrator.provider_probe", return_value=(True, "OK")), \
+                patch("coder.orchestrator.has_tmux", return_value=False):
+                buffer = StringIO()
+                with patch.object(sys, "stdout", buffer):
+                    doctor()
+
+            output = buffer.getvalue()
+
+        self.assertIn("dangerousSkip=True", output)
+        self.assertIn("runnerUser=claude-code", output)
+
 
 class ErrorLogHandlingTest(TestCase):
     def test_write_error_log_creates_file(self) -> None:

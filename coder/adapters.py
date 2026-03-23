@@ -1,6 +1,7 @@
 from __future__ import annotations
 import multiprocessing
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -80,6 +81,27 @@ def _is_code_coder_claude_wrapper(cmd: str) -> bool:
         return CLAUDE_WRAPPER_MARKER in Path(resolved).read_text(encoding='utf-8', errors='ignore')
     except Exception:
         return False
+
+
+def detect_claude_runner_user(cmd: str) -> str:
+    resolved = _resolve_cmd_path(cmd)
+    if not resolved:
+        return ''
+    try:
+        text = Path(resolved).read_text(encoding='utf-8', errors='ignore')
+    except Exception:
+        return ''
+    if CLAUDE_WRAPPER_MARKER not in text:
+        return ''
+    for pattern in (
+        r"sudo\s+-n\s+-H\s+-u\s+([A-Za-z0-9._-]+)",
+        r"export USER=([A-Za-z0-9._-]+)",
+        r"export USER=.*?([A-Za-z0-9._-]+)",
+    ):
+        match = re.search(pattern, text)
+        if match:
+            return str(match.group(1) or '').strip().strip('"').strip("'")
+    return ''
 
 
 def claude_runs_as_root(cmd: str) -> bool:

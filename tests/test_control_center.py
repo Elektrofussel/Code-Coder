@@ -1444,7 +1444,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                 "boss",
                 "claude-opus-4-6",
             ]
-            with patch("rich.prompt.Confirm.ask", side_effect=[False, True, False, False]):
+            with patch("rich.prompt.Confirm.ask", side_effect=[False, False, True, False, False]):
                 with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                     with patch("coder.control_center.bridge.sync_cc_to_config"):
                         result = run_interactive_setup_wizard(offer_doctor=False)
@@ -1626,6 +1626,50 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
         self.assertTrue(result["doctor_ran"])
         self.assertEqual(result["doctor_exit_code"], 0)
         doctor_mock.assert_called_once()
+
+    def test_interactive_setup_anthropic_can_enable_dangerous_autonomy(self):
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        setup_result = {
+            "success": True,
+            "provider": {"id": "anthropic"},
+            "subscription": {"id": "sub-1"},
+            "agent": {"id": "agent-1"},
+        }
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "1",                 # provider = anthropic
+                "claude",            # subscription
+                "claude",            # agent name
+                "boss",              # role
+                "claude-sonnet-4-6", # model
+                "claude-code",       # runner user
+            ]
+            with patch(
+                "coder.control_center.setup._load_claude_runtime_settings",
+                return_value={
+                    "dangerousAutonomy": False,
+                    "runnerUser": "claude-code",
+                    "permissionMode": "bypassPermissions",
+                    "yoloFlags": "--dangerously-skip-permissions",
+                    "allowDangerouslySkipPermissions": False,
+                    "allowedTools": "Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS",
+                    "settingSources": "user",
+                },
+            ):
+                with patch("rich.prompt.Confirm.ask", side_effect=[False, True, True, False, False]):
+                    with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result):
+                        with patch("coder.control_center.setup._save_claude_runtime_settings") as save_mock:
+                            with patch("coder.control_center.bridge.sync_cc_to_config"):
+                                result = run_interactive_setup_wizard(offer_doctor=False)
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["claude_runtime"]["dangerousAutonomy"])
+        self.assertEqual(result["claude_runtime"]["runnerUser"], "claude-code")
+        self.assertEqual(result["claude_runtime"]["permissionMode"], "bypassPermissions")
+        self.assertEqual(result["claude_runtime"]["yoloFlags"], "--dangerously-skip-permissions")
+        save_mock.assert_called_once()
 
     def test_interactive_setup_zai_reprompts_until_supported_model_is_selected(self):
         from coder.control_center.credentials import CredentialStatus
@@ -1899,6 +1943,65 @@ class TestControlCenterBridge(unittest.TestCase):
         self.assertEqual(cfg["roles"]["boss"], "claude")
         self.assertEqual(cfg["roles"]["coder"], "minimax")
 
+    def test_sync_applies_claude_dangerous_runtime_from_cc_config(self):
+        from coder.control_center.bridge import sync_cc_to_config
+        from coder.control_center.models import AccessType, Agent, AgentRole, AgentState, Provider, Subscription
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry, CC_CONFIG, set_control_center_initialized
+
+        pr = ProviderRegistry()
+        pr.add(Provider.from_dict({"id": "anthropic", "name": "anthropic", "display_name": "Anthropic"}))
+
+        sr = SubscriptionRegistry()
+        sub = sr.add(
+            Subscription(
+                name="claude",
+                provider_id="anthropic",
+                access_type=AccessType.OAUTH,
+                credential_ref="cred-claude",
+            )
+        )
+
+        ar = AgentRegistry()
+        ar.add(
+            Agent(
+                name="claude",
+                role=AgentRole.BOSS,
+                preferred_provider_id="anthropic",
+                subscription_id=sub.id,
+                model="claude-sonnet-4-6",
+                state=AgentState.READY,
+                enabled=True,
+            )
+        )
+
+        CC_CONFIG.write_text(
+            json.dumps(
+                {
+                    "claudeRuntime": {
+                        "dangerousAutonomy": True,
+                        "runnerUser": "claude-code",
+                        "permissionMode": "bypassPermissions",
+                        "yoloFlags": "--dangerously-skip-permissions",
+                        "allowDangerouslySkipPermissions": True,
+                        "allowedTools": "Bash,Read,Edit,MultiEdit,Write,Glob,Grep,LS",
+                        "settingSources": "user",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        set_control_center_initialized(True)
+        cfg = sync_cc_to_config()
+        agent_cfg = cfg["agents"]["claude"]
+
+        self.assertEqual(agent_cfg["cmd"], "claude")
+        self.assertEqual(agent_cfg["permissionMode"], "bypassPermissions")
+        self.assertEqual(agent_cfg["yoloFlags"], "--dangerously-skip-permissions")
+        self.assertTrue(agent_cfg["allowDangerouslySkipPermissions"])
+        self.assertEqual(agent_cfg["claudeRunnerUser"], "claude-code")
+        self.assertTrue(agent_cfg["claudeDangerousAutonomy"])
+
 
 class TestSubscriptionValidationFields(unittest.TestCase):
     """Tests for new validation fields on Subscription model."""
@@ -2054,7 +2157,7 @@ class TestControlCenterSetupModelDefaults(unittest.TestCase):
                 "claude-sonnet-4-6" # model
             ]
             with patch("coder.control_center.setup._run_oauth_login", return_value=True):
-                with patch("rich.prompt.Confirm.ask", side_effect=[True, True, True, False]):
+                with patch("rich.prompt.Confirm.ask", side_effect=[True, False, True, True, False]):
                     with patch("coder.control_center.bridge.sync_cc_to_config"):
                         result = run_interactive_setup_wizard(offer_doctor=False)
 
