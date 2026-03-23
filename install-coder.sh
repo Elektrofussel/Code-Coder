@@ -1356,6 +1356,80 @@ EOF
   write_managed_block "$BASHRC_TARGET" "coder-bash-completion" "$completion_hook_content"
 }
 
+migrate_parallel_config() {
+  local config_file="$TARGET_HOME/.coder/config.json"
+  if [ ! -f "$config_file" ]; then
+    return 0
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    warn "python3 nicht gefunden. Parallel-Config wurde nicht automatisch migriert."
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: migrate parallel config in $(printf '%q' "$config_file")"
+    return 0
+  fi
+
+  python3 - "$config_file" <<'PYMIGRATE'
+import json
+import sys
+from pathlib import Path
+
+config_path = Path(sys.argv[1])
+if not config_path.exists():
+    sys.exit(0)
+
+try:
+    cfg = json.loads(config_path.read_text(encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+
+if not isinstance(cfg, dict):
+    sys.exit(0)
+
+parallel = cfg.get("parallel")
+if not isinstance(parallel, dict):
+    sys.exit(0)
+
+# Already migrated?
+if "bossDynamicScaling" in parallel:
+    sys.exit(0)
+
+# Migrate static -> dynamic parallel config
+had_workers = bool(parallel.get("workers"))
+old_max = int(parallel.get("maxWorkers") or 0)
+
+parallel["bossDynamicScaling"] = True
+if old_max > 0 and "maxWorkersLimit" not in parallel:
+    parallel["maxWorkersLimit"] = old_max
+elif "maxWorkersLimit" not in parallel:
+    parallel["maxWorkersLimit"] = 6
+
+if "allowFallbackAsWorker" not in parallel:
+    parallel["allowFallbackAsWorker"] = False
+if "fallbackWorkerPolicy" not in parallel:
+    parallel["fallbackWorkerPolicy"] = "explicit"
+
+# Ensure maxWorkers is at least maxWorkersLimit
+max_limit = int(parallel.get("maxWorkersLimit") or 6)
+if int(parallel.get("maxWorkers") or 0) <= 0:
+    parallel["maxWorkers"] = max_limit
+
+cfg["parallel"] = parallel
+config_path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+if had_workers:
+    print("MIGRATED: static parallel config -> intelligent dynamic parallel")
+else:
+    print("UPDATED: parallel config with dynamic scaling defaults")
+PYMIGRATE
+
+  local exit_code=$?
+  if [ $exit_code -eq 0 ]; then
+    log "Parallel-Config migration completed."
+  fi
+}
+
 print_summary() {
   local installed_commit="unknown"
   if [ "$INSTALL_CODE_CODER" -eq 1 ] && [ "$DRY_RUN" -ne 1 ]; then
@@ -1420,6 +1494,7 @@ main() {
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     install_symlinks
     install_completion
+    migrate_parallel_config
   fi
   install_user_path_hook
 

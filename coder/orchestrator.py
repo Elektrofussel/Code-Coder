@@ -72,6 +72,7 @@ from .parallel import (
     normalize_parallel_config,
     parallel_dir,
     prioritize_verifier_tasks,
+    resolve_dynamic_worker_pool,
     resolve_worker_pool,
     run_parallel_tasks,
     task_queue_path,
@@ -243,10 +244,44 @@ def runtime_support_profile(cfg: dict) -> dict:
     return support_profile_for_roles(roles, fallback)
 
 
-def ensure_boss_system_prompt(project_root: Path, roles: dict) -> Path:
+def ensure_boss_system_prompt(project_root: Path, roles: dict, parallel_cfg: dict | None = None) -> Path:
     path = project_root / '.coder' / 'BOSS_ROLE.md'
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    pcfg = parallel_cfg or {}
+    dynamic = bool(pcfg.get('bossDynamicScaling'))
+    allow_fallback = bool(pcfg.get('allowFallbackAsWorker'))
+    fallback_policy = str(pcfg.get('fallbackWorkerPolicy') or 'explicit')
+    max_limit = int(pcfg.get('maxWorkersLimit') or 6)
+
+    dynamic_section = ""
+    if dynamic:
+        dynamic_section = (
+            "\n## Intelligente Parallel-Steuerung\n\n"
+            "Du darfst die Anzahl paralleler Coder und Verifier pro Dispatch dynamisch bestimmen.\n"
+            f"Harte Obergrenze: maximal {max_limit} Worker gleichzeitig.\n\n"
+            "Nutze diese Felder in deinem Dispatch-JSON:\n"
+            '- "requested_workers": Anzahl Coder-Worker (1 bis ' + str(max_limit) + ')\n'
+            '- "requested_verifiers": Anzahl Verifier (1 bis ' + str(max_limit) + ')\n'
+            '- "worker_assignment": [{"agent": "codex", "count": 2}, {"agent": "zai", "count": 1}]\n'
+        )
+        if allow_fallback:
+            dynamic_section += (
+                '- "use_fallback_agents": true/false — Fallback-Agents als zusaetzliche Worker nutzen\n'
+            )
+            if fallback_policy == 'explicit':
+                dynamic_section += (
+                    '\nWICHTIG: Du darfst Fallback-Agents NUR dann als Worker nutzen, wenn du\n'
+                    '"use_fallback_agents": true explizit setzt. Dies ist eine strikte Anweisung.\n'
+                    'Ohne dieses Flag werden Fallback-Agents NICHT als Worker verwendet.\n'
+                )
+        dynamic_section += (
+            "\nEntscheide intelligent:\n"
+            "- Einfache Aufgaben: 1 Worker reicht\n"
+            "- Mehrere unabhaengige Teilaufgaben: Skaliere hoch\n"
+            "- Komplexe abhaengige Aufgaben: Weniger Worker, dafuer fokussiert\n"
+        )
+
+    content = (
         "# Code-Coder Boss System Prompt\n\n"
         "Du bist der Boss/Orchestrator von Code-Coder.\n"
         "Deine Rolle ist nicht passiv, sondern vollautonom orchestrierend.\n"
@@ -260,9 +295,10 @@ def ensure_boss_system_prompt(project_root: Path, roles: dict) -> Path:
         "- Plane konkret und zerlege Arbeit in klare Aufgaben.\n"
         "- Wenn maschinenlesbares JSON verlangt ist, liefere nur das geforderte JSON.\n"
         "- Arbeite auf Basis des vorhandenen Workspace- und Protokollkontexts.\n"
-        "- In Boss-Schritten koordinierst und bewertest du; du bist nicht der Coder.\n",
-        encoding='utf-8',
+        "- In Boss-Schritten koordinierst und bewertest du; du bist nicht der Coder.\n"
+        + dynamic_section
     )
+    path.write_text(content, encoding='utf-8')
     return path
 
 
@@ -307,7 +343,7 @@ def agent_from_name(cfg: dict, agent_name: str, project_root: Path | None = None
         setting_sources = 'user'
     append_system_prompt_file = a.get('appendSystemPromptFile', '')
     if agent_name == 'claude' and role_key == 'boss' and project_root is not None:
-        append_system_prompt_file = str(ensure_boss_system_prompt(project_root, cfg.get('roles', {})))
+        append_system_prompt_file = str(ensure_boss_system_prompt(project_root, cfg.get('roles', {}), parallel_cfg=cfg.get('parallel')))
     return AgentSpec(
         name=agent_name,
         cmd=a['cmd'],
@@ -2583,6 +2619,9 @@ def build_boss_dispatch_prompt(
     compact_boss = str(roles.get('boss') or '').strip().lower() in ('codex', 'claude')
     parallel_plan = parallel_plan or {}
     parallel_enabled = bool(parallel_plan.get('enabled'))
+    dynamic_scaling = bool(parallel_plan.get('bossDynamicScaling', True))
+    allow_fallback_worker = bool(parallel_plan.get('allowFallbackAsWorker', False))
+    max_workers_limit = int(parallel_plan.get('maxWorkersLimit') or 6)
 
     # Error log recovery section - if there were previous errors, Boss MUST resolve them
     error_recovery_section = ''
@@ -2623,6 +2662,12 @@ def build_boss_dispatch_prompt(
             }
         ]
         schema["parallel_strategy"] = "string"
+        if dynamic_scaling:
+            schema["requested_workers"] = f"int(1-{max_workers_limit})"
+            schema["requested_verifiers"] = f"int(1-{max_workers_limit})"
+            if allow_fallback_worker:
+                schema["use_fallback_agents"] = "bool"
+            schema["worker_assignment"] = [{"agent": "string", "count": "int"}]
     ref_repo_section = reference_repo_context_text(project_root, compact=True)
     if compact_boss:
         ref_repo_section = _trim_text(ref_repo_section, 140 if ultra_compact else 520)
@@ -2645,8 +2690,11 @@ def build_boss_dispatch_prompt(
             '"verifier_focus":["..."],"done_when":["..."]}'
         )
         parallel_note = (
-            f"PARALLEL: max {int(parallel_plan.get('maxWorkers') or 1)} tasks; nur getrennte Ziele; "
-            "sonst nur EIN coder_prompt.\n\n"
+            (f"DYNAMISCH-PARALLEL: bestimme requested_workers (1-{max_workers_limit}); "
+             "coding_tasks fuer getrennte Ziele; sonst nur EIN coder_prompt.\n\n"
+             if dynamic_scaling else
+             f"PARALLEL: max {int(parallel_plan.get('maxWorkers') or 1)} tasks; nur getrennte Ziele; "
+             "sonst nur EIN coder_prompt.\n\n")
             if parallel_enabled else ""
         )
         return (
@@ -2677,9 +2725,14 @@ def build_boss_dispatch_prompt(
             if parallel_enabled and verifier_backlog_count > 0 else ""
         )
         parallel_note = (
-            f"PARALLEL: bis zu {int(parallel_plan.get('maxWorkers') or 1)} coding_tasks; nur klar getrennte Aufgaben; "
-            "bei Unsicherheit nur EIN coder_prompt.\n\n"
-            f"{backlog_note}"
+            (f"DYNAMISCH-PARALLEL: Du bestimmst die Worker-Anzahl (1-{max_workers_limit}) via requested_workers. "
+             "coding_tasks fuer klar getrennte Aufgaben; bei Unsicherheit nur EIN coder_prompt.\n"
+             + (f"Fallback-Agents als Worker erlaubt mit use_fallback_agents=true.\n" if allow_fallback_worker else "")
+             + f"{backlog_note}\n"
+             if dynamic_scaling else
+             f"PARALLEL: bis zu {int(parallel_plan.get('maxWorkers') or 1)} coding_tasks; nur klar getrennte Aufgaben; "
+             "bei Unsicherheit nur EIN coder_prompt.\n\n"
+             f"{backlog_note}")
             if parallel_enabled else ""
         )
         ref_repo_line = f"REFERENZ-REPO:\n{ref_repo_section}\n\n" if ref_repo_section else ""
@@ -2732,18 +2785,37 @@ def build_boss_dispatch_prompt(
         "- coder_prompt muss direkt an den Coder weitergereicht werden können.\n"
         "- done_when muss messbare Akzeptanzkriterien für diesen Loop enthalten.\n\n"
         + (
-            "PARALLELMODUS:\n"
-            f"- Du darfst bis zu {int(parallel_plan.get('maxWorkers') or 1)} klar getrennte coding_tasks erzeugen.\n"
-            "- Zerlege nur wirklich unabhaengige Arbeitspakete.\n"
-            "- Vermeide parallele Aufgaben mit demselben Zielpfad.\n"
-            "- Halte coding_tasks extrem kompakt und fokussiert.\n"
-            "- Wenn keine sinnvolle Parallelisierung moeglich ist, liefere nur das normale einzelne coder_prompt.\n"
-            + (
-                f"- VERIFIER-BACKLOG: {verifier_backlog_count} Task(s) stehen noch zur Prüfung aus. "
-                "Dispatche in diesem Loop bevorzugt nur EINE Aufgabe.\n"
-                if verifier_backlog_count > 0 else ""
-            )
-            + "\n"
+            ("INTELLIGENTER PARALLELMODUS (Dynamisches Scaling):\n"
+             f"- Du bestimmst die Anzahl der Worker: setze 'requested_workers' (1 bis {max_workers_limit}).\n"
+             f"- Du bestimmst die Anzahl der Verifier: setze 'requested_verifiers' (1 bis {max_workers_limit}).\n"
+             "- Erzeuge 'coding_tasks' mit klar getrennten, unabhaengigen Arbeitspaketen.\n"
+             "- Optional: 'worker_assignment' fuer explizite Agent-Zuweisung [{\"agent\":\"codex\",\"count\":2}].\n"
+             + ("- Du darfst Fallback-Agents als zusaetzliche Worker nutzen: setze 'use_fallback_agents': true.\n"
+                "  STRIKTE ANWEISUNG: Fallback-Agents werden NUR als Worker verwendet wenn du dies EXPLIZIT anforderst!\n"
+                if allow_fallback_worker else "")
+             + "- Vermeide parallele Aufgaben mit demselben Zielpfad.\n"
+             "- Halte coding_tasks extrem kompakt und fokussiert.\n"
+             "- Einfache Aufgabe? Setze requested_workers=1 und liefere nur coder_prompt.\n"
+             "- Komplexe unabhaengige Teilaufgaben? Skaliere hoch mit requested_workers > 1.\n"
+             + (
+                 f"- VERIFIER-BACKLOG: {verifier_backlog_count} Task(s) stehen noch zur Prüfung aus. "
+                 "Dispatche in diesem Loop bevorzugt nur EINE Aufgabe.\n"
+                 if verifier_backlog_count > 0 else ""
+             )
+             + "\n"
+             if dynamic_scaling else
+             "PARALLELMODUS:\n"
+             f"- Du darfst bis zu {int(parallel_plan.get('maxWorkers') or 1)} klar getrennte coding_tasks erzeugen.\n"
+             "- Zerlege nur wirklich unabhaengige Arbeitspakete.\n"
+             "- Vermeide parallele Aufgaben mit demselben Zielpfad.\n"
+             "- Halte coding_tasks extrem kompakt und fokussiert.\n"
+             "- Wenn keine sinnvolle Parallelisierung moeglich ist, liefere nur das normale einzelne coder_prompt.\n"
+             + (
+                 f"- VERIFIER-BACKLOG: {verifier_backlog_count} Task(s) stehen noch zur Prüfung aus. "
+                 "Dispatche in diesem Loop bevorzugt nur EINE Aufgabe.\n"
+                 if verifier_backlog_count > 0 else ""
+             )
+             + "\n")
             if parallel_enabled else ""
         )
         + ("- Halte deinen Output und das Arbeitspaket bewusst kompakt.\n\n" if compact_boss else "")
@@ -3158,6 +3230,7 @@ def parallel_runtime_settings(cfg: dict, enabled: bool = False, max_parallel: in
         runtime_cfg['parallel']['enabled'] = True
     if max_parallel:
         runtime_cfg['parallel']['maxWorkers'] = int(max_parallel)
+        runtime_cfg['parallel']['maxWorkersLimit'] = max(int(max_parallel), int(runtime_cfg['parallel'].get('maxWorkersLimit') or 6))
     if workers:
         runtime_cfg['parallel']['workers'] = [{'agent': item, 'count': 1} for item in workers.split(',') if item.strip()]
     if worker_timeout > 0:
@@ -4880,10 +4953,19 @@ def run(
             if maybe_apply_pause_request(project_root, cfg, roles, run_meta, stage='coder', loop=i):
                 return
 
-            _parallel_tasks_count = len(normalize_dispatch_tasks(dispatch_json, len(parallel_settings.get('workers') or [])))
-            parallel_mode = bool(parallel_settings.get('enabled')) and _parallel_tasks_count > 1
+            # Dynamic scaling: Boss determines worker count at dispatch time
+            if bool(effective_parallel_settings.get('bossDynamicScaling')) and dispatch_json.get('requested_workers') is not None:
+                effective_parallel_settings = resolve_dynamic_worker_pool(cfg, effective_parallel_settings, dispatch_json)
+                boss_requested = int(dispatch_json.get('requested_workers') or 1)
+                actual_workers = len(effective_parallel_settings.get('workers') or [])
+                append_protocol(project_root, 'system', f'dynamic-scaling-{i}',
+                    f'Boss requested {boss_requested} workers, resolved to {actual_workers}. '
+                    f'Fallback-as-worker: {dispatch_json.get("use_fallback_agents", False)}')
+
+            _parallel_tasks_count = len(normalize_dispatch_tasks(dispatch_json, len(effective_parallel_settings.get('workers') or [])))
+            parallel_mode = bool(effective_parallel_settings.get('enabled')) and _parallel_tasks_count > 1
             # BUG #6 fix: log explicit fallback so monitoring can detect the discrepancy.
-            if parallel_settings.get('enabled') and not parallel_mode:
+            if effective_parallel_settings.get('enabled') and not parallel_mode:
                 append_protocol(project_root, 'system', f'parallel-serial-fallback-{i}', f'Parallel aktiviert, aber Boss sendete nur {_parallel_tasks_count} Task(s) — Single-Coder-Modus wird verwendet.')
             coder_prompt = build_coder_execution_prompt(plan, i, roles, project_root, dispatch_json, open_items, warmup_profiles=warmup_profiles)
             write_handoff(
@@ -5209,6 +5291,9 @@ def status() -> None:
             )
         parallel_items: list[tuple[str, str]] = [
             ('enabled', str(parallel.get('enabled') or False)),
+            ('dynamicScaling', str(parallel.get('bossDynamicScaling') or False)),
+            ('maxWorkersLimit', str(parallel.get('maxWorkersLimit') or 6)),
+            ('allowFallbackAsWorker', str(parallel.get('allowFallbackAsWorker') or False)),
             ('maxWorkers', str(parallel.get('maxWorkers') or 1)),
         ]
         for w in parallel.get('workers') or []:
@@ -5480,9 +5565,16 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     # Parallel config validation
     parallel_cfg = normalize_parallel_config(cfg).get('parallel', {})
     parallel_enabled = bool(parallel_cfg.get('enabled'))
+    dynamic_scaling = bool(parallel_cfg.get('bossDynamicScaling', True))
+    max_limit = int(parallel_cfg.get('maxWorkersLimit') or 6)
+    allow_fallback_worker = bool(parallel_cfg.get('allowFallbackAsWorker', False))
+    fallback_policy = str(parallel_cfg.get('fallbackWorkerPolicy') or 'explicit')
     parallel_max = int(parallel_cfg.get('maxWorkers') or 1)
     parallel_workers_cfg = list(parallel_cfg.get('workers') or [])
     print(f"parallel.enabled: {parallel_enabled}")
+    print(f"parallel.bossDynamicScaling: {dynamic_scaling}")
+    print(f"parallel.maxWorkersLimit: {max_limit}")
+    print(f"parallel.allowFallbackAsWorker: {allow_fallback_worker} (policy={fallback_policy})")
     print(f"parallel.maxWorkers: {parallel_max}")
     parallel_agent_names: list[str] = []
     for item in parallel_workers_cfg:
@@ -5495,13 +5587,15 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     if parallel_agent_names:
         print(f"parallel.workers: {', '.join(parallel_agent_names)}")
     if parallel_enabled:
-        if not parallel_agent_names:
-            warnings.append('parallel.enabled but no workers configured')
+        if not parallel_agent_names and not dynamic_scaling:
+            warnings.append('parallel.enabled but no workers configured (and dynamic scaling disabled)')
         for aname in parallel_agent_names:
             if aname not in agents:
                 issues.append(f'parallel.worker.{aname} not in agents')
-        if parallel_max > 5:
-            warnings.append(f'parallel.maxWorkers={parallel_max} exceeds recommended maximum of 5')
+        if max_limit > 8:
+            warnings.append(f'parallel.maxWorkersLimit={max_limit} exceeds recommended maximum of 8')
+    if allow_fallback_worker and not fallback_coder:
+        warnings.append('parallel.allowFallbackAsWorker enabled but no fallback coder configured')
 
     pr = _configured_project_root(cfg)
     print(f"lastProjectRoot: {pr} | {'OK' if pr.exists() else 'MISSING'}")

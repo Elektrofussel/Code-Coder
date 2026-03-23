@@ -50,8 +50,24 @@ def normalize_parallel_config(cfg: dict) -> dict:
     if 'enabled' not in block:
         block['enabled'] = False
         changed = True
+    # Intelligent parallel: bossDynamicScaling replaces static worker config
+    if 'bossDynamicScaling' not in block:
+        block['bossDynamicScaling'] = True
+        changed = True
+    if int(block.get('maxWorkersLimit') or 0) <= 0:
+        # Migrate old maxWorkers to maxWorkersLimit
+        old_max = int(block.get('maxWorkers') or 0)
+        block['maxWorkersLimit'] = max(1, old_max) if old_max > 0 else 6
+        changed = True
+    if not isinstance(block.get('allowFallbackAsWorker'), bool):
+        block['allowFallbackAsWorker'] = False
+        changed = True
+    if block.get('fallbackWorkerPolicy') not in ('explicit', 'auto', 'disabled'):
+        block['fallbackWorkerPolicy'] = 'explicit'
+        changed = True
+    # Keep legacy maxWorkers for backwards compat but default to maxWorkersLimit
     if int(block.get('maxWorkers') or 0) <= 0:
-        block['maxWorkers'] = 1
+        block['maxWorkers'] = int(block.get('maxWorkersLimit') or 6)
         changed = True
     workers = block.get('workers')
     if not isinstance(workers, list):
@@ -78,6 +94,43 @@ def normalize_parallel_config(cfg: dict) -> dict:
         changed = True
     if changed:
         data['parallel'] = block
+    return data
+
+
+def migrate_static_to_dynamic_parallel(cfg: dict) -> dict:
+    """Migrate a static parallel config to the new intelligent dynamic parallel config.
+
+    This is called by the installer to upgrade existing installations.
+    Old static fields (workers, maxWorkers) are preserved as defaults but
+    bossDynamicScaling is enabled so the Boss decides at runtime.
+    """
+    data = dict(cfg or {})
+    block = dict(data.get('parallel') or {})
+
+    # Detect old-style static config (has workers but no bossDynamicScaling)
+    had_static = bool(block.get('workers')) and 'bossDynamicScaling' not in block
+
+    # Migrate maxWorkers -> maxWorkersLimit (hard ceiling)
+    old_max = int(block.get('maxWorkers') or 0)
+    if old_max > 0 and 'maxWorkersLimit' not in block:
+        block['maxWorkersLimit'] = old_max
+
+    # Enable dynamic scaling
+    block['bossDynamicScaling'] = True
+
+    # Set fallback-as-worker defaults
+    if 'allowFallbackAsWorker' not in block:
+        block['allowFallbackAsWorker'] = False
+    if 'fallbackWorkerPolicy' not in block:
+        block['fallbackWorkerPolicy'] = 'explicit'
+
+    data['parallel'] = block
+    # Normalize to fill any missing fields
+    data = normalize_parallel_config(data)
+
+    if had_static:
+        data['_parallel_migrated'] = True
+
     return data
 
 
@@ -114,10 +167,21 @@ def parse_worker_spec(value: str) -> list[str]:
 
 
 def resolve_worker_pool(cfg: dict, override_workers: str = '', override_max: int = 0) -> dict:
+    """Resolve the worker pool configuration.
+
+    In dynamic mode (bossDynamicScaling=True), the pool is initially set up
+    with the primary coder. The Boss will request specific worker counts and
+    assignments at dispatch time via resolve_dynamic_worker_pool().
+    """
     cfg = normalize_parallel_config(cfg)
     block = cfg.get('parallel', {})
     enabled = bool(block.get('enabled'))
-    max_workers = int(override_max or block.get('maxWorkers') or 1)
+    dynamic = bool(block.get('bossDynamicScaling', True))
+    max_limit = int(block.get('maxWorkersLimit') or 6)
+    max_workers = int(override_max or block.get('maxWorkers') or max_limit)
+    # Clamp to hard limit
+    max_workers = min(max_workers, max_limit)
+
     raw_workers = parse_worker_spec(override_workers)
     if not raw_workers:
         stored = block.get('workers') or []
@@ -141,9 +205,13 @@ def resolve_worker_pool(cfg: dict, override_workers: str = '', override_max: int
         for idx, agent_name in enumerate(raw_workers)
     ]
     return {
-        'enabled': bool(enabled and len(workers) > 1),
+        'enabled': bool(enabled and (len(workers) > 1 or dynamic)),
+        'bossDynamicScaling': dynamic,
+        'maxWorkersLimit': max_limit,
         'maxWorkers': max_workers,
         'workers': workers,
+        'allowFallbackAsWorker': bool(block.get('allowFallbackAsWorker', False)),
+        'fallbackWorkerPolicy': str(block.get('fallbackWorkerPolicy') or 'explicit'),
         'verifierBacklogThreshold': int(block.get('verifierBacklogThreshold') or 2),
         'workerTimeoutSecs': int(block.get('workerTimeoutSecs') or WORKER_THREAD_TIMEOUT),
         'keepRuns': int(block.get('keepRuns') or DEFAULT_KEEP_RUNS),
@@ -151,6 +219,107 @@ def resolve_worker_pool(cfg: dict, override_workers: str = '', override_max: int
         'verifierMaxRetries': int(block.get('verifierMaxRetries') or DEFAULT_VERIFIER_MAX_RETRIES),
         'verifierRetryBackoff': int(block.get('verifierRetryBackoff') or DEFAULT_VERIFIER_RETRY_BACKOFF),
     }
+
+
+def resolve_dynamic_worker_pool(
+    cfg: dict,
+    parallel_settings: dict,
+    dispatch_json: dict,
+) -> dict:
+    """Resolve the worker pool dynamically based on the Boss dispatch output.
+
+    The Boss can request:
+    - requested_workers: number of coder workers to spawn
+    - requested_verifiers: number of verifiers (for parallel verification)
+    - use_fallback_agents: whether to include fallback agents in the worker pool
+    - worker_assignment: explicit list of [{"agent": "codex", "count": 2}, ...]
+
+    Returns an updated parallel_settings dict with the resolved workers.
+    """
+    settings = dict(parallel_settings)
+    max_limit = int(settings.get('maxWorkersLimit') or 6)
+    allow_fallback = bool(settings.get('allowFallbackAsWorker', False))
+    fallback_policy = str(settings.get('fallbackWorkerPolicy') or 'explicit')
+
+    # Boss-requested values
+    requested_workers = dispatch_json.get('requested_workers')
+    requested_verifiers = dispatch_json.get('requested_verifiers')
+    use_fallback = bool(dispatch_json.get('use_fallback_agents', False))
+    worker_assignment = dispatch_json.get('worker_assignment')
+
+    # Available agents
+    roles = cfg.get('roles') or {}
+    primary_coder = str(roles.get('coder') or 'codex').strip().lower()
+    fallback_coder = str((cfg.get('fallbacks') or {}).get('coder') or '').strip().lower()
+    available_agents = cfg.get('agents') or {}
+
+    # Determine if fallback agents can be used as workers
+    can_use_fallback = (
+        allow_fallback
+        and fallback_coder
+        and fallback_coder in available_agents
+        and (fallback_policy == 'auto' or (fallback_policy == 'explicit' and use_fallback))
+    )
+
+    # Build worker list from Boss assignment or defaults
+    raw_workers: list[str] = []
+
+    if isinstance(worker_assignment, list) and worker_assignment:
+        # Boss explicitly assigned workers
+        for item in worker_assignment:
+            if not isinstance(item, dict):
+                continue
+            agent = str(item.get('agent') or '').strip().lower()
+            count = max(1, min(max_limit, int(item.get('count') or 1)))
+            # Validate agent is available and allowed
+            if agent == primary_coder:
+                raw_workers.extend([agent] * count)
+            elif agent == fallback_coder:
+                # Fallback agent ONLY if explicitly permitted
+                if can_use_fallback:
+                    raw_workers.extend([agent] * count)
+            elif agent in available_agents and agent != fallback_coder:
+                # Allow other configured agents (not fallback unless permitted)
+                raw_workers.extend([agent] * count)
+    elif requested_workers is not None:
+        # Boss requested a specific count, fill with primary + fallback
+        count = max(1, min(max_limit, int(requested_workers)))
+        raw_workers = [primary_coder] * count
+        # If Boss wants fallback agents and we have permission, swap some in
+        if can_use_fallback and count > 1:
+            # Use fallback for roughly half the extra workers
+            fallback_count = max(1, (count - 1) // 2)
+            for fb_idx in range(fallback_count):
+                idx = count - 1 - fb_idx
+                if idx > 0:
+                    raw_workers[idx] = fallback_coder
+    else:
+        # No dynamic request from Boss - use existing static pool
+        raw_workers = [
+            str(w.get('agent') or primary_coder)
+            for w in (settings.get('workers') or [])
+        ]
+        if not raw_workers:
+            raw_workers = [primary_coder]
+
+    # Enforce hard limit
+    raw_workers = raw_workers[:max_limit]
+
+    # Build worker dicts
+    workers = [
+        {'id': f'coder-{idx + 1}', 'agent': agent_name, 'status': 'idle'}
+        for idx, agent_name in enumerate(raw_workers)
+    ]
+
+    settings['workers'] = workers
+    settings['maxWorkers'] = len(workers)
+    settings['enabled'] = len(workers) > 1 or bool(settings.get('bossDynamicScaling'))
+
+    # Store requested_verifiers for downstream use
+    if requested_verifiers is not None:
+        settings['requestedVerifiers'] = max(1, min(max_limit, int(requested_verifiers)))
+
+    return settings
 
 
 def normalize_dispatch_tasks(dispatch: dict, worker_count: int) -> list[dict]:

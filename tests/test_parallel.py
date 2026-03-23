@@ -79,7 +79,11 @@ class SecurityValidationTest(unittest.TestCase):
         cfg = normalize_parallel_config({})
         self.assertIn('parallel', cfg)
         self.assertFalse(cfg['parallel']['enabled'])
-        self.assertEqual(cfg['parallel']['maxWorkers'], 1)
+        self.assertTrue(cfg['parallel']['bossDynamicScaling'])
+        self.assertEqual(cfg['parallel']['maxWorkersLimit'], 6)
+        self.assertEqual(cfg['parallel']['maxWorkers'], 6)
+        self.assertFalse(cfg['parallel']['allowFallbackAsWorker'])
+        self.assertEqual(cfg['parallel']['fallbackWorkerPolicy'], 'explicit')
 
     def test_normalize_parallel_config_preserves_existing(self) -> None:
         cfg = normalize_parallel_config({
@@ -103,10 +107,22 @@ class SecurityValidationTest(unittest.TestCase):
         self.assertTrue(pool['enabled'])
         self.assertEqual([item['agent'] for item in pool['workers']], ['codex', 'zai', 'codex'])
 
-    def test_resolve_worker_pool_single_worker_disables_parallel(self) -> None:
+    def test_resolve_worker_pool_single_worker_with_dynamic_scaling(self) -> None:
+        # With dynamic scaling, single worker still keeps enabled=True
+        # because Boss can request more workers at dispatch time
         cfg = {
             'roles': {'coder': 'codex'},
-            'parallel': {'enabled': True, 'maxWorkers': 1, 'workers': []},
+            'parallel': {'enabled': True, 'maxWorkers': 1, 'workers': [], 'bossDynamicScaling': True},
+        }
+        pool = resolve_worker_pool(cfg, override_workers='codex')
+        self.assertTrue(pool['enabled'])  # dynamic scaling keeps it enabled
+        self.assertEqual(len(pool['workers']), 1)
+
+    def test_resolve_worker_pool_single_worker_no_dynamic_disables_parallel(self) -> None:
+        # Without dynamic scaling, single worker disables parallel
+        cfg = {
+            'roles': {'coder': 'codex'},
+            'parallel': {'enabled': True, 'maxWorkers': 1, 'workers': [], 'bossDynamicScaling': False},
         }
         pool = resolve_worker_pool(cfg, override_workers='codex')
         self.assertFalse(pool['enabled'])

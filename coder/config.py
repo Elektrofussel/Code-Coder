@@ -14,7 +14,7 @@ from .provider_matrix import (
     agents_for_role,
     ordered_agent_names,
 )
-from .parallel import normalize_parallel_config
+from .parallel import migrate_static_to_dynamic_parallel, normalize_parallel_config
 from .release import APP_VERSION, CONFIG_VERSION, STATE_VERSION
 
 BASE = Path.home() / '.coder'
@@ -111,6 +111,12 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
     if not isinstance(fallbacks, dict):
         fallbacks = {}
         data['fallbacks'] = fallbacks
+        changed = True
+    # Migrate static parallel config to intelligent dynamic parallel
+    old_parallel = data.get('parallel') or {}
+    if isinstance(old_parallel, dict) and 'bossDynamicScaling' not in old_parallel:
+        migrated_data = migrate_static_to_dynamic_parallel(data)
+        data['parallel'] = migrated_data.get('parallel', {})
         changed = True
     normalized_parallel = normalize_parallel_config(data).get('parallel', {})
     if data.get('parallel') != normalized_parallel:

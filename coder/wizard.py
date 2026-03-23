@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import load_cfg, save_cfg
-from .parallel import normalize_parallel_config, parse_worker_spec, resolve_worker_pool
+from .parallel import migrate_static_to_dynamic_parallel, normalize_parallel_config, parse_worker_spec, resolve_worker_pool
 from .adapters import DEFAULT_CLAUDE_MODEL, login_hint
 from .setupflow import installer as setupflow_installer
 from .setupflow import prompts as setupflow_prompts
@@ -51,37 +51,81 @@ def _parallel_workers_to_spec(parallel_cfg: dict | None, agents: dict, roles: di
     return ','.join(items)
 
 
-def _prompt_parallel_settings(current_parallel: dict, agents: dict, roles: dict) -> dict:
+def _prompt_parallel_settings(current_parallel: dict, agents: dict, roles: dict, fallbacks: dict | None = None) -> dict:
     current = normalize_parallel_config({'parallel': current_parallel}).get('parallel', {})
     coder_choices = set(_parallel_agent_choices(agents))
     enabled = ask_yes_no('Parallel-Coder Modus aktivieren?', bool(current.get('enabled')))
     if not enabled:
         return {
             'enabled': False,
+            'bossDynamicScaling': False,
+            'maxWorkersLimit': 1,
             'maxWorkers': 1,
             'workers': [],
+            'allowFallbackAsWorker': False,
+            'fallbackWorkerPolicy': 'disabled',
             'verifierBacklogThreshold': int(current.get('verifierBacklogThreshold') or 2),
         }
-    default_spec = _parallel_workers_to_spec(current, agents, roles)
-    if not default_spec:
-        default_spec = str(roles.get('coder') or 'codex')
-    while True:
-        raw_spec = ask('Parallel Worker Pool', default_spec).strip().lower()
-        parsed = [item for item in parse_worker_spec(raw_spec) if item in coder_choices]
-        if parsed:
-            break
-        print('Bitte mindestens einen gueltigen Coder-Agent im Worker-Pool angeben.')
-    max_default = int(current.get('maxWorkers') or len(parsed) or 1)
-    max_workers = max(1, min(5, int(ask('Max parallele Coder', str(max_default)))))
-    parsed = parsed[:max_workers]
+
+    # Intelligente Parallel-Konfiguration
+    print('\n--- Intelligente Parallel-Konfiguration ---')
+    dynamic = ask_yes_no(
+        'Soll der Boss die Anzahl der Worker dynamisch bestimmen? (empfohlen)',
+        bool(current.get('bossDynamicScaling', True)),
+    )
+
+    max_limit_default = int(current.get('maxWorkersLimit') or 6)
+    max_limit = max(1, min(10, int(ask(
+        'Maximale Worker-Obergrenze (Boss darf nicht mehr als X Worker starten)',
+        str(max_limit_default),
+    ))))
+
+    # Fallback-Agent als Worker
+    fallbacks = fallbacks or {}
+    fallback_coder = str(fallbacks.get('coder') or '').strip().lower()
+    allow_fallback = False
+    fallback_policy = 'disabled'
+    if fallback_coder and fallback_coder in agents:
+        allow_fallback = ask_yes_no(
+            f'Darf der Boss den Fallback-Agent ({fallback_coder}) als zusaetzlichen Worker nutzen?',
+            bool(current.get('allowFallbackAsWorker', False)),
+        )
+        if allow_fallback:
+            print('  [1] explicit — Boss muss es explizit anfordern (empfohlen)')
+            print('  [2] auto — Automatisch bei Bedarf')
+            policy_choice = ask('Fallback-Worker-Policy', '1').strip()
+            fallback_policy = 'auto' if policy_choice == '2' else 'explicit'
+            print(f'  STRIKTE ANWEISUNG: Der Boss darf den Fallback-Agent nur als Worker verwenden,')
+            print(f'  wenn die Policy "{fallback_policy}" dies erlaubt!')
+
+    # Optional: Default-Worker-Pool (fuer nicht-dynamischen Modus oder als Basis)
+    workers_parsed: list[str] = []
+    if not dynamic:
+        default_spec = _parallel_workers_to_spec(current, agents, roles)
+        if not default_spec:
+            default_spec = str(roles.get('coder') or 'codex')
+        while True:
+            raw_spec = ask('Parallel Worker Pool (statisch)', default_spec).strip().lower()
+            workers_parsed = [item for item in parse_worker_spec(raw_spec) if item in coder_choices]
+            if workers_parsed:
+                break
+            print('Bitte mindestens einen gueltigen Coder-Agent im Worker-Pool angeben.')
+        workers_parsed = workers_parsed[:max_limit]
+
     backlog_default = int(current.get('verifierBacklogThreshold') or 2)
     backlog = max(1, int(ask('Verifier Backlog Schwellwert', str(backlog_default))))
-    return {
-        'enabled': len(parsed) > 1,
-        'maxWorkers': max_workers,
-        'workers': [{'agent': item, 'count': 1} for item in parsed],
+
+    result = {
+        'enabled': True,
+        'bossDynamicScaling': dynamic,
+        'maxWorkersLimit': max_limit,
+        'maxWorkers': max_limit if dynamic else max(1, len(workers_parsed)),
+        'workers': [{'agent': item, 'count': 1} for item in workers_parsed] if not dynamic else [],
+        'allowFallbackAsWorker': allow_fallback,
+        'fallbackWorkerPolicy': fallback_policy,
         'verifierBacklogThreshold': backlog,
     }
+    return result
 
 
 def has_whiptail() -> bool:
@@ -1166,8 +1210,12 @@ def _preview_config_changes(
         before_workers = ','.join(str(x.get('agent') or '') for x in (before_parallel.get('workers') or []) if str(x.get('agent') or '').strip())
         after_workers = ','.join(str(x.get('agent') or '') for x in (after_parallel.get('workers') or []) if str(x.get('agent') or '').strip())
         rows.append(('Parallel', f"{before_parallel.get('enabled', False)} -> {after_parallel.get('enabled', False)}"))
-        rows.append(('Parallel Workers', f"{before_workers or '-'} -> {after_workers or '-'}"))
-        rows.append(('Max Parallel', f"{before_parallel.get('maxWorkers', 1)} -> {after_parallel.get('maxWorkers', 1)}"))
+        rows.append(('Dynamic Scaling', f"{before_parallel.get('bossDynamicScaling', False)} -> {after_parallel.get('bossDynamicScaling', False)}"))
+        rows.append(('Max Workers Limit', f"{before_parallel.get('maxWorkersLimit', 6)} -> {after_parallel.get('maxWorkersLimit', 6)}"))
+        rows.append(('Fallback as Worker', f"{before_parallel.get('allowFallbackAsWorker', False)} -> {after_parallel.get('allowFallbackAsWorker', False)}"))
+        rows.append(('Fallback Policy', f"{before_parallel.get('fallbackWorkerPolicy', '-')} -> {after_parallel.get('fallbackWorkerPolicy', '-')}"))
+        if before_workers or after_workers:
+            rows.append(('Parallel Workers', f"{before_workers or '-'} -> {after_workers or '-'}"))
         rows.append(('Verifier Backlog', f"{before_parallel.get('verifierBacklogThreshold', 2)} -> {after_parallel.get('verifierBacklogThreshold', 2)}"))
 
     for label in secret_updates or []:
@@ -1339,13 +1387,14 @@ def run_init_wizard() -> None:
     agents = cfg.get('agents', {})
     roles = cfg.get('roles', {})
     if agents and roles and ask_yes_no('Parallel-Coder Einstellungen jetzt konfigurieren?', False):
-        parallel_cfg = _prompt_parallel_settings(cfg.get('parallel', {}), agents, roles)
+        parallel_cfg = _prompt_parallel_settings(cfg.get('parallel', {}), agents, roles, fallbacks=cfg.get('fallbacks', {}))
         parallel_cfg = normalize_parallel_config({'parallel': parallel_cfg}).get('parallel', {})
         cfg_update = dict(cfg)
         cfg_update['parallel'] = parallel_cfg
         save_cfg(cfg_update)
+        mode_label = 'intelligent dynamisch' if parallel_cfg.get('bossDynamicScaling') else 'statisch'
         print(f"Parallel-Modus: {'aktiviert' if parallel_cfg.get('enabled') else 'deaktiviert'} "
-              f"(max {parallel_cfg.get('maxWorkers', 1)} Worker)")
+              f"({mode_label}, Limit={parallel_cfg.get('maxWorkersLimit', 6)} Worker)")
 
     from .orchestrator import init_project
     init_project(project_file, no_agents=no_agents, live=live)

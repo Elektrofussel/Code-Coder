@@ -134,6 +134,33 @@ def _normalize_payload(stage: str, data: dict, loop: int = 0) -> dict:
         out["verifier_focus"] = _norm_list(out.get("verifier_focus"))
         out["done_when"] = _norm_list(out.get("done_when"))
         out["notes"] = _norm_text(out.get("notes"))
+        # Dynamic scaling fields (intelligent parallel)
+        rw = out.get("requested_workers")
+        if rw is not None:
+            try:
+                out["requested_workers"] = max(1, int(rw))
+            except (TypeError, ValueError):
+                out.pop("requested_workers", None)
+        rv = out.get("requested_verifiers")
+        if rv is not None:
+            try:
+                out["requested_verifiers"] = max(1, int(rv))
+            except (TypeError, ValueError):
+                out.pop("requested_verifiers", None)
+        if out.get("use_fallback_agents") is not None:
+            out["use_fallback_agents"] = bool(out["use_fallback_agents"])
+        wa = out.get("worker_assignment")
+        if isinstance(wa, list):
+            normalized_wa = []
+            for item in wa:
+                if isinstance(item, dict) and _norm_text(item.get("agent")):
+                    normalized_wa.append({
+                        "agent": _norm_text(item["agent"]).lower(),
+                        "count": max(1, int(item.get("count") or 1)),
+                    })
+            out["worker_assignment"] = normalized_wa if normalized_wa else None
+            if not normalized_wa:
+                out.pop("worker_assignment", None)
         return out
 
     if stage == "coder":
@@ -227,6 +254,25 @@ def _validate_fields(stage: str, payload: dict) -> list[str]:
                 issues.append("coder_prompt missing")
             if not payload.get("done_when") and not has_parallel:
                 issues.append("done_when missing")
+            # Validate dynamic scaling fields if present
+            rw = payload.get("requested_workers")
+            if rw is not None and (not isinstance(rw, int) or rw < 1):
+                issues.append("requested_workers must be int >= 1")
+            rv = payload.get("requested_verifiers")
+            if rv is not None and (not isinstance(rv, int) or rv < 1):
+                issues.append("requested_verifiers must be int >= 1")
+            ufa = payload.get("use_fallback_agents")
+            if ufa is not None and not isinstance(ufa, bool):
+                issues.append("use_fallback_agents must be bool")
+            wa = payload.get("worker_assignment")
+            if wa is not None:
+                if not isinstance(wa, list):
+                    issues.append("worker_assignment must be list")
+                else:
+                    for item in wa:
+                        if not isinstance(item, dict) or not item.get("agent"):
+                            issues.append("worker_assignment entry must have agent field")
+                            break
         if not payload.get("summary"):
             issues.append("summary missing")
         return issues
