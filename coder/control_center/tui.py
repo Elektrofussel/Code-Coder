@@ -40,6 +40,7 @@ HELP_TEXT = """[bold cyan]AI Control Center 2.0 - Tastenkürzel[/bold cyan]
 
 [yellow]Aktionen:[/yellow]
   [cyan]s[/cyan]     Setup-Wizard starten
+  [cyan]d[/cyan]     coder doctor ausfuehren
   [cyan]h/?[/cyan]   Hilfe ein-/ausblenden
   [cyan]q[/cyan]     Beenden
 """
@@ -278,7 +279,7 @@ def _make_header(current_page: int, show_help: bool) -> Panel:
 
 
 def _make_footer(current_page: int) -> Panel:
-    keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
+    keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
     return Panel(Text.from_markup(keys), style="dim")
 
 
@@ -743,6 +744,20 @@ def _render_current_page(console: Console, current_page: int, data: dict, show_h
     console.print(_make_footer(current_page))
 
 
+def _run_doctor_from_admin_tui(console: Console) -> None:
+    """Run coder doctor and wait for the user before returning to the TUI."""
+    from ..orchestrator import doctor
+
+    console.clear(home=True)
+    console.print("[bold cyan]Starte coder doctor...[/bold cyan]\n")
+    doctor()
+    console.print("\n[dim]Enter druecken, um zur Admin-TUI zurueckzukehren.[/dim]")
+    try:
+        input()
+    except EOFError:
+        pass
+
+
 def run_control_center_tui() -> None:
     """Run the interactive Control Center TUI."""
     if not RICH_AVAILABLE:
@@ -776,6 +791,7 @@ def run_control_center_tui() -> None:
     data = _load_data()
     last_refresh = time.time()
     key = ""
+    action = ""
     needs_render = True
     REFRESH_INTERVAL = 30  # auto-refresh every 30s
 
@@ -826,15 +842,21 @@ def run_control_center_tui() -> None:
                 needs_render = True
             elif key == "s":
                 # Exit TUI and run setup
+                action = "setup"
+                break
+            elif key == "d":
+                action = "doctor"
                 break
 
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
-    # If 's' was pressed, run setup
-    if key == "s":
+    if action == "setup":
         from .setup import run_interactive_setup_wizard
         run_interactive_setup_wizard()
+    elif action == "doctor":
+        _run_doctor_from_admin_tui(console)
+        run_control_center_tui()
 
 
 def main() -> None:

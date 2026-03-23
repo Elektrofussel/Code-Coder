@@ -1446,7 +1446,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
             with patch("rich.prompt.Confirm.ask", side_effect=[False, True, False, False]):
                 with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                     with patch("coder.control_center.bridge.sync_cc_to_config"):
-                        result = run_interactive_setup_wizard()
+                        result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "anthropic")
@@ -1475,7 +1475,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                 with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
                     with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                         with patch("coder.control_center.bridge.sync_cc_to_config"):
-                            result = run_interactive_setup_wizard()
+                            result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "openai")
@@ -1515,7 +1515,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                     with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
                         with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                             with patch("coder.control_center.bridge.sync_cc_to_config"):
-                                result = run_interactive_setup_wizard()
+                                result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(secret_mock.call_count, 1)
@@ -1545,7 +1545,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                     with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
                         with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                             with patch("coder.control_center.bridge.sync_cc_to_config"):
-                                result = run_interactive_setup_wizard()
+                                result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(setup_mock.call_args.kwargs["model"], "MiniMax-M2.7-highspeed")
@@ -1586,13 +1586,45 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                 with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
                     with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                         with patch("coder.control_center.bridge.sync_cc_to_config"):
-                            result = run_interactive_setup_wizard()
+                            result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(secret_mock.call_count, 1)
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "openai")
         self.assertEqual(setup_mock.call_args.kwargs["api_key"], "sk-openai")
         self.assertEqual(setup_mock.call_args.kwargs["model"], "gpt-4o")
+
+    def test_interactive_setup_offers_doctor_at_end_of_successful_run(self):
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        setup_result = {
+            "success": True,
+            "provider": {"id": "zai"},
+            "subscription": {"id": "sub-1"},
+            "agent": {"id": "agent-1"},
+        }
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "4",        # provider = zai
+                "zai",      # subscription
+                "zai",      # agent name
+                "fallback", # role
+                "glm-4.7",  # model
+            ]
+            with patch("coder.control_center.setup._prompt_secret_value", return_value="zai-secret"):
+                with patch("coder.control_center.setup._discover_zai_models", return_value=(["glm-4.7"], "docs")):
+                    with patch("coder.control_center.setup._validate_zai_selected_model", return_value={"model_supported": True}):
+                        with patch("rich.prompt.Confirm.ask", side_effect=[True, True, False, True]):
+                            with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result):
+                                with patch("coder.control_center.bridge.sync_cc_to_config"):
+                                    with patch("coder.control_center.setup._run_coder_doctor", return_value=0) as doctor_mock:
+                                        result = run_interactive_setup_wizard()
+
+        self.assertTrue(result["success"])
+        self.assertTrue(result["doctor_ran"])
+        self.assertEqual(result["doctor_exit_code"], 0)
+        doctor_mock.assert_called_once()
 
     def test_interactive_setup_zai_reprompts_until_supported_model_is_selected(self):
         from coder.control_center.credentials import CredentialStatus
@@ -1626,7 +1658,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                         with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
                             with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
                                 with patch("coder.control_center.bridge.sync_cc_to_config"):
-                                    result = run_interactive_setup_wizard()
+                                    result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "zai")
@@ -2023,7 +2055,7 @@ class TestControlCenterSetupModelDefaults(unittest.TestCase):
             with patch("coder.control_center.setup._run_oauth_login", return_value=True):
                 with patch("rich.prompt.Confirm.ask", side_effect=[True, True, True, False]):
                     with patch("coder.control_center.bridge.sync_cc_to_config"):
-                        result = run_interactive_setup_wizard()
+                        result = run_interactive_setup_wizard(offer_doctor=False)
 
         self.assertTrue(result["success"])
         subscription = SubscriptionRegistry().get_by_name_and_provider("claude", "anthropic")
@@ -2193,6 +2225,29 @@ class TestControlCenterTui(unittest.TestCase):
 
         self.assertEqual(load_calls, ["load", "load"])
         self.assertEqual(render_calls, [(0, False, 1), (0, False, 2)])
+
+    def test_interactive_tui_doctor_shortcut_runs_doctor_helper(self):
+        from coder.control_center import tui as tui_mod
+
+        select_responses = [([0], [], []), ([0], [], [])]
+        keys = iter(["d", "q"])
+
+        with patch("coder.control_center.tui._render_current_page"), \
+             patch("coder.control_center.tui._load_data", return_value={"status": {}, "providers": [], "subscriptions": [], "agents": [], "quotas": [], "policies": [], "events": []}), \
+             patch("coder.control_center.tui.Console"), \
+             patch("coder.control_center.tui.time.time", return_value=0), \
+             patch.object(tui_mod.sys.stdin, "isatty", return_value=True), \
+             patch.object(tui_mod.sys.stdout, "isatty", return_value=True), \
+             patch.object(tui_mod.sys.stdin, "fileno", return_value=0), \
+             patch("tty.setraw"), \
+             patch("termios.tcgetattr", return_value="old-settings"), \
+             patch("termios.tcsetattr"), \
+             patch("select.select", side_effect=select_responses), \
+             patch.object(tui_mod.sys.stdin, "read", side_effect=lambda n: next(keys)), \
+             patch("coder.control_center.tui._run_doctor_from_admin_tui") as doctor_mock:
+            tui_mod.run_control_center_tui()
+
+        doctor_mock.assert_called_once()
 
 
 if __name__ == "__main__":

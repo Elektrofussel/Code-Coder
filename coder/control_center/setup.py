@@ -771,7 +771,15 @@ def _run_oauth_login(console, provider_id: str) -> bool:
     return probe_ok
 
 
-def _run_interactive_setup_wizard_impl() -> dict:
+def _run_coder_doctor(console) -> int:
+    """Run `coder doctor` directly from the setup flow."""
+    from ..orchestrator import doctor
+
+    console.print("\n[bold cyan]Starte coder doctor...[/bold cyan]")
+    return doctor()
+
+
+def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
     """Run an interactive setup wizard using Rich prompts.
 
     Supports both OAuth-login (Claude Pro, ChatGPT Plus) and API-Key
@@ -1091,16 +1099,20 @@ def _run_interactive_setup_wizard_impl() -> dict:
     # Offer to set up additional providers
     if result.get("success"):
         if Confirm.ask("\nWeiteren Provider einrichten?", default=False):
-            additional = run_interactive_setup_wizard()
+            additional = run_interactive_setup_wizard(offer_doctor=False)
             if additional.get("success"):
                 result["additional_provider"] = additional
+        if offer_doctor and Confirm.ask("\n`coder doctor` jetzt ausfuehren?", default=True):
+            doctor_rc = _run_coder_doctor(console)
+            result["doctor_ran"] = True
+            result["doctor_exit_code"] = doctor_rc
 
     return result
 
 
-def run_interactive_setup_wizard() -> dict:
+def run_interactive_setup_wizard(*, offer_doctor: bool = True) -> dict:
     try:
-        return _run_interactive_setup_wizard_impl()
+        return _run_interactive_setup_wizard_impl(offer_doctor=offer_doctor)
     except KeyboardInterrupt:
         print("\nSetup abgebrochen.")
         return {"success": False, "errors": ["Abgebrochen durch Benutzer"]}
