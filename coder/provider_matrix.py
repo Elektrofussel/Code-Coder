@@ -99,8 +99,8 @@ AGENT_CATALOG: dict[str, AgentCatalogEntry] = {
     'zai': AgentCatalogEntry(
         name='zai',
         default_cmd='codex',
-        default_model='glm-5',
-        selectable_models=('glm-5', 'glm-4.7', 'glm-4.5'),
+        default_model='glm-4.7',
+        selectable_models=('glm-4.7', 'glm-5', 'glm-4.6', 'glm-4.5', 'glm-4.5-air', 'glm-4.5v', 'glm-4.6v'),
         auth_kind='openai_compatible_provider',
         role_capabilities=('coder', 'verifier'),
         execution_mode='api_structured_coder',

@@ -551,21 +551,77 @@ def _validate_minimax(api_key: str) -> dict:
         return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
 
 
-def _validate_zai(api_key: str) -> dict:
-    """Validate z.ai / GLM API key with a balance check."""
+ZAI_CODING_API_BASE = "https://api.z.ai/api/coding/paas/v4"
+ZAI_SAFE_DEFAULT_MODEL = "glm-4.7"
+
+
+def validate_zai_model_access(api_key: str, model: str = ZAI_SAFE_DEFAULT_MODEL) -> dict:
+    """Validate z.ai coding-plan access for a specific model."""
+    model_name = str(model or ZAI_SAFE_DEFAULT_MODEL).strip() or ZAI_SAFE_DEFAULT_MODEL
     try:
         status, data = _http_request(
-            "https://open.bigmodel.cn/api/paas/v4/user/balance",
-            headers={"Authorization": f"Bearer {api_key}"},
+            f"{ZAI_CODING_API_BASE}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+            payload=json.dumps(
+                {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                }
+            ).encode("utf-8"),
+            timeout=12,
+        )
+        message = str((data.get("error") or {}).get("message") or data.get("message") or "").strip()
+        lowered = message.lower()
+        model_issue = any(
+            marker in lowered
+            for marker in (
+                "not yet include access",
+                "does not include access",
+                "model not found",
+                "unsupported model",
+                "invalid model",
+                "model is not available",
+            )
         )
         if status == 200:
-            return {"status": CredentialStatus.VALID, "error": ""}
+            return {"status": CredentialStatus.VALID, "error": "", "model_supported": True}
         if status in (401, 403):
-            return {"status": CredentialStatus.INVALID, "error": "Invalid API key"}
-        return {"status": CredentialStatus.UNKNOWN,
-                "error": f"Unexpected status {status}"}
+            return {
+                "status": CredentialStatus.INVALID,
+                "error": message or "Invalid API key",
+                "model_supported": None,
+            }
+        if model_issue:
+            return {
+                "status": CredentialStatus.VALID,
+                "error": message or f"Model {model_name} not available for current plan",
+                "model_supported": False,
+            }
+        return {
+            "status": CredentialStatus.UNKNOWN,
+            "error": message or f"Unexpected status {status}",
+            "model_supported": None,
+        }
     except ConnectionError as e:
-        return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
+        return {
+            "status": CredentialStatus.UNKNOWN,
+            "error": str(e),
+            "model_supported": None,
+        }
+
+
+def _validate_zai(api_key: str) -> dict:
+    """Validate z.ai / GLM API key against the coding-plan endpoint."""
+    result = validate_zai_model_access(api_key, ZAI_SAFE_DEFAULT_MODEL)
+    return {
+        "status": result["status"],
+        "error": result.get("error", ""),
+    }
 
 
 def _validate_kimi(api_key: str) -> dict:

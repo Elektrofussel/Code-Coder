@@ -40,6 +40,18 @@ _ROLE_MAP = {
     "fallback": "fallback",
 }
 
+
+def _agent_sort_key(cc_agent) -> tuple[int, float]:
+    updated_at = getattr(cc_agent, "updated_at", None) or getattr(cc_agent, "created_at", None)
+    updated_ts = updated_at.timestamp() if updated_at else 0.0
+    return (int(getattr(cc_agent, "priority", 100) or 100), -updated_ts)
+
+
+def _prefer_agent(candidate, current) -> bool:
+    if current is None:
+        return True
+    return _agent_sort_key(candidate) < _agent_sort_key(current)
+
 def cc_provider_to_agent_name(provider_id: str) -> str:
     """Map a CC provider ID to the main config agent name."""
     candidate = _PROVIDER_AGENT_ALIASES.get(provider_id, provider_id)
@@ -81,19 +93,25 @@ def sync_cc_to_config() -> dict:
     if not cc_agents:
         return cfg
 
-    agents = cfg.get("agents", {})
-    roles = cfg.get("roles", {})
-    fallbacks = cfg.get("fallbacks", {})
+    existing_agents = cfg.get("agents", {})
+    agents = {
+        name: entry
+        for name, entry in existing_agents.items()
+        if not entry.get("_cc_managed")
+    }
+    roles: dict[str, str] = {}
+    fallbacks: dict[str, str] = {}
 
-    # Track which roles we've assigned from CC (lower priority number = primary)
-    role_assigned: dict[str, int] = {}
+    active_cc_agents = [cc_agent for cc_agent in cc_agents if cc_agent.enabled]
+    canonical_agents: dict[str, object] = {}
+    for cc_agent in active_cc_agents:
+        candidate_name = cc_provider_to_agent_name(cc_agent.preferred_provider_id)
+        current = canonical_agents.get(candidate_name)
+        if _prefer_agent(cc_agent, current):
+            canonical_agents[candidate_name] = cc_agent
 
-    for cc_agent in cc_agents:
-        if not cc_agent.enabled:
-            continue
-
+    for agent_name, cc_agent in canonical_agents.items():
         provider_id = cc_agent.preferred_provider_id
-        agent_name = cc_provider_to_agent_name(provider_id)
         catalog_entry = AGENT_CATALOG.get(agent_name)
         subscription = cc_subscriptions.get(cc_agent.subscription_id)
         credential_ref = ""
@@ -184,16 +202,22 @@ def sync_cc_to_config() -> dict:
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 
-        # Assign role (lower priority number = primary, matching Registry/Routing)
+    role_assigned: dict[str, object] = {}
+    for cc_agent in active_cc_agents:
         role_key = _ROLE_MAP.get(cc_agent.role.value, "")
-        if role_key and role_key != "fallback":
-            priority = cc_agent.priority
-            existing_priority = role_assigned.get(role_key, float('inf'))
-            if priority < existing_priority:
-                roles[role_key] = agent_name
-                role_assigned[role_key] = priority
-        elif role_key == "fallback":
-            fallbacks["coder"] = agent_name
+        if not role_key:
+            continue
+        agent_name = cc_provider_to_agent_name(cc_agent.preferred_provider_id)
+        if role_key == "fallback":
+            current = role_assigned.get("fallback")
+            if _prefer_agent(cc_agent, current):
+                fallbacks["coder"] = agent_name
+                role_assigned["fallback"] = cc_agent
+            continue
+        current = role_assigned.get(role_key)
+        if _prefer_agent(cc_agent, current):
+            roles[role_key] = agent_name
+            role_assigned[role_key] = cc_agent
 
     cfg["agents"] = agents
     cfg["roles"] = roles
@@ -215,13 +239,17 @@ def sync_cc_to_config() -> dict:
             # Build worker pool from CC coder agents if parallel is enabled
             if cc_parallel.get("enabled"):
                 coder_agents = [
-                    a for a in cc_agents
+                    a for a in active_cc_agents
                     if a.enabled and a.role.value == "coder"
                 ]
                 if coder_agents:
                     workers = []
+                    seen_workers: set[str] = set()
                     for ca in coder_agents:
                         agent_name = cc_provider_to_agent_name(ca.preferred_provider_id)
+                        if agent_name in seen_workers:
+                            continue
+                        seen_workers.add(agent_name)
                         workers.append({"agent": agent_name, "count": 1})
                     existing_parallel["workers"] = workers
             cfg["parallel"] = existing_parallel

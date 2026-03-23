@@ -5,6 +5,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 
@@ -54,6 +55,22 @@ MINIMAX_MODEL_SOURCES = (
 MINIMAX_DOC_SOURCES = (
     "https://platform.minimax.io/docs/guides/pricing-coding-plan",
     "https://platform.minimax.io/docs/guides/text-ai-coding-tools",
+)
+
+ZAI_FALLBACK_MODELS = (
+    "glm-4.7",
+    "glm-5",
+    "glm-4.6",
+    "glm-4.5",
+    "glm-4.5-air",
+    "glm-4.5v",
+    "glm-4.6v",
+)
+
+ZAI_DOC_SOURCES = (
+    "https://docs.z.ai/devpack/tool/openclaw",
+    "https://docs.z.ai/devpack/tool/opencode",
+    "https://docs.z.ai/devpack/tool/crush",
 )
 
 
@@ -162,6 +179,12 @@ def run_setup_wizard(
         "errors": [],
     }
 
+    try:
+        agent_role_enum = AgentRole(str(agent_role).strip())
+    except ValueError:
+        result["errors"].append(f"Ungueltige Agenten-Rolle: {agent_role}")
+        return result
+
     # Initialize registries
     provider_registry = ProviderRegistry()
     subscription_registry = SubscriptionRegistry()
@@ -194,6 +217,7 @@ def run_setup_wizard(
         existing_sub.access_type = selected_access_type
         existing_sub.state = SubscriptionState.CONFIGURED
         existing_sub.enabled = True
+        existing_sub.updated_at = datetime.now()
         subscription = subscription_registry.update(existing_sub)
         audit_msg = f"Subscription {subscription.name} updated (reused)"
         audit_event = EventType.SUBSCRIPTION_UPDATED
@@ -224,7 +248,6 @@ def run_setup_wizard(
         resolved_model = _provider_default_model(provider_id, access_type=selected_access_type)
 
     # Create or update agent
-    agent_role_enum = AgentRole(agent_role)
     existing_agent = agent_registry.get_by_name(agent_name)
     if existing_agent:
         # Update existing agent to point to current provider/subscription
@@ -233,6 +256,7 @@ def run_setup_wizard(
         existing_agent.role = agent_role_enum
         existing_agent.model = resolved_model
         existing_agent.enabled = True
+        existing_agent.updated_at = datetime.now()
         agent = agent_registry.add(existing_agent)
     else:
         agent = Agent(
@@ -469,6 +493,45 @@ def _discover_minimax_models(api_key: str) -> tuple[list[str], str]:
     return list(MINIMAX_FALLBACK_MODELS), "fallback"
 
 
+def _normalize_zai_model_name(raw: str) -> str:
+    model = str(raw or "").strip().lower().replace("_", "-")
+    if not model.startswith("glm-"):
+        return ""
+    return model
+
+
+def _fetch_zai_models_from_docs() -> list[str]:
+    matches: list[str] = []
+    pattern = re.compile(r"GLM-[0-9][A-Za-z0-9.-]*", re.IGNORECASE)
+    for url in ZAI_DOC_SOURCES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Code-Coder/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        for found in pattern.findall(html):
+            model = _normalize_zai_model_name(found)
+            if model and model not in matches:
+                matches.append(model)
+    return matches
+
+
+def _discover_zai_models(api_key: str) -> tuple[list[str], str]:
+    del api_key
+    models = _fetch_zai_models_from_docs()
+    if models:
+        merged = [model for model in ZAI_FALLBACK_MODELS if model in models]
+        for model in models:
+            if model not in merged:
+                merged.append(model)
+        for model in ZAI_FALLBACK_MODELS:
+            if model not in merged:
+                merged.append(model)
+        return merged, "docs"
+    return list(ZAI_FALLBACK_MODELS), "fallback"
+
+
 def _resolve_named_choice(choice: str, values: list[str]) -> str | None:
     normalized = str(choice or "").strip()
     if not normalized:
@@ -482,6 +545,12 @@ def _resolve_named_choice(choice: str, values: list[str]) -> str | None:
         if lower == value.lower():
             return value
     return None
+
+
+def _validate_zai_selected_model(api_key: str, model: str) -> dict:
+    from .credentials import validate_zai_model_access
+
+    return validate_zai_model_access(api_key, model)
 
 
 def _candidate_cli_paths(cli_name: str) -> list[Path]:
@@ -770,6 +839,7 @@ def _run_interactive_setup_wizard_impl() -> dict:
     oauth_ok = False
     selected_access_type = AccessType.OAUTH if supports_oauth else AccessType.API_KEY
     discovered_models: list[str] = []
+    discovered_model_source = ""
 
     if supports_oauth and supports_api_key:
         # Provider supports both (e.g. OpenAI) — let user choose
@@ -810,17 +880,27 @@ def _run_interactive_setup_wizard_impl() -> dict:
         console.print(f"\n[yellow]Keine bekannte Authentifizierung fuer {selected_provider_id}.[/yellow]")
 
     if selected_provider_id == "minimax" and api_key:
-        discovered_models, model_source = _discover_minimax_models(api_key)
+        discovered_models, discovered_model_source = _discover_minimax_models(api_key)
         if discovered_models:
             console.print("\n[bold yellow]Verfuegbare MiniMax-Modelle:[/bold yellow]")
             for idx, model_name in enumerate(discovered_models, 1):
                 console.print(f"  [cyan]{idx}[/cyan]. {model_name}")
-            if model_source == "api":
+            if discovered_model_source == "api":
                 console.print("[dim]Quelle: MiniMax API[/dim]")
-            elif model_source == "docs":
+            elif discovered_model_source == "docs":
                 console.print("[dim]Quelle: aktuelle offizielle MiniMax-Doku (kein listbarer API-Endpoint verfuegbar)[/dim]")
             else:
                 console.print("[dim]Quelle: interner Fallback auf aktuelle bekannte MiniMax-Modelle[/dim]")
+    elif selected_provider_id == "zai" and api_key:
+        discovered_models, discovered_model_source = _discover_zai_models(api_key)
+        if discovered_models:
+            console.print("\n[bold yellow]Verfuegbare z.ai-Modelle:[/bold yellow]")
+            for idx, model_name in enumerate(discovered_models, 1):
+                console.print(f"  [cyan]{idx}[/cyan]. {model_name}")
+            if discovered_model_source == "docs":
+                console.print("[dim]Quelle: aktuelle offizielle z.ai-Doku[/dim]")
+            else:
+                console.print("[dim]Quelle: interner Fallback auf aktuelle bekannte z.ai-Modelle[/dim]")
 
     # Ask for agent configuration
     console.print("\n[bold yellow]Agenten-Konfiguration:[/bold yellow]")
@@ -838,7 +918,11 @@ def _run_interactive_setup_wizard_impl() -> dict:
         "grok": "coder",
     }
     default_role = default_role_map.get(selected_provider_id, "coder")
-    agent_role = Prompt.ask("Agenten-Rolle", default=default_role)
+    agent_role = Prompt.ask(
+        "Agenten-Rolle",
+        choices=["boss", "coder", "verifier", "fallback"],
+        default=default_role,
+    )
 
     # Default model by provider
     default_model = _provider_default_model(selected_provider_id, access_type=selected_access_type)
@@ -851,6 +935,24 @@ def _run_interactive_setup_wizard_impl() -> dict:
                 model = resolved
                 break
             console.print("[yellow]Bitte eine gueltige Nummer oder einen der gelisteten Modellnamen eingeben.[/yellow]")
+    elif selected_provider_id == "zai" and discovered_models:
+        default_model = default_model if default_model in discovered_models else discovered_models[0]
+        while True:
+            model_choice = Prompt.ask("Modell (Nummer oder Name)", default=default_model)
+            resolved = _resolve_named_choice(model_choice, discovered_models)
+            if not resolved:
+                resolved = _normalize_zai_model_name(model_choice)
+            if not resolved:
+                console.print("[yellow]Bitte eine gueltige Nummer oder einen bekannten z.ai-Modellnamen eingeben.[/yellow]")
+                continue
+            if api_key:
+                validation = _validate_zai_selected_model(api_key, resolved)
+                if validation.get("model_supported") is False:
+                    console.print(f"[yellow]Modell aktuell nicht verfuegbar: {validation.get('error', 'unbekannt')}[/yellow]")
+                    console.print("[dim]Waehle ein anderes z.ai-Modell oder pruefe, ob dein Plan GLM-5 freigeschaltet hat.[/dim]")
+                    continue
+            model = resolved
+            break
     elif default_model:
         model = Prompt.ask("Modell", default=default_model)
     else:
@@ -949,13 +1051,15 @@ def _run_interactive_setup_wizard_impl() -> dict:
                 notes="OAuth login verified via probe",
             )
             store.update_secret(cred.id, status=CredentialStatus.VALID)
-            subscription = SubscriptionRegistry().get(sub_id)
+            subscription_registry = SubscriptionRegistry()
+            subscription = subscription_registry.get(sub_id)
             if subscription:
                 subscription.credential_ref = cred.id
                 subscription.credential_status = CredentialStatus.VALID.value
                 subscription.validation_status = CredentialStatus.VALID.value
                 subscription.last_validated = cred.last_validated
                 subscription.validation_error = ""
+                subscription.updated_at = datetime.now()
                 subscription_registry.update(subscription)
                 result["subscription"] = subscription.to_dict()
         except Exception:
@@ -1032,6 +1136,8 @@ def check_and_run_setup() -> bool:
         return False
     except Exception as e:
         print(f"Setup failed: {e}")
+        if sys.stdout.isatty():
+            return is_control_center_initialized()
         try:
             run_setup_wizard(interactive=False, strict=False)
             return is_control_center_initialized()

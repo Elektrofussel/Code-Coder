@@ -311,6 +311,24 @@ line 2",
         validate_mock.assert_called_once_with('minimax', 'mm-secret')
         run_agent_mock.assert_not_called()
 
+    @patch('coder.orchestrator.run_agent')
+    def test_provider_probe_zai_prefers_direct_model_validation_when_key_present(self, run_agent_mock) -> None:
+        from coder.control_center.credentials import CredentialStatus
+
+        with patch('coder.adapters.build_env', return_value={'ZAI_API_KEY': 'zai-secret'}):
+            with patch('coder.control_center.credentials.validate_zai_model_access') as validate_mock:
+                validate_mock.return_value = {
+                    'status': CredentialStatus.VALID,
+                    'error': 'Your current subscription plan does not yet include access to GLM-5',
+                    'model_supported': False,
+                }
+                ok, detail = provider_probe(AgentSpec(name='zai', cmd='codex', model='glm-5'), Path('/tmp'))
+
+        self.assertFalse(ok)
+        self.assertIn('model not included in current plan', detail)
+        validate_mock.assert_called_once_with('zai-secret', 'glm-5')
+        run_agent_mock.assert_not_called()
+
     def test_doctor_suggestions_for_zai_plan_issue(self) -> None:
         hints = doctor_suggestions(
             ['provider.zai model not included in current plan | http=429 ...'],
@@ -2146,6 +2164,74 @@ class DoctorControlCenterSecretsTest(TestCase):
             output = buffer.getvalue()
 
         self.assertIn('cc.secrets.encrypted: OK (1 Eintraege)', output)
+
+    def test_doctor_reports_wrapped_control_center_registry_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cc_base = tmp_path / "cc"
+            cc_base.mkdir()
+            providers = cc_base / "providers.json"
+            subscriptions = cc_base / "subscriptions.json"
+            agents = cc_base / "agents.json"
+            cc_config = cc_base / "config.json"
+            cc_secrets = cc_base / "secrets.json"
+            master_key = cc_base / "master.key"
+
+            providers.write_text(
+                json.dumps({"providers": [{"id": "anthropic"}, {"id": "openai"}]}),
+                encoding="utf-8",
+            )
+            subscriptions.write_text(
+                json.dumps({"subscriptions": [{"id": "sub-1"}, {"id": "sub-2"}, {"id": "sub-3"}]}),
+                encoding="utf-8",
+            )
+            agents.write_text(
+                json.dumps({"agents": [{"id": "agent-1"}, {"id": "agent-2"}]}),
+                encoding="utf-8",
+            )
+            cc_config.write_text(json.dumps({"initialized": True}), encoding="utf-8")
+            cc_secrets.write_text(json.dumps({"credentials": []}), encoding="utf-8")
+            master_key.write_text("key", encoding="utf-8")
+
+            cfg = {
+                'configVersion': 2,
+                'workspace': str(tmp_path / 'workspace'),
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'fallbacks': {'coder': 'zai'},
+                'agents': {
+                    'claude': {'cmd': 'sh', 'oauthReady': True},
+                    'codex': {'cmd': 'sh', 'oauthReady': True},
+                    'minimax': {'cmd': 'sh', 'oauthReady': True, 'providerBaseUrl': 'https://api.minimax.io/anthropic'},
+                },
+                '_cc_synced': True,
+            }
+
+            import coder.control_center.credentials as creds_mod
+            import coder.control_center.registry as reg_mod
+            from io import StringIO
+            import sys
+
+            with patch.object(reg_mod, 'CC_BASE', cc_base), \
+                patch.object(reg_mod, 'CC_PROVIDERS', providers), \
+                patch.object(reg_mod, 'CC_SUBSCRIPTIONS', subscriptions), \
+                patch.object(reg_mod, 'CC_AGENTS', agents), \
+                patch.object(reg_mod, 'CC_CONFIG', cc_config), \
+                patch.object(reg_mod, 'is_control_center_initialized', return_value=True), \
+                patch.object(creds_mod, 'SECRETS_FILE', cc_secrets), \
+                patch.object(creds_mod, 'MASTER_KEY_FILE', master_key), \
+                patch('coder.orchestrator.load_cfg', return_value=cfg), \
+                patch('coder.orchestrator.reconcile_runtime_state', return_value={'status': 'idle'}), \
+                patch('coder.orchestrator.provider_probe', return_value=(True, 'OK')), \
+                patch('coder.orchestrator.has_tmux', return_value=False):
+                buffer = StringIO()
+                with patch.object(sys, 'stdout', buffer):
+                    doctor()
+
+            output = buffer.getvalue()
+
+        self.assertIn('cc.providers: 2 Eintraege', output)
+        self.assertIn('cc.subscriptions: 3 Eintraege', output)
+        self.assertIn('cc.agents: 2 Eintraege', output)
 
 
 class ErrorLogHandlingTest(TestCase):

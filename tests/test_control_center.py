@@ -1594,6 +1594,44 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
         self.assertEqual(setup_mock.call_args.kwargs["api_key"], "sk-openai")
         self.assertEqual(setup_mock.call_args.kwargs["model"], "gpt-4o")
 
+    def test_interactive_setup_zai_reprompts_until_supported_model_is_selected(self):
+        from coder.control_center.credentials import CredentialStatus
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        setup_result = {
+            "success": True,
+            "provider": {"id": "zai"},
+            "subscription": {"id": "sub-1"},
+            "agent": {"id": "agent-1"},
+        }
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "4",          # provider = zai
+                "zai",        # subscription
+                "zai",        # agent name
+                "fallback",   # role
+                "2",          # first model selection -> glm-5
+                "1",          # second model selection -> glm-4.7
+            ]
+            with patch("coder.control_center.setup._prompt_secret_value", return_value="zai-secret"):
+                with patch("coder.control_center.setup._discover_zai_models", return_value=(["glm-4.7", "glm-5"], "docs")):
+                    with patch(
+                        "coder.control_center.setup._validate_zai_selected_model",
+                        side_effect=[
+                            {"status": CredentialStatus.VALID, "error": "Your current subscription plan does not yet include access to GLM-5", "model_supported": False},
+                            {"status": CredentialStatus.VALID, "error": "", "model_supported": True},
+                        ],
+                    ):
+                        with patch("rich.prompt.Confirm.ask", side_effect=[True, False, False]):
+                            with patch("coder.control_center.setup.run_setup_wizard", return_value=setup_result) as setup_mock:
+                                with patch("coder.control_center.bridge.sync_cc_to_config"):
+                                    result = run_interactive_setup_wizard()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(setup_mock.call_args.kwargs["provider_id"], "zai")
+        self.assertEqual(setup_mock.call_args.kwargs["model"], "glm-4.7")
+
 
 class TestControlCenterBridge(unittest.TestCase):
     def setUp(self):
@@ -1739,6 +1777,95 @@ class TestControlCenterBridge(unittest.TestCase):
         self.assertEqual(agent_cfg["ccCredentialRef"], "cred-openai")
         self.assertTrue(agent_cfg["oauthReady"])
 
+    def test_sync_prefers_newer_agent_for_shared_runtime_alias_and_role_tiebreak(self):
+        from datetime import timedelta
+
+        from coder.control_center.bridge import sync_cc_to_config
+        from coder.control_center.models import AccessType, Agent, AgentRole, AgentState, Provider, Subscription
+        from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry, set_control_center_initialized
+
+        pr = ProviderRegistry()
+        pr.add(Provider.from_dict({"id": "anthropic", "name": "anthropic", "display_name": "Anthropic"}))
+        pr.add(Provider.from_dict({"id": "minimax", "name": "minimax", "display_name": "MiniMax", "api_base_url": "https://api.minimax.io/anthropic"}))
+
+        sr = SubscriptionRegistry()
+        old_sub = sr.add(
+            Subscription(
+                name="old",
+                provider_id="anthropic",
+                access_type=AccessType.OAUTH,
+                credential_ref="cred-old",
+            )
+        )
+        boss_sub = sr.add(
+            Subscription(
+                name="claude",
+                provider_id="anthropic",
+                access_type=AccessType.OAUTH,
+                credential_ref="cred-boss",
+            )
+        )
+        minimax_sub = sr.add(
+            Subscription(
+                name="minimax",
+                provider_id="minimax",
+                access_type=AccessType.API_KEY,
+                credential_ref="cred-minimax",
+            )
+        )
+
+        now = datetime.now()
+        ar = AgentRegistry()
+        ar.add(
+            Agent(
+                name="main",
+                role=AgentRole.CODER,
+                preferred_provider_id="anthropic",
+                subscription_id=old_sub.id,
+                model="claude-opus-4-6",
+                state=AgentState.READY,
+                enabled=True,
+                priority=100,
+                created_at=now - timedelta(hours=1),
+                updated_at=now - timedelta(hours=1),
+            )
+        )
+        ar.add(
+            Agent(
+                name="claude",
+                role=AgentRole.BOSS,
+                preferred_provider_id="anthropic",
+                subscription_id=boss_sub.id,
+                model="claude-sonnet-4-6",
+                state=AgentState.READY,
+                enabled=True,
+                priority=100,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        ar.add(
+            Agent(
+                name="minimax",
+                role=AgentRole.CODER,
+                preferred_provider_id="minimax",
+                subscription_id=minimax_sub.id,
+                model="MiniMax-M2.7",
+                state=AgentState.READY,
+                enabled=True,
+                priority=100,
+                created_at=now + timedelta(minutes=5),
+                updated_at=now + timedelta(minutes=5),
+            )
+        )
+
+        set_control_center_initialized(True)
+        cfg = sync_cc_to_config()
+
+        self.assertEqual(cfg["agents"]["claude"]["model"], "claude-sonnet-4-6")
+        self.assertEqual(cfg["roles"]["boss"], "claude")
+        self.assertEqual(cfg["roles"]["coder"], "minimax")
+
 
 class TestSubscriptionValidationFields(unittest.TestCase):
     """Tests for new validation fields on Subscription model."""
@@ -1863,6 +1990,61 @@ class TestControlCenterSetupModelDefaults(unittest.TestCase):
         self.assertEqual(subscription.access_type, AccessType.API_KEY)
         self.assertTrue(bool(subscription.credential_ref))
 
+    def test_noninteractive_setup_rejects_invalid_role_without_writing_entities(self):
+        from coder.control_center.registry import AgentRegistry, SubscriptionRegistry
+        from coder.control_center.setup import run_setup_wizard
+
+        result = run_setup_wizard(
+            interactive=False,
+            provider_id="openai",
+            subscription_name="default",
+            agent_name="codex",
+            agent_role="verifier, fallback",
+            strict=False,
+        )
+
+        self.assertFalse(result["success"])
+        self.assertIn("Ungueltige Agenten-Rolle", result["errors"][0])
+        self.assertEqual(SubscriptionRegistry().list_all(), [])
+        self.assertEqual(AgentRegistry().list_all(), [])
+
+    def test_interactive_oauth_setup_persists_subscription_credential_ref(self):
+        from coder.control_center.registry import SubscriptionRegistry
+        from coder.control_center.setup import run_interactive_setup_wizard
+
+        with patch("rich.prompt.Prompt.ask") as prompt_mock:
+            prompt_mock.side_effect = [
+                "1",                # provider = anthropic
+                "claude",           # subscription
+                "claude",           # agent name
+                "boss",             # role
+                "claude-sonnet-4-6" # model
+            ]
+            with patch("coder.control_center.setup._run_oauth_login", return_value=True):
+                with patch("rich.prompt.Confirm.ask", side_effect=[True, True, True, False]):
+                    with patch("coder.control_center.bridge.sync_cc_to_config"):
+                        result = run_interactive_setup_wizard()
+
+        self.assertTrue(result["success"])
+        subscription = SubscriptionRegistry().get_by_name_and_provider("claude", "anthropic")
+        self.assertIsNotNone(subscription)
+        self.assertTrue(bool(subscription.credential_ref))
+
+
+class TestCheckAndRunSetup(unittest.TestCase):
+    def test_interactive_setup_exception_does_not_trigger_default_noninteractive_fallback(self):
+        from coder.control_center.setup import check_and_run_setup
+
+        with patch("coder.control_center.setup.is_control_center_initialized", return_value=False), \
+             patch("coder.control_center.setup.run_interactive_setup_wizard", side_effect=RuntimeError("boom")), \
+             patch("coder.control_center.setup.run_setup_wizard") as setup_mock, \
+             patch("sys.stdout.isatty", return_value=True), \
+             patch("builtins.print"):
+            ok = check_and_run_setup()
+
+        self.assertFalse(ok)
+        setup_mock.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Tests: AuditEvent source field
@@ -1963,26 +2145,11 @@ class TestControlCenterTui(unittest.TestCase):
         from coder.control_center import tui as tui_mod
 
         render_calls = []
-        live_kwargs: dict[str, object] = {}
         select_responses = [([], [], []), ([0], [], [])]
         keys = iter(["q"])
 
-        class FakeLive:
-            def __init__(self, *args, **kwargs):
-                live_kwargs.update(kwargs)
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def update(self, layout, refresh=False):
-                render_calls.append((layout, refresh))
-
-        with patch("coder.control_center.tui.Live", FakeLive), \
+        with patch("coder.control_center.tui._render_current_page", side_effect=lambda console, page, data, show_help: render_calls.append((page, show_help))), \
              patch("coder.control_center.tui._load_data", return_value={"status": {}, "providers": [], "subscriptions": [], "agents": [], "quotas": [], "policies": [], "events": []}), \
-             patch("coder.control_center.tui._make_layout", side_effect=lambda page, data, show_help: f"layout:{page}:{show_help}"), \
              patch("coder.control_center.tui.Console"), \
              patch("coder.control_center.tui.time.time", return_value=0), \
              patch.object(tui_mod.sys.stdin, "isatty", return_value=True), \
@@ -1996,9 +2163,7 @@ class TestControlCenterTui(unittest.TestCase):
             tui_mod.run_control_center_tui()
 
         self.assertEqual(len(render_calls), 1)
-        self.assertEqual(render_calls[0], ("layout:0:False", True))
-        self.assertFalse(live_kwargs["screen"])
-        self.assertFalse(live_kwargs["auto_refresh"])
+        self.assertEqual(render_calls[0], (0, False))
 
     def test_interactive_tui_rerenders_after_manual_refresh(self):
         from coder.control_center import tui as tui_mod
@@ -2008,26 +2173,12 @@ class TestControlCenterTui(unittest.TestCase):
         select_responses = [([0], [], []), ([0], [], [])]
         keys = iter(["r", "q"])
 
-        class FakeLive:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, exc_type, exc, tb):
-                return False
-
-            def update(self, layout, refresh=False):
-                render_calls.append((layout, refresh))
-
         def load_data():
             load_calls.append("load")
             return {"status": {}, "providers": [], "subscriptions": [], "agents": [], "quotas": [], "policies": [], "events": []}
 
-        with patch("coder.control_center.tui.Live", FakeLive), \
+        with patch("coder.control_center.tui._render_current_page", side_effect=lambda console, page, data, show_help: render_calls.append((page, show_help, len(load_calls)))), \
              patch("coder.control_center.tui._load_data", side_effect=load_data), \
-             patch("coder.control_center.tui._make_layout", side_effect=lambda page, data, show_help: f"layout:{len(load_calls)}"), \
              patch("coder.control_center.tui.Console"), \
              patch("coder.control_center.tui.time.time", return_value=0), \
              patch.object(tui_mod.sys.stdin, "isatty", return_value=True), \
@@ -2041,7 +2192,7 @@ class TestControlCenterTui(unittest.TestCase):
             tui_mod.run_control_center_tui()
 
         self.assertEqual(load_calls, ["load", "load"])
-        self.assertEqual(render_calls, [("layout:1", True), ("layout:2", True)])
+        self.assertEqual(render_calls, [(0, False, 1), (0, False, 2)])
 
 
 if __name__ == "__main__":

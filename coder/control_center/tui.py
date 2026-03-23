@@ -716,6 +716,33 @@ def _make_layout(current_page: int, data: dict, show_help: bool) -> Layout:
     return layout
 
 
+def _make_body_panel(current_page: int, data: dict, show_help: bool) -> Panel:
+    """Build the main body panel for the current page without full-screen layout."""
+    if show_help:
+        return Panel(HELP_TEXT, title="[bold]Hilfe[/bold]", border_style="yellow")
+    if current_page == 0:
+        return _make_dashboard_panel(data)
+    if current_page == 1:
+        return _make_providers_panel(data["providers"])
+    if current_page == 2:
+        return _make_subscriptions_panel(data["subscriptions"])
+    if current_page == 3:
+        return _make_agents_panel(data["agents"])
+    if current_page == 4:
+        return _make_quota_panel(data["quotas"])
+    if current_page == 5:
+        return _make_policies_panel(data["policies"])
+    return _make_audit_panel(data["events"])
+
+
+def _render_current_page(console: Console, current_page: int, data: dict, show_help: bool) -> None:
+    """Render the current page with explicit clear+print instead of Live updates."""
+    console.clear(home=True)
+    console.print(_make_header(current_page, show_help))
+    console.print(_make_body_panel(current_page, data, show_help))
+    console.print(_make_footer(current_page))
+
+
 def run_control_center_tui() -> None:
     """Run the interactive Control Center TUI."""
     if not RICH_AVAILABLE:
@@ -765,43 +792,41 @@ def run_control_center_tui() -> None:
 
     try:
         tty.setraw(fd)
-        with Live(console=console, auto_refresh=False, screen=False) as live:
-            while True:
-                # Auto-refresh
-                now = time.time()
-                if now - last_refresh > REFRESH_INTERVAL:
-                    data = _load_data()
-                    last_refresh = now
-                    needs_render = True
+        while True:
+            now = time.time()
+            if now - last_refresh > REFRESH_INTERVAL:
+                data = _load_data()
+                last_refresh = now
+                needs_render = True
 
-                if needs_render:
-                    live.update(_make_layout(current_page, data, show_help), refresh=True)
-                    needs_render = False
+            if needs_render:
+                _render_current_page(console, current_page, data, show_help)
+                needs_render = False
 
-                key = get_key(fd)
-                if not key:
-                    continue
+            key = get_key(fd)
+            if not key:
+                continue
 
-                if key == "q" or key == "\x03":  # q or Ctrl+C
-                    break
-                elif key in "1234567":
-                    current_page = int(key) - 1
-                    show_help = False
-                    needs_render = True
-                elif key in ("\t", "p"):  # Tab or p
-                    current_page = (current_page + 1) % len(PAGES)
-                    show_help = False
-                    needs_render = True
-                elif key in ("h", "?"):
-                    show_help = not show_help
-                    needs_render = True
-                elif key == "r":
-                    data = _load_data()
-                    last_refresh = time.time()
-                    needs_render = True
-                elif key == "s":
-                    # Exit Live mode and run setup
-                    break
+            if key == "q" or key == "\x03":  # q or Ctrl+C
+                break
+            elif key in "1234567":
+                current_page = int(key) - 1
+                show_help = False
+                needs_render = True
+            elif key in ("\t", "p"):  # Tab or p
+                current_page = (current_page + 1) % len(PAGES)
+                show_help = False
+                needs_render = True
+            elif key in ("h", "?"):
+                show_help = not show_help
+                needs_render = True
+            elif key == "r":
+                data = _load_data()
+                last_refresh = time.time()
+                needs_render = True
+            elif key == "s":
+                # Exit TUI and run setup
+                break
 
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)

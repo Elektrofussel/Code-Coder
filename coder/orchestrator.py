@@ -5257,6 +5257,8 @@ def classify_provider_issue(detail: str) -> str:
         return 'model or endpoint not found'
     if 'hit your limit' in low or 'resets ' in low:
         return 'rate limited or plan restricted'
+    if 'include access to glm' in low or 'include access to model' in low:
+        return 'model not included in current plan'
     if '429' in low and 'subscription' in low:
         return 'model not included in current plan'
     if '429' in low:
@@ -5288,6 +5290,27 @@ def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
                 result = validate_credential_for_provider('minimax', api_key)
                 status = result.get('status')
                 error = str(result.get('error') or '').strip()
+                if status == CredentialStatus.VALID:
+                    return True, 'credential validation ok'
+                detail = error or str(getattr(status, 'value', status) or 'validation failed')
+                return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
+        except Exception:
+            pass
+    if agent.name == 'zai':
+        try:
+            from .adapters import build_env
+            from .control_center.credentials import CredentialStatus, validate_zai_model_access
+
+            env = build_env(agent)
+            api_key = env.get('ZAI_API_KEY', '') or env.get('OPENAI_API_KEY', '')
+            model_name = agent.model or 'glm-4.7'
+            if api_key:
+                result = validate_zai_model_access(api_key, model_name)
+                status = result.get('status')
+                error = str(result.get('error') or '').strip()
+                if result.get('model_supported') is False:
+                    detail = error or f'model {model_name} not available for current plan'
+                    return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
                 if status == CredentialStatus.VALID:
                     return True, 'credential validation ok'
                 detail = error or str(getattr(status, 'value', status) or 'validation failed')
@@ -5620,7 +5643,15 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
                 if path.exists():
                     try:
                         import json as _json
-                        count = len(_json.loads(path.read_text(encoding='utf-8')))
+                        payload = _json.loads(path.read_text(encoding='utf-8'))
+                        if isinstance(payload, dict) and isinstance(payload.get(label), list):
+                            count = len(payload.get(label, []))
+                        elif isinstance(payload, list):
+                            count = len(payload)
+                        elif isinstance(payload, dict):
+                            count = len(payload)
+                        else:
+                            count = 0
                         print(f"cc.{label}: {count} Eintraege")
                     except Exception:
                         print(f"cc.{label}: parse error")
