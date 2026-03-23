@@ -2,7 +2,6 @@ from __future__ import annotations
 import os
 import sys
 import json
-import getpass
 import select
 import termios
 import tty
@@ -1495,10 +1494,42 @@ def _run_interactive(live, fd: int, old, cmd: list[str], cwd: Path | None = None
 
 
 def _prompt_secret(prompt: str, default_empty: bool = True) -> str:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        try:
+            value = input(f'{prompt}: ').strip()
+        except EOFError:
+            value = ''
+        if not value and default_empty:
+            return ''
+        return value
+
+    sys.stdout.write(f'{prompt}: ')
+    sys.stdout.flush()
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    chars: list[str] = []
     try:
-        value = getpass.getpass(f'{prompt}: ').strip()
-    except Exception:
-        value = input(f'{prompt}: ').strip()
+        tty.setraw(fd)
+        while True:
+            ch = sys.stdin.read(1)
+            if ch in ('', '\n', '\r'):
+                sys.stdout.write('\n')
+                sys.stdout.flush()
+                break
+            if ch == '\x03':
+                raise KeyboardInterrupt
+            if ch in ('\x08', '\x7f'):
+                if chars:
+                    chars.pop()
+                    sys.stdout.write('\b \b')
+                    sys.stdout.flush()
+                continue
+            chars.append(ch)
+            sys.stdout.write('*')
+            sys.stdout.flush()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    value = ''.join(chars).strip()
     if not value and default_empty:
         return ''
     return value

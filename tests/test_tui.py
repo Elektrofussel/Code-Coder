@@ -24,6 +24,7 @@ from coder.tui import (
     _parse_code_run_args,
     _parse_palette_command,
     _pipeline_snapshot,
+    _prompt_secret,
     _read_key,
     _request_pause_run,
     _run_bg,
@@ -40,6 +41,39 @@ from coder.tui import (
 
 
 class TuiHelpersTest(unittest.TestCase):
+    def test_prompt_secret_reads_masked_tty_input_without_getpass(self) -> None:
+        class FakeStdin:
+            def __init__(self, chars: list[str]) -> None:
+                self._chars = iter(chars)
+
+            def isatty(self) -> bool:
+                return True
+
+            def fileno(self) -> int:
+                return 0
+
+            def read(self, _count: int = 1) -> str:
+                return next(self._chars, '')
+
+        class FakeStdout(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        fake_in = FakeStdin(['s', 'e', 'c', 'r', 'e', 't', '\n'])
+        fake_out = FakeStdout()
+
+        with patch('coder.tui.sys.stdin', fake_in), \
+            patch('coder.tui.sys.stdout', fake_out), \
+            patch('coder.tui.termios.tcgetattr', return_value=('old',)), \
+            patch('coder.tui.termios.tcsetattr') as tcset_mock, \
+            patch('coder.tui.tty.setraw') as setraw_mock:
+            value = _prompt_secret('Token')
+
+        self.assertEqual(value, 'secret')
+        self.assertIn('Token: ******', fake_out.getvalue())
+        setraw_mock.assert_called_once_with(0)
+        tcset_mock.assert_called_once()
+
     @patch('coder.tui.os.read', side_effect=BlockingIOError(11, 'try again'))
     def test_read_key_handles_blockingioerror(self, read_mock) -> None:
         self.assertEqual(_read_key(0), '')
