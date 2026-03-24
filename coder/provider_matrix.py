@@ -212,6 +212,29 @@ SUPPORT_MATRIX: tuple[SupportMatrixEntry, ...] = (
     ),
     SupportMatrixEntry(
         boss='claude',
+        coder='minimax',
+        verifier='zai',
+        fallbacks=('', 'codex'),
+        status='limited',
+        label='Advanced Path',
+        notes=(
+            'MiniMax als Coder, z.ai als Verifier. Beide API-basiert.',
+            'Funktioniert mit MiniMax-M2.7 und GLM-4.7.',
+        ),
+    ),
+    SupportMatrixEntry(
+        boss='claude',
+        coder='minimax',
+        verifier='minimax',
+        fallbacks=('', 'codex', 'zai'),
+        status='limited',
+        label='Advanced Path',
+        notes=(
+            'MiniMax fuer Coder und Verifier. Codex oder z.ai als Fallback.',
+        ),
+    ),
+    SupportMatrixEntry(
+        boss='claude',
         coder='claude',
         verifier='minimax',
         fallbacks=('', 'codex', 'zai'),
