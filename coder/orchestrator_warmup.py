@@ -14,8 +14,19 @@ from .orchestrator_defs import (
     CODER_HOME,
     WARMUP_DIRNAME,
     WARMUP_MAX_ATTEMPTS,
+    agent_from_name,
+    append_protocol,
+    boss_identity,
     ts,
     log,
+)
+from .orchestration.context import (
+    _install_root,
+    _trim_text,
+)
+from .orchestrator_state import (
+    _write_current_run_copy,
+    write_loop_artifacts,
 )
 
 
@@ -176,10 +187,11 @@ def build_warmup_prompt(roles: dict, role_key: str, agent_name: str, attempt: in
     }
     retry_note = ''
     if issues:
+        from .orchestrator_prompts import pending_items_text as _pending_items_text
         retry_note = (
             "DEINE LETZTE ANTWORT WAR UNGENUEGEND.\n"
             "Bitte korrigiere gezielt diese Punkte:\n"
-            f"{pending_items_text(issues)}\n\n"
+            f"{_pending_items_text(issues)}\n\n"
         )
     return (
         f"# WARM-UP HANDSHAKE | Versuch {attempt}\n\n"
@@ -350,7 +362,8 @@ def ensure_warmup_profiles(cfg: dict, project_root: Path, refresh: bool = False)
         targets.append(('coder', roles['coder']))
     if roles.get('verifier'):
         targets.append(('verifier', roles['verifier']))
-    fallback_name = coder_fallback_name(cfg)
+    from .orchestrator import coder_fallback_name as _coder_fallback_name
+    fallback_name = _coder_fallback_name(cfg)
     if fallback_name:
         targets.append(('coder_fallback', fallback_name))
 
@@ -390,7 +403,7 @@ def ensure_warmup_profiles(cfg: dict, project_root: Path, refresh: bool = False)
                     if cached_fallback and refresh:
                         break
                     continue
-                parsed = extract_json(raw)
+                parsed = shared_extract_json(raw)
                 if not parsed:
                     issues = ['kein parsebares JSON geliefert']
                     if cached_fallback and refresh:

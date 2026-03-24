@@ -256,9 +256,9 @@ def maybe_apply_pause_request(
         save_pause_request_state,
         save_current_run,
         clear_pause_request,
-        append_protocol,
         record_recovery_event,
     )
+    from .orchestrator_defs import append_protocol
     from .config import set_state
     from .orchestrator import supervisor_snapshot
 
