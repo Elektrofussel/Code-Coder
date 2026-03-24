@@ -461,6 +461,7 @@ def _runtime_root_paths(project_root: Path) -> list[Path]:
         project_root / '.coder' / SUPERVISOR_FILE,
         project_root / '.coder' / RESUME_POINTS_FILE,
         project_root / '.coder' / RECOVERY_HISTORY_FILE,
+        project_root / '.coder' / CURRENT_RUN_FILE,
     ]
 
 

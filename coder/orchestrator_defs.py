@@ -211,7 +211,12 @@ def _configured_project_root(
         raw = str(explicit)
     else:
         raw = str((state or {}).get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace') or _default_workspace_dir())
-    return Path(raw).expanduser().resolve()
+    resolved = Path(raw).expanduser().resolve()
+    # Fix double-nested .coder path: if projectRoot points into a .coder dir itself,
+    # the real project root is the parent of that .coder dir.
+    if resolved.name == '.coder' and resolved.parent.name != '.coder':
+        resolved = resolved.parent
+    return resolved
 
 
 # ---------------------------------------------------------------------------
