@@ -1927,7 +1927,7 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt = Text()
     txt.append('Project Actions\n', style='bold cyan')
     if compact:
-        txt.append('[g] CC setup  [i] init  [w] code  [O] parallel  [W] warmup\n')
+        txt.append('[g] setup  [i] init  [w] code  [O] parallel  [W] warmup  [A] agents\n')
         txt.append('[P] pause  [e] resume  [d] doctor  [G] git  [B]/[F] bench\n')
         txt.append('[b] boss  [a] attach  [x] stop  [:] palette\n', style='dim')
         return Panel(txt, title='Actions', border_style='bright_blue')
@@ -1938,7 +1938,7 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('[y] retry actor  [l] restart loop\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
-    txt.append('[d] doctor        [s] status        [G] git menu        [A] agents menu\n')
+    txt.append('[d] doctor  [s] status  [G] git menu  [A] agents menu\n')
     txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
     txt.append('git: setup / status / pull / commit / push / branch / history / clone\n', style='dim')
     txt.append('agents: list / set-role / set-model / wizard\n', style='dim')

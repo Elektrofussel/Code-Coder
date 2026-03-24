@@ -330,11 +330,11 @@ def _make_header(current_page: int, show_help: bool, mode: str = "wide") -> Pane
 
 def _make_footer(current_page: int, mode: str = "wide") -> Panel:
     if mode == "compact":
-        keys = "[cyan]1-7[/cyan] Seite  [cyan]p[/cyan] weiter  [cyan]r[/cyan] refresh  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]q[/cyan] quit"
+        keys = "[cyan]1-7[/cyan] Seite  [cyan]p[/cyan] weiter  [cyan]r[/cyan] refresh  [cyan]s[/cyan] Setup  [cyan]d[/cyan] Doctor  [cyan]a[/cyan] Agents  [cyan]q[/cyan] Quit"
     elif mode == "medium":
-        keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Refresh  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Quit"
+        keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Refresh  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]a[/cyan]:Agents  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Quit"
     else:
-        keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
+        keys = "[cyan]1-7[/cyan]:Seite  [cyan]Tab[/cyan]:Weiter  [cyan]r[/cyan]:Aktualisieren  [cyan]s[/cyan]:Setup  [cyan]d[/cyan]:Doctor  [cyan]a[/cyan]:Agents  [cyan]h[/cyan]:Hilfe  [cyan]q[/cyan]:Beenden"
     return Panel(Text.from_markup(keys), style="dim")
 
 
