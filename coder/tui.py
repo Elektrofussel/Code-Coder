@@ -1485,6 +1485,11 @@ def _run_interactive(live: Any, fd: int, old: list[Any], cmd: list[str], cwd: Pa
         if pause_after:
             _wait_return()
         return (f'finished rc={rc}: {" ".join(cmd)}', rc)
+    except KeyboardInterrupt:
+        # Ctrl+C: resume TUI immediately, skip _wait_return which would
+        # be called in cbreak state (terminal already restored by finally).
+        _resume_live(live, fd)
+        return (f'cancelled: {" ".join(cmd)}', 1)
     except Exception as e:
         print(f'failed: {e}')
         if pause_after:

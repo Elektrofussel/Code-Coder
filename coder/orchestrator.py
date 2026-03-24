@@ -3225,8 +3225,8 @@ def main() -> None:
             )
             return
         if a.wizard:
-            from .control_center.setup import run_interactive_setup_wizard
-            run_interactive_setup_wizard(); return
+            from .wizard import run_agents_wizard
+            run_agents_wizard(wizard=True); return
         raise SystemExit('Bitte `coder config --wizard`, `coder config --export ...` oder `coder config --import ...` verwenden')
     if a.cmd == 'agents':
         from .wizard import run_agents_wizard
