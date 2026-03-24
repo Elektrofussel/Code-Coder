@@ -2690,7 +2690,8 @@ def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
                 or env.get('ANTHROPIC_API_KEY', '')
             )
             if api_key:
-                result = validate_credential_for_provider('minimax', api_key)
+                model = getattr(agent, 'model', '') or 'MiniMax-M2.7'
+                result = validate_credential_for_provider('minimax', api_key, model=model)
                 status = result.get('status')
                 error = str(result.get('error') or '').strip()
                 if status == CredentialStatus.VALID:

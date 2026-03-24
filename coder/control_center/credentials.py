@@ -451,16 +451,18 @@ class CredentialStore:
 # Provider-specific credential validation
 # ---------------------------------------------------------------------------
 
-def validate_credential_for_provider(provider_id: str, api_key: str) -> dict:
+def validate_credential_for_provider(provider_id: str, api_key: str, model: str = "") -> dict:
     """Validate a credential against its provider's API.
 
     Returns dict with 'status' (CredentialStatus) and optionally 'error'.
+    For minimax, a specific model can be passed to validate that the model
+    is available in the current plan (not just that credentials work).
     """
     validators = {
         "anthropic": _validate_anthropic,
         "openai": _validate_openai,
         "openrouter": _validate_openrouter,
-        "minimax": _validate_minimax,
+        "minimax": lambda key: _validate_minimax(key, model=model),
         "zai": _validate_zai,
         "kimi": _validate_kimi,
         "gemini": _validate_gemini,
@@ -548,8 +550,15 @@ def _validate_openrouter(api_key: str) -> dict:
         return {"status": CredentialStatus.UNKNOWN, "error": str(e)}
 
 
-def _validate_minimax(api_key: str) -> dict:
-    """Validate MiniMax API key with a tiny OpenAI-compatible chat request."""
+def _validate_minimax(api_key: str, model: str = "MiniMax-M2.7") -> dict:
+    """Validate MiniMax API key with a tiny OpenAI-compatible chat request.
+
+    Args:
+        api_key: The MiniMax API key.
+        model: The specific model to validate access for. If empty, uses MiniMax-M2.7.
+               A 400/404 with a model-related error indicates the model is not
+               available in the current plan (vs. a credential problem).
+    """
     try:
         status, data = _http_request(
             "https://api.minimax.io/v1/chat/completions",
@@ -560,7 +569,7 @@ def _validate_minimax(api_key: str) -> dict:
             method="POST",
             payload=json.dumps(
                 {
-                    "model": "MiniMax-M2.7",
+                    "model": model or "MiniMax-M2.7",
                     "messages": [{"role": "user", "content": "ping"}],
                     "max_tokens": 1,
                 }
@@ -570,6 +579,14 @@ def _validate_minimax(api_key: str) -> dict:
             return {"status": CredentialStatus.VALID, "error": ""}
         if status in (401, 403):
             return {"status": CredentialStatus.INVALID, "error": "Invalid API key"}
+        # 400/404 with model in error message → model not in current plan
+        if status in (400, 404):
+            error_msg = str(data.get("error", {}) or data.get("message", ""))
+            if any(kw in error_msg.lower() for kw in ("model", "not found", "not available", "unavailable")):
+                return {"status": CredentialStatus.INVALID,
+                        "error": f"model '{model}' not included in current plan"}
+            return {"status": CredentialStatus.UNKNOWN,
+                    "error": f"Unexpected status {status}: {error_msg[:120]}"}
         return {"status": CredentialStatus.UNKNOWN,
                 "error": f"Unexpected status {status}"}
     except ConnectionError as e:
