@@ -1104,10 +1104,13 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
                     default=False,
                 )
                 if allow_fallback:
-                    console.print("  [dim][1] explicit - Boss muss es explizit anfordern (empfohlen)[/dim]")
-                    console.print("  [dim][2] auto - Automatisch bei Bedarf[/dim]")
-                    policy_choice = Prompt.ask("Fallback-Worker-Policy", default="1").strip()
-                    fallback_policy = "auto" if policy_choice == "2" else "explicit"
+                    console.print("\n  [bold]explicit[/bold] = Boss muss Fallback aktiv anfordern (sicherer)")
+                    console.print("  [bold]auto[/bold]     = Fallback wird automatisch zugeteilt bei Bedarf")
+                    fallback_policy = Prompt.ask(
+                        "Fallback-Worker-Policy",
+                        choices=["explicit", "auto"],
+                        default="explicit",
+                    )
 
             parallel_settings = {
                 "enabled": True,

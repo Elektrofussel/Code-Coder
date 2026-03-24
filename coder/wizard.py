@@ -92,12 +92,9 @@ def _prompt_parallel_settings(current_parallel: dict, agents: dict, roles: dict,
             bool(current.get('allowFallbackAsWorker', False)),
         )
         if allow_fallback:
-            print('  [1] explicit — Boss muss es explizit anfordern (empfohlen)')
-            print('  [2] auto — Automatisch bei Bedarf')
-            policy_choice = ask('Fallback-Worker-Policy', '1').strip()
-            fallback_policy = 'auto' if policy_choice == '2' else 'explicit'
-            print(f'  STRIKTE ANWEISUNG: Der Boss darf den Fallback-Agent nur als Worker verwenden,')
-            print(f'  wenn die Policy "{fallback_policy}" dies erlaubt!')
+            print('  explicit = Boss muss Fallback aktiv anfordern (sicherer)')
+            print('  auto     = Fallback wird automatisch zugeteilt bei Bedarf')
+            fallback_policy = choose('Fallback-Worker-Policy', ['explicit', 'auto'], 'explicit')
 
     # Optional: Default-Worker-Pool (fuer nicht-dynamischen Modus oder als Basis)
     workers_parsed: list[str] = []
