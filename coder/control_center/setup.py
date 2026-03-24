@@ -1082,18 +1082,53 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
     if agent_role == "coder":
         console.print("\n[bold yellow]Parallel-Coder Einstellungen:[/bold yellow]")
         if Confirm.ask("Parallel-Coder Modus aktivieren?", default=False):
-            max_workers = int(Prompt.ask("Max parallele Coder", default="2"))
-            max_workers = max(1, min(5, max_workers))
+            # Intelligente dynamische Skalierung
+            dynamic = Confirm.ask(
+                "Boss soll Worker-Anzahl dynamisch bestimmen? (empfohlen)",
+                default=True,
+            )
+            max_limit = int(Prompt.ask("Maximale Worker-Obergrenze", default="6"))
+            max_limit = max(1, min(10, max_limit))
             backlog = int(Prompt.ask("Verifier Backlog Schwellwert", default="2"))
             backlog = max(1, backlog)
+
+            # Fallback-Agent als Worker
+            allow_fallback = False
+            fallback_policy = "disabled"
+            from ..config import load_cfg
+            main_cfg = load_cfg()
+            fallback_coder = str((main_cfg.get("fallbacks") or {}).get("coder") or "").strip()
+            if fallback_coder:
+                allow_fallback = Confirm.ask(
+                    f"Darf der Boss den Fallback-Agent ({fallback_coder}) als Worker nutzen?",
+                    default=False,
+                )
+                if allow_fallback:
+                    console.print("  [dim][1] explicit - Boss muss es explizit anfordern (empfohlen)[/dim]")
+                    console.print("  [dim][2] auto - Automatisch bei Bedarf[/dim]")
+                    policy_choice = Prompt.ask("Fallback-Worker-Policy", default="1").strip()
+                    fallback_policy = "auto" if policy_choice == "2" else "explicit"
+
             parallel_settings = {
                 "enabled": True,
-                "maxWorkers": max_workers,
+                "bossDynamicScaling": dynamic,
+                "maxWorkersLimit": max_limit,
+                "maxWorkers": max_limit,
+                "allowFallbackAsWorker": allow_fallback,
+                "fallbackWorkerPolicy": fallback_policy,
                 "verifierBacklogThreshold": backlog,
             }
-            console.print(f"  [green]Parallel: {max_workers} Worker, Backlog-Schwelle: {backlog}[/green]")
+            mode_label = "dynamisch" if dynamic else "statisch"
+            console.print(f"  [green]Parallel: {mode_label}, max {max_limit} Worker, Backlog: {backlog}[/green]")
+            if allow_fallback:
+                console.print(f"  [green]Fallback-Worker: {fallback_coder} (Policy: {fallback_policy})[/green]")
         else:
-            parallel_settings = {"enabled": False}
+            parallel_settings = {
+                "enabled": False,
+                "bossDynamicScaling": False,
+                "allowFallbackAsWorker": False,
+                "fallbackWorkerPolicy": "disabled",
+            }
 
     # Show summary
     console.print("\n[bold cyan]Zusammenfassung:[/bold cyan]")
@@ -1109,7 +1144,11 @@ def _run_interactive_setup_wizard_impl(*, offer_doctor: bool = True) -> dict:
         )
         console.print(f"  Claude RT:    {runtime_label}")
     if parallel_settings and parallel_settings.get("enabled"):
-        console.print(f"  Parallel:     [green]{parallel_settings['maxWorkers']} Worker[/green]")
+        p_mode = "dynamisch" if parallel_settings.get("bossDynamicScaling") else "statisch"
+        p_limit = parallel_settings.get("maxWorkersLimit", parallel_settings.get("maxWorkers", "?"))
+        console.print(f"  Parallel:     [green]{p_mode}, max {p_limit} Worker[/green]")
+        if parallel_settings.get("allowFallbackAsWorker"):
+            console.print(f"  Fallback-WK:  [green]{parallel_settings.get('fallbackWorkerPolicy', 'explicit')}[/green]")
     if oauth_ok:
         cred_display = "[green]OAuth-Login erfolgreich[/green]"
     elif api_key:

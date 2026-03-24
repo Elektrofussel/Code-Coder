@@ -437,12 +437,16 @@ def _make_dashboard_panel(data: dict, mode: str = "wide") -> Panel:
         from .setup import _load_parallel_settings
         p_cfg = _load_parallel_settings()
         if p_cfg.get("enabled"):
-            max_w = p_cfg.get("maxWorkers", 1)
+            max_w = p_cfg.get("maxWorkersLimit", p_cfg.get("maxWorkers", 1))
             backlog = p_cfg.get("verifierBacklogThreshold", 2)
+            p_mode = "dyn" if p_cfg.get("bossDynamicScaling") else "stat"
+            fb = " +FB" if p_cfg.get("allowFallbackAsWorker") else ""
             if mode == "compact":
-                content.append(f"Parallel: [green]Aktiv[/green] ({max_w}W / Backlog {backlog})\n")
+                content.append(f"Parallel: [green]Aktiv[/green] ({p_mode} {max_w}W{fb} / BL {backlog})\n")
             else:
-                content.append(f"Parallel:     [green]Aktiv[/green] ({max_w} Worker, Backlog: {backlog})\n")
+                mode_label = "dynamisch" if p_cfg.get("bossDynamicScaling") else "statisch"
+                fb_label = f", Fallback-Worker: {p_cfg.get('fallbackWorkerPolicy', 'aus')}" if p_cfg.get("allowFallbackAsWorker") else ""
+                content.append(f"Parallel:     [green]Aktiv[/green] ({mode_label}, max {max_w} Worker, Backlog: {backlog}{fb_label})\n")
         else:
             content.append("Parallel: [dim]Aus[/dim]\n" if mode == "compact" else "Parallel:     [dim]Deaktiviert[/dim]\n")
     except Exception:
