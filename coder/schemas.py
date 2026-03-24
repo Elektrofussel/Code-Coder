@@ -362,9 +362,12 @@ def is_safe_payload(stage: str, payload: dict, project_root: str | None = None) 
         if ".." in p.split(os.sep) or "../" in p:
             issues.append(f"{field_name}: path traversal in '{p}'")
         if project_root and os.path.isabs(p):
-            resolved = os.path.normpath(p)
-            root = os.path.normpath(project_root)
-            if not resolved.startswith(root + os.sep) and resolved != root:
+            from pathlib import Path as _Path
+            try:
+                resolved = _Path(p).resolve()
+                root = _Path(project_root).resolve()
+                resolved.relative_to(root)
+            except ValueError:
                 issues.append(f"{field_name}: path outside project root '{p}'")
         clean = os.path.normpath(p) if os.path.isabs(p) else p
         if clean in _DANGEROUS_PATHS:

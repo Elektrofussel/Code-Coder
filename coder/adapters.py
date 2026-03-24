@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 import multiprocessing
 import os
 import re
@@ -13,6 +14,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 from typing import Protocol, runtime_checkable
 
 from .provider_matrix import DEFAULT_CLAUDE_MODEL, agent_default_model
@@ -154,7 +157,7 @@ def build_cmd(agent: AgentSpec) -> list[str]:
                     if idx not in skip:
                         filtered.append(flag)
                 flags = ['--dangerously-bypass-approvals-and-sandbox'] + filtered
-        except Exception:
+        except (IndexError, ValueError, TypeError):
             pass
     cmd = [agent.cmd]
     if agent.profile:
@@ -225,7 +228,8 @@ def _load_control_center_secret(agent: AgentSpec) -> str:
                 credential = provider_creds[0]
         if credential and credential.is_set():
             return credential.secret_value
-    except Exception:
+    except (ImportError, RuntimeError, KeyError, OSError) as exc:
+        logger.debug("credential_resolve_fallback: %s", exc)
         return ''
     return ''
 
@@ -525,7 +529,7 @@ def _is_incomplete_json_payload(text: str) -> bool:
     try:
         json.loads(stripped)
         return False
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         return True
 
 
@@ -759,7 +763,7 @@ def run_openai_compatible_agent(agent: AgentSpec, prompt: str, timeout: int = 60
         finish_reason = ''
         try:
             finish_reason = str((parsed.get('choices') or [{}])[0].get('finish_reason') or '').strip().lower()
-        except Exception:
+        except (IndexError, KeyError, TypeError, AttributeError):
             finish_reason = ''
         reasoning = _extract_openai_reasoning(parsed)
         if reasoning and finish_reason in ('length', 'max_tokens'):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+from typing import Any
 import os
 import re
 import shutil
@@ -215,7 +216,7 @@ def choose_many_with_arrows(
     try:
         import curses
 
-        def _menu(stdscr):
+        def _menu(stdscr: Any) -> list[str]:
             idx = 0
             curses.curs_set(0)
             stdscr.keypad(True)
@@ -334,7 +335,7 @@ def run_with_loader(cmd: list[str], title: str) -> int:
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env)
     done = False
 
-    def spin():
+    def spin() -> None:
         frames = ["[=     ]", "[==    ]", "[===   ]", "[ ==== ]", "[  === ]", "[   == ]", "[    = ]"]
         i = 0
         while not done:
@@ -909,7 +910,7 @@ def _test_minimax_model(base_url: str, api_key: str, model: str, cmd: str = 'cla
         return False, str(e)
 
 
-def _extract_completion_text(value) -> str:
+def _extract_completion_text(value: Any) -> str:
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, list):

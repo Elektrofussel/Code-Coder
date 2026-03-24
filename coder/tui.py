@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Any
 import os
 import sys
 import json
@@ -1447,12 +1448,12 @@ def _runtime_state(cfg: dict | None = None) -> dict:
         return get_state()
 
 
-def _pause_live(live, fd: int, old) -> None:
+def _pause_live(live: Any, fd: int, old: list[Any]) -> None:
     live.stop()
     termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-def _resume_live(live, fd: int) -> None:
+def _resume_live(live: Any, fd: int) -> None:
     tty.setcbreak(fd)
     live.start()
 
@@ -1464,7 +1465,7 @@ def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> No
         pass
 
 
-def _prompt_line(live, fd: int, old, prompt: str, default: str = '') -> str:
+def _prompt_line(live: Any, fd: int, old: list[Any], prompt: str, default: str = '') -> str:
     _pause_live(live, fd, old)
     try:
         suffix = f' [{default}]' if default else ''
@@ -1474,7 +1475,7 @@ def _prompt_line(live, fd: int, old, prompt: str, default: str = '') -> str:
         _resume_live(live, fd)
 
 
-def _run_interactive(live, fd: int, old, cmd: list[str], cwd: Path | None = None, title: str = '', pause_after: bool = True) -> tuple[str, int]:
+def _run_interactive(live: Any, fd: int, old: list[Any], cmd: list[str], cwd: Path | None = None, title: str = '', pause_after: bool = True) -> tuple[str, int]:
     _pause_live(live, fd, old)
     rc = 1
     try:
@@ -1787,7 +1788,7 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
     return ('repo geklont und als Workspace eingerichtet', 0)
 
 
-def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
+def _git_menu(live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[str, int]:
     _pause_live(live, fd, old)
     try:
         print('\n== Git / Gitea Menu ==\n')
@@ -1826,7 +1827,7 @@ def _git_menu(live, fd: int, old, project_root: Path) -> tuple[str, int]:
         _resume_live(live, fd)
 
 
-def _run_git_action(live, fd: int, old, project_root: Path, action: str) -> tuple[str, int]:
+def _run_git_action(live: Any, fd: int, old: list[Any], project_root: Path, action: str) -> tuple[str, int]:
     _pause_live(live, fd, old)
     try:
         if action == 'setup':
@@ -1964,7 +1965,7 @@ def _start_benchmark(mode: str = 'quick') -> tuple[str, int | None]:
     return _run_bg(cmd, cwd=_repo_root())
 
 
-def _prompt_parallel_run(live, fd: int, old) -> tuple[bool, int, str, bool]:
+def _prompt_parallel_run(live: Any, fd: int, old: list[Any]) -> tuple[bool, int, str, bool]:
     default_enabled, default_max, default_workers = _parallel_defaults()
     raw = _prompt_line(live, fd, old, 'Parallelmodus [y/n]', 'y' if default_enabled else 'n').strip().lower()
     enabled = raw in ('y', 'yes', 'j', 'ja', '1', 'true')
@@ -2049,7 +2050,7 @@ def build_layout(
     live_search: str = '',
     live_search_hit: int = 0,
     live_search_scope: str = 'all',
-):
+) -> Any:
     cfg = load_cfg()
     st = _runtime_state(cfg)
     pr = Path(st.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
@@ -2227,7 +2228,7 @@ def build_layout(
     return layout
 
 
-def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str, int | None, dict]:
+def _exec_palette(cmd: str, live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[str, int | None, dict]:
     action, arg = _parse_palette_command(cmd)
     if action == 'cancel':
         return ('palette cancelled', None, {})
@@ -2370,7 +2371,7 @@ def _exec_palette(cmd: str, live, fd: int, old, project_root: Path) -> tuple[str
     return (f'unknown command: {action}', 1, {})
 
 
-def run_tui(tail: int = 20, refresh: float = 1.0):
+def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
     ui_cfg = _load_ui_cfg()
     tail = int(ui_cfg.get('tail', tail))
     refresh = float(ui_cfg.get('refresh', refresh))

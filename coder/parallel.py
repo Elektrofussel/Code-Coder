@@ -4,9 +4,21 @@ import hashlib
 import json
 import re
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from pathlib import Path
 from typing import Callable
+
+from .defaults import (
+    CLEANUP_GRACE_PERIOD_SECONDS,
+    DEFAULT_KEEP_RUNS,
+    DEFAULT_MAX_WORKERS_LIMIT,
+    DEFAULT_VERIFIER_BACKLOG_THRESHOLD,
+    DEFAULT_VERIFIER_MAX_RETRIES,
+    DEFAULT_VERIFIER_PRIORITY_ENABLED,
+    DEFAULT_VERIFIER_RETRY_BACKOFF,
+    WORKER_THREAD_TIMEOUT,
+)
 
 PARALLEL_DIR = 'parallel'
 TASK_QUEUE_FILE = 'task_queue.json'
@@ -21,23 +33,10 @@ RUNTIME_DIRS = {
     '__pycache__',
 }
 
-# Default timeout (seconds) per worker thread before it is treated as blocked.
-# Overridable via parallel.workerTimeoutSecs in config or --worker-timeout CLI flag.
-WORKER_THREAD_TIMEOUT = 600
-
-# How many past run directories to keep in .coder/parallel/runs/ before pruning.
-# Overridable via parallel.keepRuns in config.
-DEFAULT_KEEP_RUNS = 5
-
 # Verifier queue priority levels
 VERIFIER_PRIORITY_HIGH = 'high'
 VERIFIER_PRIORITY_MEDIUM = 'medium'
 VERIFIER_PRIORITY_LOW = 'low'
-
-# Default verifier priority settings
-DEFAULT_VERIFIER_PRIORITY_ENABLED = False
-DEFAULT_VERIFIER_MAX_RETRIES = 3
-DEFAULT_VERIFIER_RETRY_BACKOFF = 5  # seconds
 
 
 def normalize_parallel_config(cfg: dict) -> dict:
@@ -57,7 +56,7 @@ def normalize_parallel_config(cfg: dict) -> dict:
     if int(block.get('maxWorkersLimit') or 0) <= 0:
         # Migrate old maxWorkers to maxWorkersLimit
         old_max = int(block.get('maxWorkers') or 0)
-        block['maxWorkersLimit'] = max(1, old_max) if old_max > 0 else 6
+        block['maxWorkersLimit'] = max(1, old_max) if old_max > 0 else DEFAULT_MAX_WORKERS_LIMIT
         changed = True
     if not isinstance(block.get('allowFallbackAsWorker'), bool):
         block['allowFallbackAsWorker'] = False
@@ -74,7 +73,7 @@ def normalize_parallel_config(cfg: dict) -> dict:
         block['workers'] = []
         changed = True
     if int(block.get('verifierBacklogThreshold') or 0) <= 0:
-        block['verifierBacklogThreshold'] = 2
+        block['verifierBacklogThreshold'] = DEFAULT_VERIFIER_BACKLOG_THRESHOLD
         changed = True
     if int(block.get('workerTimeoutSecs') or 0) <= 0:
         block['workerTimeoutSecs'] = WORKER_THREAD_TIMEOUT
@@ -381,8 +380,11 @@ def write_parallel_json(path: Path, payload: dict | list) -> None:
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
 
 
-def cleanup_parallel_runs(project_root: Path, keep: int = DEFAULT_KEEP_RUNS) -> list[str]:
+def cleanup_parallel_runs(project_root: Path, keep: int = DEFAULT_KEEP_RUNS, grace_seconds: int = CLEANUP_GRACE_PERIOD_SECONDS) -> list[str]:
     """Delete old run directories under .coder/parallel/runs/, keeping the *keep* newest.
+
+    Directories younger than *grace_seconds* are never deleted to prevent
+    race conditions where a running worker's workspace is cleaned up.
 
     Returns a list of paths that were removed.
     """
@@ -390,6 +392,7 @@ def cleanup_parallel_runs(project_root: Path, keep: int = DEFAULT_KEEP_RUNS) -> 
     if not runs_dir.exists():
         return []
     keep = max(1, int(keep))
+    now = time.time()
     run_dirs = sorted(
         [d for d in runs_dir.iterdir() if d.is_dir()],
         key=lambda d: d.stat().st_mtime,
@@ -398,6 +401,9 @@ def cleanup_parallel_runs(project_root: Path, keep: int = DEFAULT_KEEP_RUNS) -> 
     removed: list[str] = []
     for d in to_delete:
         try:
+            age = now - d.stat().st_mtime
+            if age < grace_seconds:
+                continue
             shutil.rmtree(d)
             removed.append(str(d))
         except Exception:
@@ -653,8 +659,15 @@ def run_parallel_tasks(
                         'summary': f'Worker timed out after {worker_timeout}s',
                         'notes': 'Provider did not respond in time',
                     },
+                    'error': {
+                        'type': 'FuturesTimeoutError',
+                        'message': f'Worker timed out after {worker_timeout}s',
+                        'timeout_seconds': worker_timeout,
+                    },
                 }
             except Exception as exc:
+                import traceback
+                tb = traceback.format_exception(type(exc), exc, exc.__traceback__)
                 result = {
                     'taskId': task.get('id'),
                     'workerId': worker.get('id'),
@@ -662,6 +675,11 @@ def run_parallel_tasks(
                     'status': 'blocked',
                     'raw': f'[parallel worker failed] {exc}',
                     'json': {'status': 'blocked', 'summary': str(exc), 'notes': str(exc)},
+                    'error': {
+                        'type': type(exc).__name__,
+                        'message': str(exc),
+                        'traceback': ''.join(tb[-3:]) if tb else '',
+                    },
                 }
             changes = collect_workspace_changes(project_root, workspace)
             result['taskId'] = str(task.get('id'))

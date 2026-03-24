@@ -7,17 +7,19 @@ The master key is resolved in this order:
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
 import stat
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -53,6 +55,27 @@ class CredentialDecryptionError(RuntimeError):
     """Raised when an encrypted credential cannot be decrypted with the current master key."""
 
 
+_LOCK_FILE = Path.home() / ".coder" / "control_center" / ".secrets.lock"
+
+
+@contextmanager
+def _file_lock(exclusive: bool = False) -> Iterator[None]:
+    """Cross-process file lock for secrets.json using fcntl.flock().
+
+    Uses a separate .secrets.lock file so we don't interfere with the
+    JSON file itself. Shared lock for reads, exclusive for writes.
+    """
+    _LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = os.open(str(_LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        op = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(lock_fd, op)
+        yield
+    finally:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
 def _cache_key(path: Path) -> str:
     return str(path)
 
@@ -71,10 +94,11 @@ def _read_cached_credentials_payload() -> dict[str, Any]:
         cached = _credential_payload_cache.get(key)
         if cached and cached[0] == mtime:
             return cached[1]
-    if SECRETS_FILE.exists():
-        data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
-    else:
-        data = {"credentials": []}
+    with _file_lock(exclusive=False):
+        if SECRETS_FILE.exists():
+            data = json.loads(SECRETS_FILE.read_text(encoding="utf-8"))
+        else:
+            data = {"credentials": []}
     with _credential_payload_lock:
         _credential_payload_cache[key] = (_path_mtime_ns(SECRETS_FILE), data)
     return data
@@ -82,7 +106,8 @@ def _read_cached_credentials_payload() -> dict[str, Any]:
 
 def _write_cached_credentials_payload(data: dict[str, Any]) -> None:
     SECRETS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SECRETS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    with _file_lock(exclusive=True):
+        SECRETS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     with _credential_payload_lock:
         _credential_payload_cache[_cache_key(SECRETS_FILE)] = (_path_mtime_ns(SECRETS_FILE), data)
 
@@ -105,7 +130,7 @@ def _get_or_create_master_key() -> bytes:
         try:
             Fernet(env_key.encode())
             return env_key.encode()
-        except Exception:
+        except (ValueError, InvalidToken):
             logger.warning("CODE_CODER_SECRET_KEY is not a valid Fernet key – falling back to file.")
 
     if MASTER_KEY_FILE.exists():
@@ -113,7 +138,7 @@ def _get_or_create_master_key() -> bytes:
         try:
             Fernet(key)
             return key
-        except Exception:
+        except (ValueError, InvalidToken):
             logger.warning("master.key is corrupt – regenerating.")
 
     # Generate new key
@@ -122,7 +147,7 @@ def _get_or_create_master_key() -> bytes:
     MASTER_KEY_FILE.write_text(key.decode(), encoding="utf-8")
     try:
         os.chmod(MASTER_KEY_FILE, stat.S_IRUSR | stat.S_IWUSR)
-    except Exception:
+    except OSError:
         pass
     logger.info("Generated new master key at %s", MASTER_KEY_FILE)
     return key
@@ -278,7 +303,7 @@ class CredentialStore:
         # chmod 600 - owner read/write only
         try:
             os.chmod(SECRETS_FILE, stat.S_IRUSR | stat.S_IWUSR)
-        except Exception:
+        except OSError:
             pass
 
     def _audit(self, event_type_name: str, cred: "Credential", message: str,
@@ -459,10 +484,10 @@ def _http_request(url: str, headers: dict, method: str = "GET",
     except urllib.error.HTTPError as e:
         try:
             response_data = json.loads(e.read().decode())
-        except Exception:
+        except (json.JSONDecodeError, ValueError, UnicodeDecodeError, OSError):
             response_data = {}
         return e.code, response_data
-    except Exception as exc:
+    except (urllib.error.URLError, OSError, ConnectionError) as exc:
         raise ConnectionError(f"Cannot reach {url}: {exc}") from exc
 
 

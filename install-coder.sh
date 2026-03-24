@@ -726,6 +726,56 @@ validate_requested_actions() {
   fi
 }
 
+preflight_checks() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    return 0
+  fi
+
+  # Disk space check (need at least 500MB free)
+  local install_parent
+  install_parent="$(dirname "$INSTALL_DIR")"
+  if [ -d "$install_parent" ]; then
+    local avail_kb
+    avail_kb="$(df -k "$install_parent" 2>/dev/null | awk 'NR==2{print $4}' || echo 0)"
+    if [ "${avail_kb:-0}" -gt 0 ] && [ "$avail_kb" -lt 512000 ]; then
+      warn "Low disk space: ${avail_kb}KB available in $install_parent (need ~500MB)."
+      warn "Installation may fail. Consider freeing disk space first."
+    fi
+  fi
+
+  # Read-only filesystem check
+  local test_dir="$TARGET_HOME/.coder"
+  if [ -d "$test_dir" ]; then
+    if ! touch "$test_dir/.preflight_test" 2>/dev/null; then
+      die "Filesystem appears read-only at $test_dir. Cannot proceed with installation."
+    fi
+    rm -f "$test_dir/.preflight_test" 2>/dev/null
+  else
+    local parent_dir
+    parent_dir="$(dirname "$test_dir")"
+    if [ -d "$parent_dir" ] && ! touch "$parent_dir/.preflight_test" 2>/dev/null; then
+      die "Filesystem appears read-only at $parent_dir. Cannot proceed with installation."
+    fi
+    rm -f "$parent_dir/.preflight_test" 2>/dev/null
+  fi
+
+  # Network connectivity check (only if we need to download)
+  if [ "$INSTALL_CLAUDE" -eq 1 ] || [ "$INSTALL_CODE_CODER" -eq 1 ]; then
+    if command -v curl >/dev/null 2>&1; then
+      if ! curl -sf --max-time 5 -o /dev/null "https://github.com" 2>/dev/null; then
+        warn "Network connectivity check failed (github.com unreachable)."
+        warn "Installation may fail if packages need to be downloaded."
+      fi
+    elif command -v wget >/dev/null 2>&1; then
+      if ! wget -q --timeout=5 -O /dev/null "https://github.com" 2>/dev/null; then
+        warn "Network connectivity check failed (github.com unreachable)."
+      fi
+    fi
+  fi
+
+  log "Pre-flight checks passed."
+}
+
 check_prerequisites() {
   if [ "$DRY_RUN" -eq 1 ]; then
     return 0
@@ -1477,6 +1527,7 @@ main() {
   show_plan
   confirm_plan_if_interactive
 
+  preflight_checks
   install_system_dependencies
   check_prerequisites
 

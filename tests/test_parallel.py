@@ -832,7 +832,7 @@ class WorkspaceCleanupTest(unittest.TestCase):
             runs_dir = root / '.coder' / 'parallel' / 'runs'
             dirs = self._make_runs(runs_dir, 7)
 
-            removed = cleanup_parallel_runs(root, keep=3)
+            removed = cleanup_parallel_runs(root, keep=3, grace_seconds=0)
 
             self.assertEqual(len(removed), 4)
             # oldest 4 gone
@@ -1260,6 +1260,151 @@ class ParallelE2EIntegrationTest(unittest.TestCase):
         self.assertEqual(len(coder_json['parallelTasks']), 2)
         # Status should reflect that not all tasks were clean
         self.assertIn(coder_json['status'], ('implemented', 'partial', 'blocked'))
+
+
+class VerifierConflictDetectionTest(unittest.TestCase):
+    """Tests for detect_verifier_conflicts() which was previously untested."""
+
+    def test_no_conflicts_disjoint_files(self) -> None:
+        from coder.parallel import detect_verifier_conflicts
+        tasks = [
+            {'taskId': 't1', 'changedFiles': ['a.py', 'b.py'], 'deletedFiles': []},
+            {'taskId': 't2', 'changedFiles': ['c.py', 'd.py'], 'deletedFiles': []},
+        ]
+        conflicts = detect_verifier_conflicts(tasks)
+        self.assertEqual(conflicts, [])
+
+    def test_detects_overlapping_changed_files(self) -> None:
+        from coder.parallel import detect_verifier_conflicts
+        tasks = [
+            {'taskId': 't1', 'changedFiles': ['a.py', 'shared.py'], 'deletedFiles': []},
+            {'taskId': 't2', 'changedFiles': ['shared.py', 'b.py'], 'deletedFiles': []},
+        ]
+        conflicts = detect_verifier_conflicts(tasks)
+        self.assertEqual(len(conflicts), 1)
+        self.assertIn('shared.py', conflicts[0]['overlappingFiles'])
+
+    def test_detects_changed_vs_deleted_overlap(self) -> None:
+        from coder.parallel import detect_verifier_conflicts
+        tasks = [
+            {'taskId': 't1', 'changedFiles': ['x.py'], 'deletedFiles': ['common.py']},
+            {'taskId': 't2', 'changedFiles': ['common.py'], 'deletedFiles': []},
+        ]
+        conflicts = detect_verifier_conflicts(tasks)
+        self.assertEqual(len(conflicts), 1)
+
+    def test_empty_tasks_no_conflicts(self) -> None:
+        from coder.parallel import detect_verifier_conflicts
+        self.assertEqual(detect_verifier_conflicts([]), [])
+
+    def test_single_task_no_conflicts(self) -> None:
+        from coder.parallel import detect_verifier_conflicts
+        tasks = [{'taskId': 't1', 'changedFiles': ['a.py'], 'deletedFiles': []}]
+        self.assertEqual(detect_verifier_conflicts(tasks), [])
+
+    def test_three_way_conflict(self) -> None:
+        from coder.parallel import detect_verifier_conflicts
+        tasks = [
+            {'taskId': 't1', 'changedFiles': ['shared.py'], 'deletedFiles': []},
+            {'taskId': 't2', 'changedFiles': ['shared.py'], 'deletedFiles': []},
+            {'taskId': 't3', 'changedFiles': ['shared.py'], 'deletedFiles': []},
+        ]
+        conflicts = detect_verifier_conflicts(tasks)
+        # Should detect overlap between t1-t2, t1-t3, and t2-t3
+        self.assertEqual(len(conflicts), 3)
+
+
+class DynamicWorkerPoolTest(unittest.TestCase):
+    """Tests for resolve_dynamic_worker_pool() intelligent parallel scaling."""
+
+    def setUp(self) -> None:
+        from coder.parallel import resolve_dynamic_worker_pool
+        self.resolve = resolve_dynamic_worker_pool
+        self.cfg = {
+            'roles': {'coder': 'codex'},
+            'agents': {'codex': {'cmd': 'codex'}, 'zai': {'cmd': 'zai'}},
+            'fallbacks': {'coder': 'zai'},
+        }
+        self.settings = {
+            'enabled': True,
+            'bossDynamicScaling': True,
+            'maxWorkersLimit': 6,
+            'allowFallbackAsWorker': True,
+            'fallbackWorkerPolicy': 'explicit',
+            'workers': [{'id': 'coder-1', 'agent': 'codex', 'status': 'idle'}],
+        }
+
+    def test_boss_requests_specific_worker_count(self) -> None:
+        dispatch = {'requested_workers': 4}
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        self.assertEqual(len(result['workers']), 4)
+        self.assertEqual(result['maxWorkers'], 4)
+
+    def test_boss_cannot_exceed_limit(self) -> None:
+        dispatch = {'requested_workers': 20}
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        self.assertLessEqual(len(result['workers']), 6)
+
+    def test_explicit_worker_assignment(self) -> None:
+        dispatch = {
+            'requested_workers': 3,
+            'use_fallback_agents': True,
+            'worker_assignment': [
+                {'agent': 'codex', 'count': 2},
+                {'agent': 'zai', 'count': 1},
+            ],
+        }
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        agents = [w['agent'] for w in result['workers']]
+        self.assertEqual(agents.count('codex'), 2)
+        self.assertEqual(agents.count('zai'), 1)
+
+    def test_fallback_blocked_without_permission(self) -> None:
+        settings = dict(self.settings)
+        settings['allowFallbackAsWorker'] = False
+        dispatch = {
+            'use_fallback_agents': True,
+            'worker_assignment': [{'agent': 'zai', 'count': 2}],
+        }
+        result = self.resolve(self.cfg, settings, dispatch)
+        agents = [w['agent'] for w in result['workers']]
+        self.assertNotIn('zai', agents)
+
+    def test_fallback_blocked_without_explicit_request(self) -> None:
+        dispatch = {
+            'use_fallback_agents': False,
+            'worker_assignment': [{'agent': 'codex', 'count': 1}, {'agent': 'zai', 'count': 1}],
+        }
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        agents = [w['agent'] for w in result['workers']]
+        self.assertNotIn('zai', agents)
+
+    def test_auto_policy_allows_without_explicit_flag(self) -> None:
+        settings = dict(self.settings)
+        settings['fallbackWorkerPolicy'] = 'auto'
+        dispatch = {
+            'worker_assignment': [{'agent': 'codex', 'count': 1}, {'agent': 'zai', 'count': 1}],
+        }
+        result = self.resolve(self.cfg, settings, dispatch)
+        agents = [w['agent'] for w in result['workers']]
+        self.assertIn('zai', agents)
+
+    def test_no_dynamic_request_uses_static_pool(self) -> None:
+        dispatch = {'goal': 'test', 'coder_prompt': 'test'}
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        self.assertEqual(len(result['workers']), 1)
+        self.assertEqual(result['workers'][0]['agent'], 'codex')
+
+    def test_requested_verifiers_stored(self) -> None:
+        dispatch = {'requested_workers': 2, 'requested_verifiers': 3}
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        self.assertEqual(result.get('requestedVerifiers'), 3)
+
+    def test_worker_ids_sequential(self) -> None:
+        dispatch = {'requested_workers': 3}
+        result = self.resolve(self.cfg, self.settings, dispatch)
+        ids = [w['id'] for w in result['workers']]
+        self.assertEqual(ids, ['coder-1', 'coder-2', 'coder-3'])
 
 
 if __name__ == '__main__':

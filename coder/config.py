@@ -2,10 +2,42 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Regex patterns for secret scrubbing in log output
+_SECRET_PATTERNS = [
+    # API keys (various formats: sk-..., key-..., Bearer ...)
+    re.compile(r'((?:sk|key|api[_-]?key|token|bearer|secret)["\s:=]+)([a-zA-Z0-9_\-]{20,})', re.IGNORECASE),
+    # URLs with embedded credentials (https://user:token@host)
+    re.compile(r'(https?://[^:]+:)([a-zA-Z0-9_\-]{8,})(@)'),
+    # Fernet keys (base64, 44 chars)
+    re.compile(r'([a-zA-Z0-9_\-]{43}=)'),
+    # Generic long hex tokens (32+ chars)
+    re.compile(r'(?<![a-fA-F0-9])([a-fA-F0-9]{32,})(?![a-fA-F0-9])'),
+]
+
+_SCRUB_REPLACEMENT = '***REDACTED***'
+
+
+def scrub_secrets(text: str) -> str:
+    """Remove API keys, tokens, and other secrets from log text."""
+    if not text:
+        return text
+    result = text
+    # URL credentials: https://user:TOKEN@host -> https://user:***@host
+    result = re.sub(r'(https?://[^:]+:)[a-zA-Z0-9_\-]{8,}(@)', rf'\1{_SCRUB_REPLACEMENT}\2', result)
+    # Key-value patterns: key=VALUE, token: VALUE, etc.
+    result = re.sub(
+        r'((?:key|token|secret|password|credential|api_key|apikey|auth)["\s]*[:=]\s*["\']?)([a-zA-Z0-9_\-/.]{16,})',
+        rf'\1{_SCRUB_REPLACEMENT}',
+        result,
+        flags=re.IGNORECASE,
+    )
+    return result
 
 from .provider_matrix import (
     AGENT_CATALOG,
@@ -246,21 +278,24 @@ def append_log(line: str, level: str = 'INFO', **context) -> None:
     # Check if structured JSON logging is enabled
     cfg = _get_cfg_cached()
 
+    scrubbed_line = scrub_secrets(line)
+
     if cfg.get('structuredLogging') or cfg.get('jsonLogs'):
         # Structured JSON log entry
         entry = {
             'timestamp': datetime.now().isoformat(timespec='milliseconds'),
             'level': level,
-            'message': line.rstrip(),
+            'message': scrubbed_line.rstrip(),
         }
         if context:
-            entry['context'] = context
+            scrubbed_context = {k: scrub_secrets(str(v)) if isinstance(v, str) else v for k, v in context.items()}
+            entry['context'] = scrubbed_context
         with LOG.open('a', encoding='utf-8') as f:
             f.write(json.dumps(entry, ensure_ascii=False) + '\n')
     else:
         # Legacy plain text format
         with LOG.open('a', encoding='utf-8') as f:
-            f.write(line.rstrip() + '\n')
+            f.write(scrubbed_line.rstrip() + '\n')
 
 
 def set_state(st: dict) -> None:

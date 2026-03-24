@@ -100,6 +100,6 @@ def extract_json(text: str) -> dict | None:
         for variant in variants:
             try:
                 return json.loads(variant)
-            except Exception:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 continue
     return None

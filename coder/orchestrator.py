@@ -93,6 +93,18 @@ from .release import APP_VERSION
 from .scaffold import create_project_tree
 from .ui import print_header, print_agent_table, print_kv, tail_lines, HAS_RICH
 
+from .defaults import (
+    CLEANUP_GRACE_PERIOD_SECONDS,
+    INLINE_AUTO_RECOVERY_LIMIT,
+    PROTOCOL_ROTATE_BYTES as _DEFAULT_PROTOCOL_ROTATE_BYTES,
+    RECOVERY_HISTORY_LIMIT,
+    RESUME_CHECKPOINT_LIMIT,
+    WATCHDOG_GRACE_SECONDS as _DEFAULT_WATCHDOG_GRACE,
+    WATCHDOG_SLOW_MIN_SECONDS as _DEFAULT_WATCHDOG_SLOW_MIN,
+    WATCHDOG_SLOW_RATIO as _DEFAULT_WATCHDOG_SLOW_RATIO,
+    WATCHDOG_STARTING_SECONDS as _DEFAULT_WATCHDOG_STARTING,
+)
+
 BOSS_SESSION = 'coder-boss'
 CODER_HOME = Path.home() / '.coder'
 SECRETS_FILE = CODER_HOME / 'secrets.env'
@@ -104,16 +116,20 @@ RECOVERY_HISTORY_FILE = 'recovery_history.json'
 PAUSE_REQUEST_FILE = 'pause_request.json'
 RUNS_DIR = 'runs'
 PROTOCOL_BASE = 'Projekt-Plan'
-PROTOCOL_ROTATE_BYTES = 1_000_000
-WATCHDOG_GRACE_SECONDS = 30
-WATCHDOG_STARTING_SECONDS = 3
-WATCHDOG_SLOW_RATIO = 0.6
-WATCHDOG_SLOW_MIN_SECONDS = 20
+PROTOCOL_ROTATE_BYTES = _DEFAULT_PROTOCOL_ROTATE_BYTES
 WARMUP_DIRNAME = 'agent-handshakes'
 WARMUP_MAX_ATTEMPTS = 3
-RECOVERY_HISTORY_LIMIT = 60
-RESUME_CHECKPOINT_LIMIT = 60
-INLINE_AUTO_RECOVERY_LIMIT = 1
+
+
+def _watchdog_config(cfg: dict | None = None) -> dict:
+    """Return watchdog timing config, reading overrides from config.json."""
+    w = (cfg or {}).get('watchdog') or {}
+    return {
+        'grace': int(w.get('graceSeconds') or _DEFAULT_WATCHDOG_GRACE),
+        'starting': int(w.get('startingSeconds') or _DEFAULT_WATCHDOG_STARTING),
+        'slowRatio': float(w.get('slowRatio') or _DEFAULT_WATCHDOG_SLOW_RATIO),
+        'slowMin': int(w.get('slowMinSeconds') or _DEFAULT_WATCHDOG_SLOW_MIN),
+    }
 
 
 def ts() -> str:
@@ -1636,9 +1652,10 @@ def watchdog_end(project_root: Path, actor: str, phase: str, status: str, detail
     watchdog_mark(project_root, actor, phase, status, detail=detail)
 
 
-def watchdog_snapshot(project_root: Path) -> dict:
+def watchdog_snapshot(project_root: Path, cfg: dict | None = None) -> dict:
     data = load_watchdog(project_root)
     now = datetime.now()
+    _wc = _watchdog_config(cfg)
     actors_out: dict[str, dict] = {}
     active: list[str] = []
     stuck: list[str] = []
@@ -1650,9 +1667,9 @@ def watchdog_snapshot(project_root: Path) -> dict:
         age = max(0, int((now - heartbeat).total_seconds())) if heartbeat else 0
         timeout_s = int(raw.get('timeoutSec') or 0)
         active_status = status in ('running', 'recovering', 'dispatch', 'warmup', 'starting', 'slow')
-        stale = active_status and timeout_s > 0 and age > timeout_s + WATCHDOG_GRACE_SECONDS
-        starting_now = active_status and age <= WATCHDOG_STARTING_SECONDS
-        slow_threshold = max(WATCHDOG_SLOW_MIN_SECONDS, int(timeout_s * WATCHDOG_SLOW_RATIO)) if timeout_s > 0 else 0
+        stale = active_status and timeout_s > 0 and age > timeout_s + _wc['grace']
+        starting_now = active_status and age <= _wc['starting']
+        slow_threshold = max(_wc['slowMin'], int(timeout_s * _wc['slowRatio'])) if timeout_s > 0 else 0
         slow_now = active_status and not stale and not starting_now and timeout_s > 0 and age >= slow_threshold
         item = dict(raw)
         item['ageSec'] = age
