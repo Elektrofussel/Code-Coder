@@ -1966,7 +1966,25 @@ def _start_benchmark(mode: str = 'quick') -> tuple[str, int | None]:
 
 
 def _prompt_parallel_run(live: Any, fd: int, old: list[Any]) -> tuple[bool, int, str, bool]:
+    cfg = load_cfg()
+    parallel = dict(cfg.get('parallel') or {})
+    dynamic = bool(parallel.get('bossDynamicScaling'))
     default_enabled, default_max, default_workers = _parallel_defaults()
+
+    if dynamic and default_enabled:
+        # Dynamic scaling active - Boss decides workers, just confirm and ask dry-run
+        max_limit = int(parallel.get('maxWorkersLimit') or default_max or 6)
+        fallback_info = ''
+        if parallel.get('allowFallbackAsWorker'):
+            fallback_info = f', Fallback={parallel.get("fallbackWorkerPolicy", "explicit")}'
+        _pause_live(live, fd, old)
+        print(f'  Parallel: dynamisch, max {max_limit} Worker{fallback_info}')
+        _resume_live(live, fd)
+        raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
+        dry_run = raw_dry in ('y', 'yes', 'j', 'ja', '1', 'true')
+        return True, 0, '', dry_run
+
+    # Static mode or parallel not yet configured - ask everything
     raw = _prompt_line(live, fd, old, 'Parallelmodus [y/n]', 'y' if default_enabled else 'n').strip().lower()
     enabled = raw in ('y', 'yes', 'j', 'ja', '1', 'true')
     if not enabled:
@@ -1977,7 +1995,6 @@ def _prompt_parallel_run(live: Any, fd: int, old: list[Any]) -> tuple[bool, int,
         max_parallel = max(1, int(raw_max))
     except Exception:
         max_parallel = max(1, default_max or 1)
-    # Prompt for dry-run mode
     raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
     dry_run = raw_dry in ('y', 'yes', 'j', 'ja', '1', 'true')
     return True, max_parallel, workers, dry_run
@@ -2604,7 +2621,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     last_action='benchmark quick'; last_rc=0 if rc is None else rc
                     toast_msg = 'Benchmark quick requested'; toast_ts = time.time()
                 elif ch == 'O':
-                    # Parallel Code Run - quick start with defaults
+                    # Parallel Code Run
                     raw = _prompt_line(live, fd, old, 'Max loops', '1')
                     try:
                         loops = max(1, int(raw))
@@ -2619,7 +2636,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     else:
                         status_msg, rc = _start_code_run(loops, parallel_enabled=True, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
                         last_action='parallel run'; last_rc=0 if rc is None else rc
-                        toast_msg = f'Parallel run (loops={loops}, workers={workers})'; toast_ts = time.time()
+                        _p = dict(load_cfg().get('parallel') or {})
+                        _mode = 'dynamisch' if _p.get('bossDynamicScaling') else f'{max_parallel}W'
+                        toast_msg = f'Parallel run (loops={loops}, {_mode})'; toast_ts = time.time()
                 elif ch == 'F':
                     status_msg, rc = _start_benchmark('full')
                     last_action='benchmark full'; last_rc=0 if rc is None else rc
