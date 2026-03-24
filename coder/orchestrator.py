@@ -2041,6 +2041,9 @@ def run(
 
     if req_path.exists():
         expected_root = req_path.parent.resolve()
+        # Strip .coder if the project file lives inside the state directory
+        if expected_root.name == '.coder':
+            expected_root = expected_root.parent
         if expected_root != project_root:
             project_root = expected_root
             cfg['lastProjectRoot'] = str(project_root)
