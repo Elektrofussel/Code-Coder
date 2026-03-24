@@ -1242,6 +1242,7 @@ def run_coder_with_fallback(
     dispatch: dict | None = None,
     open_items: list[str] | None = None,
     warmup_profiles: dict[str, dict] | None = None,
+    allow_fallback: bool = True,
 ) -> tuple[str, dict | None, str]:
     primary_name = cfg['roles']['coder']
     fallback_name = coder_fallback_name(cfg)
@@ -1249,7 +1250,7 @@ def run_coder_with_fallback(
     primary_cap = 300 if primary_name == 'zai' else None
     primary_timeout = warmup_timeout_hint(warmup_profiles, 'coder', primary_default, cap=primary_cap)
     attempts: list[tuple[str, AgentSpec, int]] = [(primary_name, agent_from_name(cfg, primary_name), primary_timeout)]
-    if fallback_name:
+    if fallback_name and allow_fallback:
         fallback_default = 180 if fallback_name == 'zai' else 1800
         fallback_cap = 300 if fallback_name == 'zai' else None
         fallback_timeout = warmup_timeout_hint(warmup_profiles, 'coder_fallback', fallback_default, cap=fallback_cap)
@@ -2321,6 +2322,7 @@ def run(
                         dispatch=dispatch_json,
                         open_items=open_items,
                         warmup_profiles=warmup_profiles,
+                        allow_fallback=not effective_parallel_settings.get('allowFallbackAsWorker', False),
                     )
                     if not isinstance(coder_json, dict):
                         coder_json = build_coder_failure_result(i, coder_raw)
