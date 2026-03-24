@@ -1055,7 +1055,7 @@ def _help_panel(compact: bool = False) -> Panel:
     txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
-    txt.append('- d doctor  s status  G git menu  z agent-status  Z dashboard  V version\n')
+    txt.append('- d doctor  s status  G git menu  z agent-status  A agents menu  Z dashboard  V version\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch, History und Clone+Workspace\n')
@@ -1072,7 +1072,7 @@ def _footer(status_msg: str, theme: str, mode: str = 'wide') -> Panel:
         line.append('[g]setup [i]init [w]code [O]parallel [W]warmup [d]doctor [G]git [z]agent [V]ver', style='bold')
         line.append('\n[P]pause [E]recover [e]resume [a]attach [x]stop [t]theme [v]view [p/tab]page [q]quit', style='dim')
     else:
-        line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [Z]dash [V]ver', style='bold')
+        line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [A]gents [Z]dash [V]ver', style='bold')
         line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
     # Support tier indicator in footer
     try:
@@ -1827,6 +1827,70 @@ def _git_menu(live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[s
         _resume_live(live, fd)
 
 
+def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
+    """Interactive agents management menu - no re-auth required."""
+    _pause_live(live, fd, old)
+    try:
+        print('\n== Agents Menu ==\n')
+        print('1. Agents auflisten (--list)')
+        print('2. Rollen/Modelle interaktiv aendern (--wizard)')
+        print('3. Einzelne Rolle setzen (--set-role ROLE=AGENT)')
+        print('4. Einzelnes Modell setzen (--set-model AGENT=MODEL)')
+        print('5. Config als JSON exportieren (--json)')
+        print()
+        choice = input('Auswahl [1-5, Enter=abbrechen]: ').strip()
+        if not choice:
+            return ('agents menu abgebrochen', 0)
+
+        if choice == '1':
+            rc, out = _run_capture(
+                ['python3', '-m', 'coder.orchestrator', 'agents', '--list'],
+                _repo_root()
+            )
+            print(out)
+            msg = 'agents list'
+        elif choice == '2':
+            msg, rc = _run_interactive(
+                live, fd, old,
+                ['python3', '-m', 'coder.orchestrator', 'agents', '--wizard'],
+                cwd=_repo_root(), title='Agents Wizard'
+            )
+        elif choice == '3':
+            role_hint = input('Rolle=Agent (z.B. coder=zai, verifier=minimax): ').strip()
+            if not role_hint:
+                return ('agents: keine Aenderung', 0)
+            rc, out = _run_capture(
+                ['python3', '-m', 'coder.orchestrator', 'agents', '--set-role', role_hint],
+                _repo_root()
+            )
+            print(out)
+            msg = f'agents set-role {role_hint}'
+        elif choice == '4':
+            model_hint = input('Agent=Model (z.B. minimax=MiniMax-M2.5): ').strip()
+            if not model_hint:
+                return ('agents: keine Aenderung', 0)
+            rc, out = _run_capture(
+                ['python3', '-m', 'coder.orchestrator', 'agents', '--set-model', model_hint],
+                _repo_root()
+            )
+            print(out)
+            msg = f'agents set-model {model_hint}'
+        elif choice == '5':
+            rc, out = _run_capture(
+                ['python3', '-m', 'coder.orchestrator', 'agents', '--json'],
+                _repo_root()
+            )
+            print(out)
+            msg = 'agents json export'
+        else:
+            return ('agents menu: ungueltige Auswahl', 1)
+
+        _wait_return()
+        return (msg, rc)
+    finally:
+        _resume_live(live, fd)
+
+
 def _run_git_action(live: Any, fd: int, old: list[Any], project_root: Path, action: str) -> tuple[str, int]:
     _pause_live(live, fd, old)
     try:
@@ -1869,9 +1933,10 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('[y] retry actor  [l] restart loop\n')
     txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
     txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
-    txt.append('[d] doctor        [s] status        [G] git menu\n')
+    txt.append('[d] doctor        [s] status        [G] git menu        [A] agents menu\n')
     txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
     txt.append('git: setup / status / pull / commit / push / branch / history / clone\n', style='dim')
+    txt.append('agents: list / set-role / set-model / wizard\n', style='dim')
     txt.append('parallel: per [w]/[W]/[R] Dialog oder `code ... parallel ...` via palette\n', style='dim')
     txt.append('dry-run: `--dry-run` CLI-Flag oder `dry-run` in Palette hinzufuegen\n', style='dim')
     txt.append('benchmark: quick / full / json via palette', style='dim')
@@ -2756,6 +2821,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                 elif ch == 'G':
                     status_msg, rc = _git_menu(live, fd, old, _current_project_root())
                     last_action='git menu'; last_rc=rc
+                elif ch == 'A':
+                    status_msg, rc = _agents_menu(live, fd, old)
+                    last_action='agents menu'; last_rc=rc
                 elif ch == 'z':
                     raw = _prompt_line(live, fd, old, 'Agent [boss|coder|verifier]', 'all')
                     if raw.strip():
