@@ -819,9 +819,9 @@ def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_za
 
 def _role_choices(agents: dict) -> tuple[list[str], list[str], list[str]]:
     names = _ordered_agent_names(set(agents.keys()))
-    boss_choices = agents_for_role(names, 'boss')
-    coder_choices = agents_for_role(names, 'coder')
-    verifier_choices = agents_for_role(names, 'verifier')
+    boss_choices = agents_for_role(names, 'boss', agents)
+    coder_choices = agents_for_role(names, 'coder', agents)
+    verifier_choices = agents_for_role(names, 'verifier', agents)
     return boss_choices, coder_choices, verifier_choices
 
 
@@ -837,8 +837,6 @@ def _validate_roles(roles: dict, agents: dict) -> str | None:
         return f"Coder muss einer aus {coder_choices} sein."
     if verifier not in verifier_choices:
         return f"Verifier muss einer aus {verifier_choices} sein."
-    if boss == coder == verifier:
-        return 'Boss, Coder und Verifier dürfen nicht alle identisch sein.'
     return None
 
 
@@ -859,11 +857,11 @@ def _support_profile_rows(roles: dict, fallback: str) -> list[tuple[str, str]]:
 def _choose_roles(agents: dict, current_roles: dict) -> dict:
     boss_choices, coder_choices, verifier_choices = _role_choices(agents)
     if not boss_choices:
-        raise SystemExit('Mindestens claude oder codex muss für die Boss-Rolle aktiv sein.')
+        raise SystemExit('Kein Agent ist aktuell fuer die Boss-Rolle freigegeben.')
     if not coder_choices:
-        raise SystemExit('Mindestens codex, claude oder zai muss für die Coder-Rolle aktiv sein.')
+        raise SystemExit('Kein Agent ist aktuell fuer die Coder-Rolle freigegeben.')
     if not verifier_choices:
-        raise SystemExit('Mindestens minimax oder claude muss für die Verifier-Rolle aktiv sein.')
+        raise SystemExit('Kein Agent ist aktuell fuer die Verifier-Rolle freigegeben.')
 
     defaults = {
         'boss': _choice_default(boss_choices, current_roles.get('boss', ''), 'claude' if 'claude' in boss_choices else boss_choices[0]),
@@ -1576,16 +1574,19 @@ def run_uninstall_wizard() -> None:
 
 
 def _format_agent_row(name: str, entry: dict, roles: dict) -> tuple[str, str, str, str]:
-    """Return (name, role, model, status) for display."""
-    role = '-'
-    for r, a in roles.items():
-        if a == name:
-            role = r
-            break
+    """Return (name, active_roles, model, status) for display."""
+    active_roles = [r for r, a in roles.items() if a == name]
+    role = ', '.join(active_roles) if active_roles else '-'
     model = entry.get('model', '-') or '-'
     cmd = entry.get('cmd', '-')
     available = 'yes' if cmd and shutil.which(cmd) else 'NO'
     return name, role, model, available
+
+
+def _allowed_roles_for_agent(name: str, agents: dict) -> list[str]:
+    from .provider_matrix import configured_agent_roles
+
+    return list(configured_agent_roles(name, agents))
 
 
 def _print_agents_table(agents: dict, roles: dict) -> None:
@@ -1596,38 +1597,38 @@ def _print_agents_table(agents: dict, roles: dict) -> None:
         console = Console()
         table = Table(title="Eingerichtete Agents")
         table.add_column("Agent", style="cyan")
-        table.add_column("Rolle", style="magenta")
+        table.add_column("Aktive Rollen", style="magenta")
+        table.add_column("Erlaubte Rollen", style="blue")
         table.add_column("Model", style="green")
         table.add_column("CLI", style="yellow")
         table.add_column("Verfuegbar", style="red" if False else "green")
 
         for name in sorted(agents.keys()):
             entry = agents[name]
-            role_val, model_val, avail_val = '-', '-', '?'
-            role_val = '-'
-            for r, a in roles.items():
-                if a == name:
-                    role_val = r
-                    break
+            active_roles = [r for r, a in roles.items() if a == name]
+            role_val = ', '.join(active_roles) if active_roles else '-'
+            allowed_roles = ', '.join(_allowed_roles_for_agent(name, agents)) or '-'
             model_val = entry.get('model', '-') or '-'
             cmd = entry.get('cmd', '')
             avail_val = 'yes' if (cmd and shutil.which(cmd)) else 'NO'
             style = "green" if avail_val == 'yes' else "red"
-            table.add_row(name, role_val, model_val, cmd or '-', f"[{style}]{avail_val}[/{style}]")
+            table.add_row(name, role_val, allowed_roles, model_val, cmd or '-', f"[{style}]{avail_val}[/{style}]")
 
         console.print(table)
     except ImportError:
         # Fallback: plain text
         print("\nEingerichtete Agents:")
-        print(f"  {'Agent':<12} {'Rolle':<10} {'Model':<25} {'CLI':<15} {'Verfuegbar'}")
-        print("  " + "-" * 70)
+        print(f"  {'Agent':<12} {'Aktiv':<18} {'Erlaubt':<22} {'Model':<25} {'CLI':<15} {'Verfuegbar'}")
+        print("  " + "-" * 105)
         for name in sorted(agents.keys()):
             entry = agents[name]
-            role_val = next((r for r, a in roles.items() if a == name), '-')
+            active_roles = [r for r, a in roles.items() if a == name]
+            role_val = ', '.join(active_roles) if active_roles else '-'
+            allowed_roles = ', '.join(_allowed_roles_for_agent(name, agents)) or '-'
             model_val = entry.get('model', '-') or '-'
             cmd = entry.get('cmd', '-')
             avail_val = 'yes' if (cmd and shutil.which(cmd)) else 'NO'
-            print(f"  {name:<12} {role_val:<10} {model_val:<25} {cmd or '-':<15} {avail_val}")
+            print(f"  {name:<12} {role_val:<18} {allowed_roles:<22} {model_val:<25} {cmd or '-':<15} {avail_val}")
 
 
 def run_agents_wizard(
@@ -1666,7 +1667,8 @@ def run_agents_wizard(
             output['agents'][name] = {
                 'cmd': entry.get('cmd', ''),
                 'model': entry.get('model', ''),
-                'role': next((r for r, a in roles.items() if a == name), ''),
+                'active_roles': [r for r, a in roles.items() if a == name],
+                'allowed_roles': _allowed_roles_for_agent(name, agents),
             }
         print(json.dumps(output, indent=2, ensure_ascii=False))
         return
@@ -1698,7 +1700,7 @@ def run_agents_wizard(
                 continue
             # Validate agent can do this role
             available = list(agents.keys())
-            choices = agents_for_role(available, role_key)
+            choices = agents_for_role(available, role_key, agents)
             if agent_name not in choices:
                 errors.append(f"  {agent_name}: Kann nicht {role_key} sein ({', '.join(choices) or 'keine'})")
                 continue
@@ -1755,11 +1757,26 @@ def run_agents_wizard(
         _print_agents_table(agents, roles)
         print()
 
+        print("Erlaubte Rollen je Agent aendern:")
+        for name in sorted(agents.keys()):
+            current_allowed = set(_allowed_roles_for_agent(name, agents))
+            print(f"  [{name}] aktuell: {', '.join(sorted(current_allowed)) or '-'}")
+            updated_roles: list[str] = []
+            for role_name, label in (('boss', 'Boss'), ('coder', 'Coder'), ('verifier', 'Verifier')):
+                if ask_yes_no(f"{name}: {label}-Rolle erlauben?", role_name in current_allowed):
+                    updated_roles.append(role_name)
+            agents[name]['allowedRoles'] = updated_roles
+            print(f"    -> erlaubt: {', '.join(updated_roles) or '-'}")
+
         # Role assignment
         print("Rollen ändern:")
-        boss_choices = agents_for_role(sorted(agents.keys()), 'boss')
-        coder_choices = agents_for_role(sorted(agents.keys()), 'coder')
-        verifier_choices = agents_for_role(sorted(agents.keys()), 'verifier')
+        boss_choices = agents_for_role(sorted(agents.keys()), 'boss', agents)
+        coder_choices = agents_for_role(sorted(agents.keys()), 'coder', agents)
+        verifier_choices = agents_for_role(sorted(agents.keys()), 'verifier', agents)
+
+        missing = [label for label, choices in (('Boss', boss_choices), ('Coder', coder_choices), ('Verifier', verifier_choices)) if not choices]
+        if missing:
+            raise SystemExit(f"Keine freigegebenen Agents fuer: {', '.join(missing)}")
 
         defaults = {
             'boss': roles.get('boss', ''),

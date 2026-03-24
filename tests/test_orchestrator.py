@@ -190,6 +190,14 @@ class OrchestratorHelpersTest(TestCase):
         agents = {'claude': {}, 'zai': {}, 'minimax': {}}
         self.assertIsNone(role_validation_error(roles, agents))
 
+    def test_role_validation_respects_allowed_roles_override_and_can_reuse_one_agent(self) -> None:
+        roles = {'boss': 'minimax', 'coder': 'zai', 'verifier': 'zai'}
+        agents = {
+            'minimax': {'allowedRoles': ['boss', 'coder', 'verifier']},
+            'zai': {'allowedRoles': ['coder', 'verifier']},
+        }
+        self.assertIsNone(role_validation_error(roles, agents))
+
     def test_runtime_support_profile_marks_stable_path(self) -> None:
         cfg = {
             'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
@@ -199,7 +207,7 @@ class OrchestratorHelpersTest(TestCase):
         self.assertEqual(support['status'], 'stable')
         self.assertEqual(support['label'], 'Stable Path')
 
-    @patch('coder.orchestrator._default_workspace_dir', return_value='/tmp/code-coder-workspace')
+    @patch('coder.orchestrator_defs._default_workspace_dir', return_value='/tmp/code-coder-workspace')
     def test_configured_project_root_uses_workspace_default_instead_of_root(self, default_workspace_mock) -> None:
         project_root = _configured_project_root({}, state={})
 
@@ -308,7 +316,7 @@ line 2",
 
         self.assertFalse(ok)
         self.assertIn('authentication failed', detail)
-        validate_mock.assert_called_once_with('minimax', 'mm-secret')
+        validate_mock.assert_called_once_with('minimax', 'mm-secret', model='MiniMax-M2.7')
         run_agent_mock.assert_not_called()
 
     @patch('coder.orchestrator.run_agent')
@@ -1311,8 +1319,8 @@ line 2",
         self.assertEqual(snap['stuckActors'], [])
         self.assertTrue(snap['actors']['coder']['slow'])
 
-    @patch('coder.orchestrator.get_state')
-    @patch('coder.orchestrator._pid_alive', return_value=False)
+    @patch('coder.orchestrator_recovery.get_state')
+    @patch('coder.orchestrator_recovery._pid_alive', return_value=False)
     def test_supervisor_snapshot_persists_resumeable_state(self, pid_alive_mock, get_state_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1629,7 +1637,7 @@ line 2",
 
         self.assertTrue(lines[0].startswith('- src/focus.py'))
 
-    @patch('coder.orchestrator.run_agent')
+    @patch('coder.orchestrator_warmup.run_agent')
     def test_ensure_warmup_profiles_persists_global_and_workspace_records(self, run_agent_mock) -> None:
         run_agent_mock.side_effect = [
             json.dumps({
@@ -1673,7 +1681,7 @@ line 2",
                     'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1'},
                 },
             }
-            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+            with patch('coder.orchestrator_warmup.global_warmup_dir', return_value=global_dir):
                 records = ensure_warmup_profiles(cfg, root, refresh=True)
                 workspace_record = load_warmup_profile(root, cfg, 'coder')
                 workspace_dir = workspace_warmup_dir(root)
@@ -1688,7 +1696,7 @@ line 2",
         self.assertIn('required_context', summary)
         self.assertEqual(run_agent_mock.call_count, 2)
 
-    @patch('coder.orchestrator.run_agent')
+    @patch('coder.orchestrator_warmup.run_agent')
     def test_ensure_warmup_profiles_retries_on_invalid_answer(self, run_agent_mock) -> None:
         run_agent_mock.side_effect = [
             '{"agent":"codex","role":"coder","ready":false}',
@@ -1733,11 +1741,11 @@ line 2",
                     'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.1'},
                 },
             }
-            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+            with patch('coder.orchestrator_warmup.global_warmup_dir', return_value=global_dir):
                 ensure_warmup_profiles(cfg, root, refresh=True)
         self.assertEqual(run_agent_mock.call_count, 3)
 
-    @patch('coder.orchestrator.run_agent')
+    @patch('coder.orchestrator_warmup.run_agent')
     def test_ensure_warmup_profiles_refresh_falls_back_to_cache_after_timeout(self, run_agent_mock) -> None:
         run_agent_mock.side_effect = RuntimeError('timed out after 120 seconds')
         with tempfile.TemporaryDirectory() as tmp:
@@ -1790,7 +1798,7 @@ line 2",
                     json.dumps(payload, ensure_ascii=False, indent=2),
                     encoding='utf-8',
                 )
-            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+            with patch('coder.orchestrator_warmup.global_warmup_dir', return_value=global_dir):
                 records = ensure_warmup_profiles(cfg, root, refresh=True)
         self.assertEqual(run_agent_mock.call_count, 2)
         self.assertEqual(records['coder']['handshake']['role_understanding'], 'cached')
@@ -1836,7 +1844,7 @@ line 2",
                 },
             }
             (workspace_dir / 'coder__codex.json').write_text(json.dumps(workspace_payload, ensure_ascii=False, indent=2), encoding='utf-8')
-            with patch('coder.orchestrator.global_warmup_dir', return_value=global_dir):
+            with patch('coder.orchestrator_warmup.global_warmup_dir', return_value=global_dir):
                 loaded = load_warmup_profiles(root, cfg)
         self.assertIn('coder', loaded)
 
@@ -1909,10 +1917,10 @@ line 2",
             self.assertEqual(target.name, 'Projekt-Plan-2.md')
             self.assertIn('milestone', (root / 'Projekt-Plan-2.md').read_text(encoding='utf-8'))
 
-    @patch('coder.orchestrator.cleanup_orphan_agent_processes', return_value=[111, 222])
-    @patch('coder.orchestrator._mark_watchdog_terminal')
-    @patch('coder.orchestrator.set_state')
-    @patch('coder.orchestrator._pid_alive', return_value=False)
+    @patch('coder.orchestrator_process.cleanup_orphan_agent_processes', return_value=[111, 222])
+    @patch('coder.orchestrator_process._mark_watchdog_terminal')
+    @patch('coder.config.set_state')
+    @patch('coder.orchestrator_process._pid_alive', return_value=False)
     def test_reconcile_runtime_state_resets_missing_run_pid(
         self,
         pid_alive_mock,
@@ -1922,10 +1930,10 @@ line 2",
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch('coder.orchestrator.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'roles': {'boss': 'claude'}}), patch(
-                'coder.orchestrator.load_cfg',
+            with patch('coder.orchestrator_process.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'roles': {'boss': 'claude'}}), patch(
+                'coder.orchestrator_process.load_cfg',
                 return_value={'workspace': str(root), 'roles': {'boss': 'claude'}},
-            ), patch('coder.orchestrator.load_current_run', return_value={'pid': 999}):
+            ), patch('coder.orchestrator_state.load_current_run', return_value={'pid': 999}):
                 state = reconcile_runtime_state({'workspace': str(root), 'roles': {'boss': 'claude'}}, repair=True)
 
         self.assertEqual(state['status'], 'idle')
@@ -1934,13 +1942,13 @@ line 2",
         cleanup_mock.assert_called_once()
 
     @patch('coder.orchestrator.has_tmux', return_value=False)
-    @patch('coder.orchestrator._mark_watchdog_terminal')
-    @patch('coder.orchestrator.set_state')
-    @patch('coder.orchestrator.cleanup_orphan_agent_processes', return_value=[333])
-    @patch('coder.orchestrator._terminate_pids', return_value=[444])
-    @patch('coder.orchestrator._pid_alive', return_value=True)
-    @patch('coder.orchestrator.get_state', return_value={'status': 'running', 'projectRoot': '/tmp/demo', 'roles': {'boss': 'claude'}, 'runPid': 777})
-    @patch('coder.orchestrator.load_cfg', return_value={'workspace': '/tmp/demo', 'roles': {'boss': 'claude'}})
+    @patch('coder.orchestrator_process._mark_watchdog_terminal')
+    @patch('coder.config.set_state')
+    @patch('coder.orchestrator_process.cleanup_orphan_agent_processes', return_value=[333])
+    @patch('coder.orchestrator_process._terminate_pids', return_value=[444])
+    @patch('coder.orchestrator_process._pid_alive', return_value=True)
+    @patch('coder.orchestrator_process.get_state', return_value={'status': 'running', 'projectRoot': '/tmp/demo', 'roles': {'boss': 'claude'}, 'runPid': 777})
+    @patch('coder.orchestrator_process.load_cfg', return_value={'workspace': '/tmp/demo', 'roles': {'boss': 'claude'}})
     def test_stop_active_run_sets_idle_state(
         self,
         load_cfg_mock,
@@ -1954,7 +1962,7 @@ line 2",
     ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch('coder.orchestrator._collect_descendants', return_value={777, 778}):
+            with patch('coder.orchestrator_process._collect_descendants', return_value={777, 778}):
                 result = stop_active_run(root, stop_boss=True)
 
         self.assertEqual(result['killedPids'], [333, 444])

@@ -1838,7 +1838,7 @@ def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
     try:
         print('\n== Agents Menu ==\n')
         print('1. Agents auflisten (--list)')
-        print('2. Rollen/Modelle interaktiv aendern (--wizard)')
+        print('2. Rollen-Freigaben, Rollen und Modelle interaktiv aendern (--wizard)')
         print('3. Einzelne Rolle setzen (--set-role ROLE=AGENT)')
         print('4. Einzelnes Modell setzen (--set-model AGENT=MODEL)')
         print('5. Config als JSON exportieren (--json)')

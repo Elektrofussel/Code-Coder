@@ -161,9 +161,9 @@ def configured_agents(cfg: dict) -> list[str]:
 
 def role_choices_for_agents(agents: dict) -> tuple[list[str], list[str], list[str]]:
     names = ordered_agent_names(list(agents.keys()))
-    boss_choices = agents_for_role(names, 'boss')
-    coder_choices = agents_for_role(names, 'coder')
-    verifier_choices = agents_for_role(names, 'verifier')
+    boss_choices = agents_for_role(names, 'boss', agents)
+    coder_choices = agents_for_role(names, 'coder', agents)
+    verifier_choices = agents_for_role(names, 'verifier', agents)
     return boss_choices, coder_choices, verifier_choices
 
 
@@ -179,8 +179,6 @@ def role_validation_error(roles: dict, agents: dict) -> str | None:
         return f'invalid role.coder={coder}'
     if verifier not in verifier_choices:
         return f'invalid role.verifier={verifier}'
-    if boss == coder == verifier:
-        return 'all roles identical'
     return None
 
 

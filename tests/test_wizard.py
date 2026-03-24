@@ -45,6 +45,14 @@ class WizardHelpersTest(unittest.TestCase):
         roles = {'boss': 'claude', 'coder': 'codex', 'verifier': 'openrouter'}
         self.assertIsNone(_validate_roles(roles, agents))
 
+    def test_validate_roles_respects_allowed_roles_override_and_allows_same_agent(self) -> None:
+        agents = {
+            'minimax': {'allowedRoles': ['boss', 'coder', 'verifier']},
+            'zai': {'allowedRoles': ['coder', 'verifier']},
+        }
+        roles = {'boss': 'minimax', 'coder': 'minimax', 'verifier': 'minimax'}
+        self.assertIsNone(_validate_roles(roles, agents))
+
     def test_fallback_choices_include_any_other_coder_capability(self) -> None:
         agents = {'claude': {}, 'codex': {}, 'zai': {}, 'openrouter': {}}
         self.assertEqual(_fallback_choices(agents, 'codex'), ['-', 'claude', 'zai', 'openrouter'])

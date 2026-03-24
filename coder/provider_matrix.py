@@ -378,12 +378,33 @@ def agent_capability_flags(name: str) -> dict[str, bool | int]:
     }
 
 
-def agents_for_role(names: list[str] | tuple[str, ...] | set[str], role: str) -> list[str]:
+def configured_agent_roles(name: str, agents: dict | None = None) -> tuple[str, ...]:
+    if agents and name in agents:
+        override = agents[name].get('allowedRoles')
+        if override is not None:
+            if isinstance(override, str):
+                override = [part.strip() for part in override.split(',')]
+            normalized = []
+            for item in override:
+                role_name = str(item or '').strip().lower()
+                if role_name in ('boss', 'coder', 'verifier', 'fallback') and role_name not in normalized:
+                    normalized.append(role_name)
+            return tuple(normalized)
+    return agent_capabilities(name)
+
+
+def agents_for_role(names: list[str] | tuple[str, ...] | set[str], role: str, agents: dict | None = None) -> list[str]:
     candidates = []
     for name in names:
         if name not in AGENT_CATALOG:
             continue
-        if agent_meets_role_requirements(name, role) or role in agent_capabilities(name):
+        allowed_roles = configured_agent_roles(name, agents)
+        if role in allowed_roles:
+            candidates.append(name)
+            continue
+        if agents and name in agents and agents[name].get('allowedRoles') is not None:
+            continue
+        if agent_meets_role_requirements(name, role):
             candidates.append(name)
     return candidates
 
