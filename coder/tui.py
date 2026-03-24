@@ -1066,10 +1066,10 @@ def _help_panel(compact: bool = False) -> Panel:
 def _footer(status_msg: str, theme: str, mode: str = 'wide') -> Panel:
     line = Text()
     if mode == 'compact':
-        line.append('[w]code [O]parallel [d]doctor [G]git [B]bench [a]attach [x]stop', style='bold')
+        line.append('[w]code [O]parallel [A]gents [d]doctor [G]git [B]bench [a]attach [x]stop', style='bold')
         line.append('\n[p/tab]page [1-3/0]focus [h]help [t]theme [q]quit', style='dim')
     elif mode == 'medium':
-        line.append('[g]setup [i]init [w]code [O]parallel [W]warmup [d]doctor [G]git [z]agent [V]ver', style='bold')
+        line.append('[g]setup [i]init [w]code [O]parallel [A]gents [W]warmup [d]doctor [G]git [z]agent [V]ver', style='bold')
         line.append('\n[P]pause [E]recover [e]resume [a]attach [x]stop [t]theme [v]view [p/tab]page [q]quit', style='dim')
     else:
         line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [A]gents [Z]dash [V]ver', style='bold')

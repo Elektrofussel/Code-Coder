@@ -41,6 +41,7 @@ HELP_TEXT = """[bold cyan]AI Control Center 2.0 - Tastenkürzel[/bold cyan]
 [yellow]Aktionen:[/yellow]
   [cyan]s[/cyan]     Setup-Wizard starten
   [cyan]d[/cyan]     coder doctor ausfuehren
+  [cyan]a[/cyan]     Agents-Verwaltung (Rollen/Modelle)
   [cyan]h/?[/cyan]   Hilfe ein-/ausblenden
   [cyan]q[/cyan]     Beenden
 """
@@ -49,7 +50,7 @@ COMPACT_HELP_TEXT = """[bold cyan]AI Control Center 2.0[/bold cyan]
 
 [yellow]Kurzbefehle:[/yellow]
   [cyan]1-7[/cyan] Seite  [cyan]p/Tab[/cyan] weiter  [cyan]r[/cyan] refresh
-  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]h[/cyan] hilfe  [cyan]q[/cyan] quit
+  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]a[/cyan] agents  [cyan]h[/cyan] hilfe  [cyan]q[/cyan] quit
 """
 
 
@@ -1013,6 +1014,9 @@ def run_control_center_tui() -> None:
             elif key == "d":
                 action = "doctor"
                 break
+            elif key == "a":
+                action = "agents"
+                break
 
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
@@ -1022,6 +1026,10 @@ def run_control_center_tui() -> None:
         run_interactive_setup_wizard()
     elif action == "doctor":
         _run_doctor_from_admin_tui(console)
+        run_control_center_tui()
+    elif action == "agents":
+        from ..wizard import run_agents_wizard
+        run_agents_wizard(wizard=True)
         run_control_center_tui()
 
 
