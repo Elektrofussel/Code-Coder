@@ -1575,6 +1575,252 @@ def run_uninstall_wizard() -> None:
 
 
 
+def _format_agent_row(name: str, entry: dict, roles: dict) -> tuple[str, str, str, str]:
+    """Return (name, role, model, status) for display."""
+    role = '-'
+    for r, a in roles.items():
+        if a == name:
+            role = r
+            break
+    model = entry.get('model', '-') or '-'
+    cmd = entry.get('cmd', '-')
+    available = 'yes' if cmd and shutil.which(cmd) else 'NO'
+    return name, role, model, available
+
+
+def _print_agents_table(agents: dict, roles: dict) -> None:
+    """Print a formatted table of agents and their config."""
+    try:
+        from rich.console import Console
+        from rich.table import Table
+        console = Console()
+        table = Table(title="Eingerichtete Agents")
+        table.add_column("Agent", style="cyan")
+        table.add_column("Rolle", style="magenta")
+        table.add_column("Model", style="green")
+        table.add_column("CLI", style="yellow")
+        table.add_column("Verfuegbar", style="red" if False else "green")
+
+        for name in sorted(agents.keys()):
+            entry = agents[name]
+            role_val, model_val, avail_val = '-', '-', '?'
+            role_val = '-'
+            for r, a in roles.items():
+                if a == name:
+                    role_val = r
+                    break
+            model_val = entry.get('model', '-') or '-'
+            cmd = entry.get('cmd', '')
+            avail_val = 'yes' if (cmd and shutil.which(cmd)) else 'NO'
+            style = "green" if avail_val == 'yes' else "red"
+            table.add_row(name, role_val, model_val, cmd or '-', f"[{style}]{avail_val}[/{style}]")
+
+        console.print(table)
+    except ImportError:
+        # Fallback: plain text
+        print("\nEingerichtete Agents:")
+        print(f"  {'Agent':<12} {'Rolle':<10} {'Model':<25} {'CLI':<15} {'Verfuegbar'}")
+        print("  " + "-" * 70)
+        for name in sorted(agents.keys()):
+            entry = agents[name]
+            role_val = next((r for r, a in roles.items() if a == name), '-')
+            model_val = entry.get('model', '-') or '-'
+            cmd = entry.get('cmd', '-')
+            avail_val = 'yes' if (cmd and shutil.which(cmd)) else 'NO'
+            print(f"  {name:<12} {role_val:<10} {model_val:<25} {cmd or '-':<15} {avail_val}")
+
+
+def run_agents_wizard(
+    wizard: bool = False,
+    list_agents: bool = False,
+    set_roles: list[str] | None = None,
+    set_models: list[str] | None = None,
+    as_json: bool = False,
+) -> None:
+    """Manage agents, roles and models without re-authentication.
+
+    Args:
+        wizard: Run interactive wizard.
+        list_agents: Show agents table and exit.
+        set_roles: Non-interactive role changes, e.g. ['coder=zai', 'verifier=claude'].
+        set_models: Non-interactive model changes, e.g. ['minimax=MiniMax-M2.5'].
+        as_json: Output config as JSON.
+    """
+    from .config import load_cfg, save_cfg
+    from .provider_matrix import AGENT_CATALOG, agents_for_role
+
+    cfg = load_cfg()
+    agents = cfg.get('agents', {})
+    roles = cfg.get('roles', {})
+    fallbacks = cfg.get('fallbacks', {})
+
+    # --json: dump current config and exit
+    if as_json:
+        import json
+        output = {
+            'agents': {},
+            'roles': dict(roles),
+            'fallbacks': dict(fallbacks),
+        }
+        for name, entry in agents.items():
+            output['agents'][name] = {
+                'cmd': entry.get('cmd', ''),
+                'model': entry.get('model', ''),
+                'role': next((r for r, a in roles.items() if a == name), ''),
+            }
+        print(json.dumps(output, indent=2, ensure_ascii=False))
+        return
+
+    # --list: show table and exit
+    if list_agents and not wizard:
+        _print_agents_table(agents, roles)
+        print()
+        print("Rollen: boss, coder, verifier")
+        print("Fallouts: coder_fallback =" , fallbacks.get('coder', '-'))
+        return
+
+    # Non-interactive --set-role changes
+    if set_roles:
+        role_map = {'boss': 'boss', 'coder': 'coder', 'verifier': 'verifier'}
+        errors = []
+        for spec in set_roles:
+            if '=' not in spec:
+                errors.append(f"  {spec}: Muss ROLE=AGENT sein (z.B. coder=zai)")
+                continue
+            role_key, agent_name = spec.split('=', 1)
+            role_key = role_key.strip().lower()
+            agent_name = agent_name.strip().lower()
+            if role_key not in role_map:
+                errors.append(f"  {role_key}: Ungültige Rolle (boss/coder/verifier)")
+                continue
+            if agent_name not in agents:
+                errors.append(f"  {agent_name}: Agent nicht in config (verfügbar: {', '.join(sorted(agents.keys()))})")
+                continue
+            # Validate agent can do this role
+            available = list(agents.keys())
+            choices = agents_for_role(available, role_key)
+            if agent_name not in choices:
+                errors.append(f"  {agent_name}: Kann nicht {role_key} sein ({', '.join(choices) or 'keine'})")
+                continue
+            roles[role_key] = agent_name
+
+        if errors:
+            print("Fehler bei --set-role:")
+            for e in errors:
+                print(e)
+            raise SystemExit(1)
+
+        cfg['roles'] = roles
+        save_cfg(cfg)
+        print("Rollen aktualisiert:")
+        for r, a in roles.items():
+            print(f"  {r} = {a}")
+        _print_agents_table(agents, roles)
+        return
+
+    # Non-interactive --set-model changes
+    if set_models:
+        errors = []
+        for spec in set_models:
+            if '=' not in spec:
+                errors.append(f"  {spec}: Muss AGENT=MODEL sein (z.B. minimax=MiniMax-M2.5)")
+                continue
+            agent_name, model = spec.split('=', 1)
+            agent_name = agent_name.strip().lower()
+            model = model.strip()
+            if agent_name not in agents:
+                errors.append(f"  {agent_name}: Agent nicht in config (verfügbar: {', '.join(sorted(agents.keys()))})")
+                continue
+            agents[agent_name]['model'] = model
+
+        if errors:
+            print("Fehler bei --set-model:")
+            for e in errors:
+                print(e)
+            raise SystemExit(1)
+
+        cfg['agents'] = agents
+        save_cfg(cfg)
+        print("Modelle aktualisiert:")
+        for name, entry in agents.items():
+            if entry.get('model'):
+                print(f"  {name} = {entry['model']}")
+        _print_agents_table(agents, roles)
+        return
+
+    # --wizard: interactive management
+    if wizard:
+        print("\n=== Agent-Verwaltung (ohne Re-Auth) ===")
+        print(f"Aktuelle Konfiguration:")
+        _print_agents_table(agents, roles)
+        print()
+
+        # Role assignment
+        print("Rollen ändern:")
+        boss_choices = agents_for_role(sorted(agents.keys()), 'boss')
+        coder_choices = agents_for_role(sorted(agents.keys()), 'coder')
+        verifier_choices = agents_for_role(sorted(agents.keys()), 'verifier')
+
+        defaults = {
+            'boss': roles.get('boss', ''),
+            'coder': roles.get('coder', ''),
+            'verifier': roles.get('verifier', ''),
+        }
+        if boss_choices:
+            roles['boss'] = choose('Boss', boss_choices, defaults.get('boss', ''))
+        if coder_choices:
+            roles['coder'] = choose('Coder', coder_choices, defaults.get('coder', ''))
+        if verifier_choices:
+            roles['verifier'] = choose('Verifier', verifier_choices, defaults.get('verifier', ''))
+
+        # Model changes per agent
+        print("\nModelle ändern (Enter = keine Änderung):")
+        for name in sorted(agents.keys()):
+            entry = agents[name]
+            catalog_entry = AGENT_CATALOG.get(name)
+            current_model = entry.get('model', '') or (catalog_entry.default_model if catalog_entry else '')
+            if catalog_entry and catalog_entry.selectable_models:
+                options = list(catalog_entry.selectable_models)
+                default = current_model if current_model in options else (options[0] if options else '')
+                print(f"  [{name}] Aktuelles Model: {current_model or '-'}")
+                new_model = choose(f"Model für {name}", options, default)
+                if new_model and new_model != current_model:
+                    agents[name]['model'] = new_model
+                    print(f"    -> {new_model}")
+            elif entry.get('provider_base_url'):
+                # Provider-based agents (minimax etc.) can have arbitrary model
+                hint = f"Model für {name} [{current_model or 'aktuell'}]"
+                new_model = ask(hint, current_model or '')
+                if new_model.strip() and new_model.strip() != current_model:
+                    agents[name]['model'] = new_model.strip()
+                    print(f"    -> {new_model.strip()}")
+
+        cfg['roles'] = roles
+        cfg['agents'] = agents
+        save_cfg(cfg)
+        print("\nKonfiguration gespeichert:")
+        _print_agents_table(agents, roles)
+        return
+
+    # No flags: show help
+    print("Usage: coder agents [--list] [--wizard] [--set-role ROLE=AGENT] [--set-model AGENT=MODEL] [--json]")
+    print()
+    print("  --list              Alle Agents mit Rollen und Modellen anzeigen")
+    print("  --wizard            Interaktive Verwaltung (Rollen, Modelle)")
+    print("  --set-role ROLE=AGENT   Rolle setzen, z.B. --set-role coder=zai")
+    print("  --set-model AGENT=MODEL  Model setzen, z.B. --set-model minimax=MiniMax-M2.5")
+    print("  --json              Ausgabe als JSON")
+    print()
+    _print_agents_table(agents, roles)
+    print()
+    print("Beispiele:")
+    print("  coder agents --list")
+    print("  coder agents --wizard")
+    print("  coder agents --set-role coder=zai --set-role verifier=minimax")
+    print("  coder agents --set-model minimax=MiniMax-M2.5")
+
+
+
 def run_config_wizard(strict: bool = True) -> None:
     """Deprecated: Redirects to Control Center setup."""
     from .control_center.setup import run_interactive_setup_wizard

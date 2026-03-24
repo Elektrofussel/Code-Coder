@@ -3228,6 +3228,15 @@ def main() -> None:
             from .control_center.setup import run_interactive_setup_wizard
             run_interactive_setup_wizard(); return
         raise SystemExit('Bitte `coder config --wizard`, `coder config --export ...` oder `coder config --import ...` verwenden')
+    if a.cmd == 'agents':
+        from .wizard import run_agents_wizard
+        run_agents_wizard(
+            wizard=bool(getattr(a, 'wizard', False)),
+            list_agents=bool(getattr(a, 'list', False)),
+            set_roles=getattr(a, 'set_roles', None) or [],
+            set_models=getattr(a, 'set_models', None) or [],
+            as_json=bool(getattr(a, 'json', False)),
+        ); return
     if a.cmd == 'run':
         run(
             a.project_file or a.project,

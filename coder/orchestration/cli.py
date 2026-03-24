@@ -15,6 +15,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'uninstall': ['--wizard', '-h', '--help'],
     'update': ['--wizard', '-h', '--help'],
     'config': ['--wizard', '--no-strict', '--export', '--import', '--with-secrets', '-h', '--help'],
+    'agents': ['--wizard', '--list', '--set-role', '--set-model', '--json', '-h', '--help'],
     'boss': ['--no-attach', '-h', '--help'],
     'attach': ['-h', '--help'],
     'stop': ['-h', '--help'],
@@ -254,6 +255,20 @@ def build_parser() -> argparse.ArgumentParser:
     s_config.add_argument('--export', dest='export_path', metavar='DATEI.json', help='Exportiert die aktuelle Konfiguration in eine JSON-Datei.')
     s_config.add_argument('--import', dest='import_path', metavar='DATEI.json', help='Importiert eine zuvor exportierte Konfiguration aus JSON.')
     s_config.add_argument('--with-secrets', action='store_true', help=WITH_SECRETS_HELP)
+
+    s_agents = sub.add_parser(
+        'agents',
+        help='Verwaltet Agenten, Rollen und Modelle ohne Re-Authentifizierung.',
+        description='Zeigt eingerichtete Agents mit ihren Rollen und Modellen an und erlaubt Änderungen.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_agents.add_argument('--wizard', action='store_true', help='Interaktive Agent-/Rollen-/Modell-Verwaltung (kein Auth).')
+    s_agents.add_argument('--list', action='store_true', help='Liste alle Agents mit Rollen und Modellen.')
+    s_agents.add_argument('--set-role', action='append', dest='set_roles', metavar='ROLE=AGENT',
+        help='Setze Rolle auf Agent, z.B. --set-role coder=zai.')
+    s_agents.add_argument('--set-model', action='append', dest='set_models', metavar='AGENT=MODEL',
+        help='Setze Modell für einen Agent, z.B. --set-model minimax=MiniMax-M2.5.')
+    s_agents.add_argument('--json', action='store_true', help='Ausgabe als JSON.')
 
     s_boss = sub.add_parser(
         'boss',
