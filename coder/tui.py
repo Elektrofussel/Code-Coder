@@ -959,10 +959,19 @@ def _agent_table(cfg: dict, watchdog: dict | None = None, state: dict | None = N
     t.add_column("Role")
     t.add_column("Status")
     roles = cfg.get("roles", {})
-    role_map = {roles.get("boss"): "boss", roles.get("coder"): "coder", roles.get("verifier"): "verifier"}
+    # Build role_map correctly: one agent can have multiple roles
+    role_map: dict[str, str] = {}
+    for r, a in roles.items():
+        if a:
+            existing = role_map.get(a, "")
+            if existing:
+                role_map[a] = f"{existing}, {r}"
+            else:
+                role_map[a] = r
     fallback = cfg.get("fallbacks", {}).get("coder")
     if fallback:
-        role_map.setdefault(fallback, "coder-fallback")
+        existing = role_map.get(fallback, "")
+        role_map[fallback] = f"{existing}, coder-fallback" if existing else "coder-fallback"
     names = [n for n in ["claude", "codex", "minimax", "zai", "openrouter", "kimi", "grok", "gemini"] if n in cfg.get("agents", {})]
     names += [n for n in cfg.get("agents", {}) if n not in names]
     for n in names:
