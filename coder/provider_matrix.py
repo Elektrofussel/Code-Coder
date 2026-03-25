@@ -401,11 +401,6 @@ def agents_for_role(names: list[str] | tuple[str, ...] | set[str], role: str, ag
         allowed_roles = configured_agent_roles(name, agents)
         if role in allowed_roles:
             candidates.append(name)
-            continue
-        if agents and name in agents and agents[name].get('allowedRoles') is not None:
-            continue
-        if agent_meets_role_requirements(name, role):
-            candidates.append(name)
     return candidates
 
 
