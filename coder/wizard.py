@@ -1790,6 +1790,23 @@ def run_agents_wizard(
         if verifier_choices:
             roles['verifier'] = choose('Verifier', verifier_choices, defaults.get('verifier', ''))
 
+        # Boss Fallback konfigurieren
+        print("\nBoss-Fallback konfigurieren (Optional):")
+        boss_fallback_choices = [name for name in boss_choices if name != roles.get('boss')]
+        current_boss_fallback = str(fallbacks.get('boss', ''))
+        if not boss_fallback_choices:
+            print("  Kein Fallback verfuegbar (nur ein Agent kann Boss sein)")
+            fallbacks.pop('boss', None)
+        else:
+            boss_fallback_default = current_boss_fallback if current_boss_fallback in boss_fallback_choices else ''
+            new_boss_fallback = choose('Boss-Fallback', boss_fallback_choices, boss_fallback_default)
+            if new_boss_fallback:
+                fallbacks['boss'] = new_boss_fallback
+                print(f"    -> Fallback: {new_boss_fallback}")
+            else:
+                fallbacks.pop('boss', None)
+                print("    -> kein Fallback")
+
         # Model changes per agent
         print("\nModelle ändern (Enter = keine Änderung):")
         for name in sorted(agents.keys()):
@@ -1813,6 +1830,7 @@ def run_agents_wizard(
                     print(f"    -> {new_model.strip()}")
 
         cfg['roles'] = roles
+        cfg['fallbacks'] = fallbacks
         cfg['agents'] = agents
         save_cfg(cfg)
         print("\nKonfiguration gespeichert:")

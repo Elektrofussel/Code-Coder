@@ -279,38 +279,24 @@ def agent_from_cfg(cfg: dict, role_key: str, project_root: Path | None = None) -
 
 
 def boss_fallback_agent(cfg: dict, project_root: Path | None = None) -> AgentSpec | None:
-    """Return a fallback agent for the boss role.
+    """Return a configured fallback agent for the boss role.
 
-    Returns a different agent that can fulfill the boss role when the primary fails.
-    - Claude boss -> fallback to Codex
-    - z.ai boss -> fallback to primary coder (if it can do boss)
-    - Any other agent -> fallback to claude if available
+    The fallback is read from cfg['fallbacks']['boss']. If not configured,
+    returns None and the caller should use recovery policies (retry, block).
     """
-    primary = str((cfg.get('roles') or {}).get('boss') or '').strip().lower()
+    fallbacks = cfg.get('fallbacks', {})
+    boss_fallback = str(fallbacks.get('boss') or '').strip().lower()
+    if not boss_fallback:
+        return None
     agents = cfg.get('agents', {})
-    roles = cfg.get('roles', {})
-
-    if primary == 'claude' and 'codex' in agents:
-        return agent_from_name(cfg, 'codex', project_root=project_root, role_key='boss')
-
-    # For non-Claude bosses (e.g., z.ai), try fallback to primary coder if it can do boss
-    if primary != 'claude' and 'claude' in agents:
-        coder = roles.get('coder', '')
-        if coder and coder != primary:
-            # Check if coder can do boss role
-            from .provider_matrix import agents_for_role
-            boss_candidates = agents_for_role(list(agents.keys()), 'boss', agents)
-            if coder in boss_candidates:
-                return agent_from_name(cfg, coder, project_root=project_root, role_key='boss')
-
-    # Ultimate fallback: claude if available and can do boss
-    if primary != 'claude' and 'claude' in agents:
-        from .provider_matrix import agents_for_role
-        boss_candidates = agents_for_role(list(agents.keys()), 'boss', agents)
-        if 'claude' in boss_candidates:
-            return agent_from_name(cfg, 'claude', project_root=project_root, role_key='boss')
-
-    return None
+    if boss_fallback not in agents:
+        return None
+    # Validate the fallback agent can actually do the boss role
+    from .provider_matrix import agents_for_role
+    boss_candidates = agents_for_role(list(agents.keys()), 'boss', agents)
+    if boss_fallback not in boss_candidates:
+        return None
+    return agent_from_name(cfg, boss_fallback, project_root=project_root, role_key='boss')
 
 
 def append_protocol(project_root: Path, agent: str, action: str, details: str) -> None:
