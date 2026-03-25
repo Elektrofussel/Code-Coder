@@ -209,44 +209,10 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
                     _WARNED_ALLOWED_ROLES.add(name)
 
     available_agents = ordered_agent_names(list(agents.keys()))
-    defaults = {
-        'boss': 'claude',
-        'coder': 'codex',
-        'verifier': 'minimax',
-    }
-    for role_key in ('boss', 'coder', 'verifier'):
-        current = str(roles.get(role_key) or '')
-        choices = agents_for_role(available_agents, role_key, agents)
-        if current in choices:
-            continue
-        # Only auto-repair if current agent is NOT allowed for this role
-        preferred = defaults[role_key]
-        if preferred in choices:
-            replacement = preferred
-        elif choices:
-            replacement = choices[0]
-        else:
-            replacement = ''
-        if replacement and roles.get(role_key) != replacement:
-            roles[role_key] = replacement
-            changed = True
-            logger.warning(
-                "role %s was assigned to %s which is not allowed; "
-                "auto-repaired to %s",
-                role_key, current, replacement,
-            )
-    if _repair_roles(roles, available_agents, agents):
-        changed = True
-
-    fallback = str(fallbacks.get('coder') or '')
-    valid_fallbacks = [name for name in agents_for_role(available_agents, 'coder', agents) if name != roles.get('coder')]
-    if fallback and fallback not in valid_fallbacks:
-        fallbacks.pop('coder', None)
-        changed = True
-        logger.warning(
-            "fallback coder=%s is not allowed for coder role; removed",
-            fallback,
-        )
+    # NOTE: Role assignments are now fully user-controlled.
+    # The user assigns agents to roles via TUI or wizard, and those
+    # assignments are respected without auto-repair. Every configured
+    # agent can fulfill any role regardless of role_capabilities.
 
     workspace = str(data.get('workspace') or '').strip()
     if _workspace_needs_repair(workspace):
