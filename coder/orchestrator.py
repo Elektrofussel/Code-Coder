@@ -3364,13 +3364,13 @@ def main() -> None:
 
         # Show status
         if a.status:
-            status = get_setup_status()
+            setup_status = get_setup_status()
             print(f"Control Center Status:")
-            print(f"  Initialized: {status.get('initialized')}")
-            if status.get('initialized'):
-                print(f"  Providers: {status.get('providers')}")
-                print(f"  Subscriptions: {status.get('subscriptions')}")
-                print(f"  Agents: {status.get('agents')}")
+            print(f"  Initialized: {setup_status.get('initialized')}")
+            if setup_status.get('initialized'):
+                print(f"  Providers: {setup_status.get('providers')}")
+                print(f"  Subscriptions: {setup_status.get('subscriptions')}")
+                print(f"  Agents: {setup_status.get('agents')}")
             return
 
         # Check if control center is initialized
@@ -3463,9 +3463,9 @@ def main() -> None:
                     print(f"  Kein Credential für '{provider_id}' gefunden.")
                 else:
                     cred = creds_for_provider[0]
-                    status = store.validate_secret(cred.id)
-                    icon = "✓" if status == CredentialStatus.VALID else "✗"
-                    print(f"  {icon} Credential '{cred.name}': {status.value}")
+                    cred_status = store.validate_secret(cred.id)
+                    icon = "✓" if cred_status == CredentialStatus.VALID else "✗"
+                    print(f"  {icon} Credential '{cred.name}': {cred_status.value}")
             if getattr(a, 'set_polling', None):
                 raw = a.set_polling
                 if ':' not in raw:
