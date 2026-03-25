@@ -8,6 +8,9 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# Track which agents we've already warned about allowedRoles=[]
+_WARNED_ALLOWED_ROLES: set[str] = set()
+
 # Regex patterns for secret scrubbing in log output
 _SECRET_PATTERNS = [
     # API keys (various formats: sk-..., key-..., Bearer ...)
@@ -197,12 +200,13 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
             # Warn if allowedRoles is explicitly set to empty (agent cannot do any role)
             if name in AGENT_CATALOG:
                 allowed = entry.get('allowedRoles')
-                if allowed is not None and not allowed:
+                if allowed is not None and not allowed and name not in _WARNED_ALLOWED_ROLES:
                     logger.warning(
                         "agent %s has allowedRoles=[] which means it cannot handle any role; "
                         "this may cause role assignment failures",
                         name,
                     )
+                    _WARNED_ALLOWED_ROLES.add(name)
 
     available_agents = ordered_agent_names(list(agents.keys()))
     defaults = {
