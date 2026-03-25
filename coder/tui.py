@@ -569,6 +569,7 @@ def _page_label(page: str) -> str:
         'summary': 'Control Center',
         'live': 'Live Monitor',
         'review': 'Review / Diff',
+        'help': 'Help',
     }
     return labels.get(page, 'Control Center')
 
@@ -1072,17 +1073,49 @@ def _help_panel(compact: bool = False) -> Panel:
     return Panel(txt, title='Help', border_style='bright_blue')
 
 
-def _footer(status_msg: str, theme: str, mode: str = 'wide') -> Panel:
+def _footer(status_msg: str, theme: str, mode: str = 'wide', page: str = 'summary') -> Panel:
     line = Text()
-    if mode == 'compact':
-        line.append('[w]code [O]parallel [A]gents [d]doctor [G]git [B]bench [a]attach [x]stop', style='bold')
-        line.append('\n[p/tab]page [1-3/0]focus [h]help [t]theme [q]quit', style='dim')
-    elif mode == 'medium':
-        line.append('[g]setup [i]init [w]code [O]parallel [A]gents [W]warmup [d]doctor [G]git [z]agent [V]ver', style='bold')
-        line.append('\n[P]pause [E]recover [e]resume [a]attach [x]stop [t]theme [v]view [p/tab]page [q]quit', style='dim')
+    # Contextual keys based on current page - no duplication with actions panel
+    if page == 'summary':
+        if mode == 'compact':
+            line.append('[w]code [p]live [h]help [q]quit', style='bold')
+        elif mode == 'medium':
+            line.append('[w]code [O]parallel [W]warmup [d]doctor [G]git [A]gents', style='bold')
+            line.append('\n[P]pause [E]recover [a]attach [x]stop [p/tab]page [t]theme [q]quit', style='dim')
+        else:
+            line.append('[g]setup [i]init [c]config [w]code [O]parallel [W]warmup [R]warmup-refresh', style='bold')
+            line.append('\n[P]pause [E]recover [e]resume | [a]attach [x]stop | [d]doctor [s]status | [p]live [h]help | [t]theme [v]view [q]quit', style='dim')
+    elif page == 'live':
+        if mode == 'compact':
+            line.append('[1]boss [2]coder [3]verifier [0]all [p]review [h]help [q]quit', style='bold')
+        elif mode == 'medium':
+            line.append('[1]boss [2]coder [3]verifier [0]all [/]search [m]next-match', style='bold')
+            line.append('\n[p]review [h]help [q]quit', style='dim')
+        else:
+            line.append('[1]boss [2]coder [3]verifier [0]all [/]search [m]next-match [p]review [h]help [q]quit', style='bold')
+    elif page == 'review':
+        if mode == 'compact':
+            line.append('[1]files [2]diff [3]artifacts [0]all [p]live [h]help [q]quit', style='bold')
+        elif mode == 'medium':
+            line.append('[1]files [2]diff [3]artifacts [0]all', style='bold')
+            line.append('\n[p]live [h]help [q]quit', style='dim')
+        else:
+            line.append('[1]files [2]diff [3]artifacts [0]all [p]live [h]help [q]quit', style='bold')
+    elif page == 'help':
+        if mode == 'compact':
+            line.append('[p]back-to-summary [q]quit', style='bold')
+        elif mode == 'medium':
+            line.append('[p]back-to-summary [q]quit', style='bold')
+        else:
+            line.append('[p]back-to-summary [q]quit', style='bold')
     else:
-        line.append('[g]setup [i]init [c]config [u]update [n]uninstall | [K]concept | [w]code [O]parallel [W]warmup [R]warmup-refresh | [B]bench [F]bench-full | [G]git [z]agent [A]gents [Z]dash [V]ver', style='bold')
-        line.append('\n[P]pause [E]auto-recover [e]resume | [y]retry [l]restart | [a]attach [b]boss-start [x]stop | [d]doctor [s]status | [t]theme [v]view | [p/tab]page | [q]quit', style='dim')
+        # Fallback for unknown page
+        if mode == 'compact':
+            line.append('[p]page [h]help [q]quit', style='bold')
+        elif mode == 'medium':
+            line.append('[p]page [h]help [q]quit', style='bold')
+        else:
+            line.append('[p]page [h]help [q]quit', style='bold')
     # Support tier indicator in footer
     try:
         from .orchestrator import runtime_support_profile
@@ -2134,7 +2167,6 @@ def build_layout(
     tail: int = 20,
     focus: int = 0,
     status_msg: str = "ready",
-    show_help: bool = False,
     last_action: str = '',
     last_rc: int | None = None,
     toast_msg: str = '',
@@ -2193,7 +2225,7 @@ def build_layout(
         compact_top = Group(header, health) if not toast_line else Group(header, toast_line, health)
         layout['top'].update(Panel(compact_top, border_style=sty['top'], box=box.ROUNDED))
 
-        if show_help:
+        if page == 'help':
             layout['middle'].update(_help_panel(compact=True))
         else:
             middle = Layout()
@@ -2223,7 +2255,7 @@ def build_layout(
             )
             layout['middle'].update(middle)
 
-        layout['bottom'].update(_footer(f'{status_msg} | page={page} | view={view_mode}', theme, mode=mode))
+        layout['bottom'].update(_footer(f'{status_msg} | page={page} | view={view_mode}', theme, mode=mode, page=page))
         return layout
 
     layout = Layout()
@@ -2239,20 +2271,30 @@ def build_layout(
         top_group = Group(header, toast_line, health, meta, project_panel, session_panel)
     layout['top'].update(Panel(top_group, border_style=sty['top'], box=box.ROUNDED))
 
-    left_group = Group(
-        _boss_box(pr, compact=medium),
-        _actions_panel(compact=medium),
-        _git_panel(pr, compact=medium),
-        _benchmark_panel(compact=medium),
-        _agent_table(cfg, watchdog, st, compact=medium),
-    )
-    if show_help:
+    # Context-sensitive left sidebar based on current page
+    if page == 'live':
+        left_group = Group(
+            _boss_box(pr, compact=medium),
+            _agent_table(cfg, watchdog, st, compact=medium),
+        )
+    elif page == 'review':
+        left_group = Group(
+            _git_panel(pr, compact=medium),
+            _benchmark_panel(compact=medium),
+            _agent_table(cfg, watchdog, st, compact=medium),
+        )
+    elif page == 'help':
+        # Help page: left sidebar is minimal, help content is in right panel
+        left_group = Group(
+            _agent_table(cfg, watchdog, st, compact=medium),
+        )
+    else:
+        # summary page
         left_group = Group(
             _boss_box(pr, compact=medium),
             _actions_panel(compact=medium),
             _git_panel(pr, compact=medium),
             _benchmark_panel(compact=medium),
-            _help_panel(compact=medium),
             _agent_table(cfg, watchdog, st, compact=medium),
         )
     layout['left'].update(Panel(left_group, title='Control Plane', border_style=sty['left'], box=box.ROUNDED))
@@ -2290,6 +2332,9 @@ def build_layout(
                 Layout(_log_panel('Diff / History', diff_lines, 'magenta'), ratio=2),
                 Layout(_log_panel('Artifacts', artifact_lines, 'blue'), ratio=1),
             )
+    elif page == 'help':
+        # Help page shows full help in right panel
+        right.split_column(Layout(_help_panel(compact=medium), ratio=1))
     else:
         if view_mode == 'raw':
             coder_lines = _tail(pr / '.coder' / 'coder_live.log', tail)
@@ -2487,7 +2532,6 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
     tty.setcbreak(fd)
 
     status_msg = 'ready'
-    show_help = False
     last_action = ''
     last_rc: int | None = None
     toast_msg = ''
@@ -2499,7 +2543,6 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                 tail,
                 focus,
                 status_msg,
-                show_help,
                 last_action,
                 last_rc,
                 '',
@@ -2521,7 +2564,6 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                         tail,
                         focus,
                         status_msg,
-                        show_help,
                         last_action,
                         last_rc,
                         _toast(toast_msg, toast_ts),
@@ -2572,11 +2614,13 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                 elif ch == 'r':
                     status_msg = 'refreshed'; last_action='refresh'; last_rc=0
                 elif ch == 'h':
-                    show_help = not show_help
-                    status_msg = 'help ' + ('shown' if show_help else 'hidden')
-                    last_action='toggle help'; last_rc=0
+                    page = 'help'
+                    status_msg = 'page help'
+                    last_action='page help'; last_rc=0
+                    toast_msg = 'Page switched to help'
+                    toast_ts = time.time()
                 elif ch in ('p', '\t'):
-                    page = 'live' if page == 'summary' else ('review' if page == 'live' else 'summary')
+                    page = 'live' if page == 'summary' else ('review' if page == 'live' else ('summary' if page == 'help' else 'summary'))
                     status_msg = f'page {page}'
                     last_action='toggle page'; last_rc=0
                     toast_msg = f'Page switched to {page}'
@@ -2830,8 +2874,11 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'doctor'], cwd=_repo_root(), title='Doctor')
                     last_action='doctor'; last_rc=rc
                 elif ch == 's':
-                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root(), title='Status')
+                    rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'status'], cwd=_repo_root())
+                    status_msg = f'status rc={rc}'
                     last_action='status'; last_rc=rc
+                    toast_msg = out.strip() if out.strip() else f'Status finished with rc={rc}'
+                    toast_ts = time.time()
                 elif ch == 'G':
                     status_msg, rc = _git_menu(live, fd, old, _current_project_root())
                     last_action='git menu'; last_rc=rc
