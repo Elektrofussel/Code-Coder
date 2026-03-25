@@ -1210,6 +1210,14 @@ def boss_stage_timeouts(role_name: str, stage: str) -> list[int]:
             'review': 150,
         }.get(stage, 240)
         return [base, max(75, int(base * 0.5))]
+    if role == 'zai':
+        # z.ai is an API-based agent (OpenAI-compatible), similar to codex but slightly longer
+        base = {
+            'init': 600,
+            'dispatch': 300,
+            'review': 300,
+        }.get(stage, 300)
+        return [base, max(90, int(base * 0.5))]
     base = {
         'init': 1200,
         'dispatch': 1800,
@@ -1585,14 +1593,12 @@ def run_boss_stage_with_policy(
             last_raw = f'[boss {stage} failed] {last_detail}'
 
         provider_issue = classify_provider_issue(last_detail)
+        is_rate_limited = provider_issue in ('rate limited or plan restricted', 'authentication failed', 'access denied')
+        is_agent_specific_failure = f'agent {current_boss.name} failed:' in last_detail.lower()
         if (
             boss_fallback is not None
             and not fallback_used
-            and current_boss.name == 'claude'
-            and (
-                provider_issue in ('rate limited or plan restricted', 'authentication failed', 'access denied')
-                or 'agent claude failed: rc=' in last_detail.lower()
-            )
+            and (is_rate_limited or is_agent_specific_failure)
         ):
             detail = f'Boss-Fallback auf {boss_fallback.name}: {provider_issue}'
             record_recovery_event(

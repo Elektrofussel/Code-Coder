@@ -194,6 +194,15 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
             if 'model' not in entry:
                 entry['model'] = agent_default_model(name)
                 changed = True
+            # Warn if allowedRoles is explicitly set to empty (agent cannot do any role)
+            if name in AGENT_CATALOG:
+                allowed = entry.get('allowedRoles')
+                if allowed is not None and not allowed:
+                    logger.warning(
+                        "agent %s has allowedRoles=[] which means it cannot handle any role; "
+                        "this may cause role assignment failures",
+                        name,
+                    )
 
     available_agents = ordered_agent_names(list(agents.keys()))
     defaults = {
