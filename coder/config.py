@@ -226,10 +226,14 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
         changed = True
 
     fallback = str(fallbacks.get('coder') or '')
-    valid_fallbacks = [name for name in agents_for_role(available_agents, 'coder') if name != roles.get('coder')]
+    valid_fallbacks = [name for name in agents_for_role(available_agents, 'coder', agents) if name != roles.get('coder')]
     if fallback and fallback not in valid_fallbacks:
         fallbacks.pop('coder', None)
         changed = True
+        logger.warning(
+            "fallback coder=%s is not allowed for coder role; removed",
+            fallback,
+        )
 
     workspace = str(data.get('workspace') or '').strip()
     if _workspace_needs_repair(workspace):
@@ -285,24 +289,36 @@ def save_cfg(cfg: dict) -> None:
 
 
 _CFG_CACHE: dict | None = None
+_CFG_CACHE_MTIME: float | None = None
 
 
 def _get_cfg_cached() -> dict:
-    """Get config with caching to avoid repeated file reads."""
-    global _CFG_CACHE
-    if _CFG_CACHE is None:
+    """Get config with caching to avoid repeated file reads.
+
+    Uses mtime-based invalidation so external changes to config.json are detected.
+    """
+    global _CFG_CACHE, _CFG_CACHE_MTIME
+    try:
+        current_mtime = CFG.stat().st_mtime_ns
+    except FileNotFoundError:
+        current_mtime = None
+
+    if _CFG_CACHE is None or _CFG_CACHE_MTIME != current_mtime:
         try:
             _CFG_CACHE = load_cfg()
+            _CFG_CACHE_MTIME = current_mtime
         except Exception as exc:
             logger.warning("Failed to load config from %s: %s", CFG, exc)
             _CFG_CACHE = {}
+            _CFG_CACHE_MTIME = None
     return _CFG_CACHE
 
 
 def invalidate_cfg_cache() -> None:
-    """Invalidate the config cache to force a reload."""
-    global _CFG_CACHE
+    """Invalidate the config cache to force a reload on next access."""
+    global _CFG_CACHE, _CFG_CACHE_MTIME
     _CFG_CACHE = None
+    _CFG_CACHE_MTIME = None
 
 
 def append_log(line: str, level: str = 'INFO', **context) -> None:

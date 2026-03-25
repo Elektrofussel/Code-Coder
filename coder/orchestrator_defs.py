@@ -168,17 +168,22 @@ def role_choices_for_agents(agents: dict) -> tuple[list[str], list[str], list[st
 
 
 def role_validation_error(roles: dict, agents: dict) -> str | None:
+    """Validate role assignments. Returns all errors, not just the first."""
     boss_choices, coder_choices, verifier_choices = role_choices_for_agents(agents)
-    boss = roles.get('boss')
-    coder = roles.get('coder')
-    verifier = roles.get('verifier')
+    errors: list[str] = []
 
+    boss = roles.get('boss')
     if boss not in boss_choices:
-        return f'invalid role.boss={boss}'
+        errors.append(f'invalid role.boss={boss}')
+    coder = roles.get('coder')
     if coder not in coder_choices:
-        return f'invalid role.coder={coder}'
+        errors.append(f'invalid role.coder={coder}')
+    verifier = roles.get('verifier')
     if verifier not in verifier_choices:
-        return f'invalid role.verifier={verifier}'
+        errors.append(f'invalid role.verifier={verifier}')
+
+    if errors:
+        return '; '.join(errors)
     return None
 
 

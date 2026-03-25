@@ -130,8 +130,10 @@ def sync_cc_to_config() -> dict:
         for name, entry in existing_agents.items()
         if not entry.get("_cc_managed")
     }
-    roles: dict[str, str] = {}
-    fallbacks: dict[str, str] = {}
+    # Start with existing roles/fallbacks to preserve manually-set values
+    # Only override keys that CC explicitly assigns
+    roles: dict[str, str] = dict(cfg.get("roles", {}))
+    fallbacks: dict[str, str] = dict(cfg.get("fallbacks", {}))
 
     active_cc_agents = [cc_agent for cc_agent in cc_agents if cc_agent.enabled]
     claude_runtime = _load_claude_runtime_settings()
