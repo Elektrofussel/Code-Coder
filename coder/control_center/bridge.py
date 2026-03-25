@@ -238,22 +238,9 @@ def sync_cc_to_config() -> dict:
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 
-    role_assigned: dict[str, object] = {}
-    for cc_agent in active_cc_agents:
-        role_key = _ROLE_MAP.get(cc_agent.role.value, "")
-        if not role_key:
-            continue
-        agent_name = cc_provider_to_agent_name(cc_agent.preferred_provider_id)
-        if role_key == "fallback":
-            current = role_assigned.get("fallback")
-            if _prefer_agent(cc_agent, current):
-                fallbacks["coder"] = agent_name
-                role_assigned["fallback"] = cc_agent
-            continue
-        current = role_assigned.get(role_key)
-        if _prefer_agent(cc_agent, current):
-            roles[role_key] = agent_name
-            role_assigned[role_key] = cc_agent
+    # NOTE: Role assignments are fully user-controlled via TUI/wizard.
+    # CC sync does NOT override roles - user settings are preserved.
+    # Only sync fallbacks if explicitly set in CC and not user-configured.
 
     cfg["agents"] = agents
     cfg["roles"] = roles
