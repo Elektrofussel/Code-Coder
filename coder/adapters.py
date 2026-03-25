@@ -162,7 +162,10 @@ def build_cmd(agent: AgentSpec) -> list[str]:
     cmd = [agent.cmd]
     if agent.profile:
         cmd.extend(['--profile', agent.profile])
-    if model:
+    # Skip --model for MiniMax: it uses ANTHROPIC_MODEL env var which the CLI
+    # validates differently. MiniMax models (MiniMax-M2.7 etc.) are not recognized
+    # by the CLI's --model validation but work via env var.
+    if model and agent.name != 'minimax':
         cmd.extend(['--model', model])
     if permission_mode:
         cmd.extend(['--permission-mode', permission_mode])
