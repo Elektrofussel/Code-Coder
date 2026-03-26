@@ -1596,6 +1596,106 @@ def _yes(prompt: str, default: bool = True) -> bool:
     return value in ('y', 'yes', 'j', 'ja')
 
 
+# Code-Coder files/directories that should be ignored by git
+CODER_GITIGNORE_ENTRIES = [
+    '# Code-Coder specific files',
+    '.coder/',
+    'Coder/',
+    'Verifier/',
+    'Boss/',
+    '*.log',
+    'runs.log',
+    'error.log',
+    'supervisor_state.json',
+    'resume_points.json',
+    'recovery_history.json',
+    'pause_request.json',
+    'current_run.json',
+    '.agent_watchdog.json',
+    '*.pyc',
+    '__pycache__/',
+    '.DS_Store',
+    '*.tmp',
+    '*.temp',
+    'node_modules/',
+    # Temporary/project specific but not needed in repo
+    '.claude/',
+    '.codex/',
+    'codex-last-*.json',
+]
+
+# Files that should NEVER be ignored (always tracked)
+CODER_GITIGNORE_NEVER = ['Projekt.md', 'Projekt-Plan.md']
+
+
+def _setup_coder_gitignore(project_root: Path) -> bool:
+    """Create or update .gitignore with Code-Coder entries.
+
+    Preserves existing .gitignore content and ensures Projekt.md
+    and Projekt-Plan.md are NOT ignored (they should always be tracked).
+
+    Returns True if .gitignore was created/updated.
+    """
+    gitignore_path = project_root / '.gitignore'
+
+    # Read existing .gitignore
+    existing_lines: set[str] = set()
+    never_ignored_content: list[str] = []
+
+    if gitignore_path.exists():
+        for line in gitignore_path.read_text(encoding='utf-8', errors='ignore').splitlines():
+            line = line.rstrip()
+            # Check if this line explicitly ignores a "never ignore" file
+            is_never_file = any(f for f in CODER_GITIGNORE_NEVER if line == f or line == '/' + f)
+            if is_never_file:
+                # Store it so we can explicitly un-ignore it later
+                never_ignored_content.append(line)
+            else:
+                existing_lines.add(line)
+
+    # Check if any Code-Coder entries are missing
+    missing_entries = [e for e in CODER_GITIGNORE_ENTRIES if e not in existing_lines and not e.startswith('#')]
+
+    # If nothing to add and never-ignored files are not being re-added, skip update
+    if not missing_entries and not never_ignored_content:
+        return False
+
+    # Build new content
+    new_lines: list[str] = []
+    if missing_entries:
+        new_lines.extend(missing_entries)
+
+    # Merge existing and new entries
+    all_lines = existing_lines | set(new_lines)
+
+    # Ensure never-ignored files are NOT in .gitignore (remove if present)
+    final_lines = sorted(line for line in all_lines
+                         if not any(line == f or line == '/' + f for f in CODER_GITIGNORE_NEVER))
+
+    # Add a comment for Code-Coder section if we're adding entries
+    if missing_entries and not any('Code-Coder' in l for l in final_lines):
+        # Insert Code-Coder header after existing comments
+        header_inserted = False
+        result_lines: list[str] = []
+        for line in final_lines:
+            if not header_inserted and not line.startswith('#') and line:
+                result_lines.append('')
+                result_lines.append('# === Code-Coder ===')
+                header_inserted = True
+            result_lines.append(line)
+        if not header_inserted:
+            result_lines.append('')
+            result_lines.append('# === Code-Coder ===')
+            result_lines.extend(missing_entries)
+            final_lines = result_lines
+    elif missing_entries:
+        final_lines = final_lines + ['', '# === Code-Coder ==='] + missing_entries
+
+    # Write updated .gitignore
+    gitignore_path.write_text('\n'.join(final_lines) + '\n', encoding='utf-8')
+    return True
+
+
 def _git_setup_action(project_root: Path) -> tuple[str, int]:
     cfg = load_cfg()
     git_cfg = _git_cfg(cfg)
@@ -1614,6 +1714,9 @@ def _git_setup_action(project_root: Path) -> tuple[str, int]:
         if rc != 0:
             print(out)
             return ('git init fehlgeschlagen', rc)
+        # Setup Code-Coder .gitignore after git init
+        if _setup_coder_gitignore(project_root):
+            print('.gitignore wurde fuer Code-Coder aktualisiert.')
 
     remote_name = git_cfg.get('remoteName', 'origin')
     existing_remote = _git_remote_url(project_root, remote_name)
@@ -1806,6 +1909,10 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
     print(_mask_token(out, token))
     if rc != 0:
         return ('git clone fehlgeschlagen', rc)
+
+    # Setup Code-Coder .gitignore after git clone
+    if _setup_coder_gitignore(target):
+        print('.gitignore wurde fuer Code-Coder aktualisiert.')
 
     # Detect branch
     branch = _current_git_branch(target) or 'main'
