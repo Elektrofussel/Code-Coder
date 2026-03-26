@@ -1947,19 +1947,99 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
     return ('repo geklont und als Workspace eingerichtet', 0)
 
 
+def _send_git_task_to_boss(project_root: Path, task: str) -> tuple[str, int]:
+    """Send a git task to the Boss via BOSS_ASSIGNMENT.md.
+
+    The Boss will read this file and execute the task.
+    Returns (message, rc).
+    """
+    git_cfg = _git_cfg()
+    secrets = _load_secrets()
+
+    repo_url = git_cfg.get('repoUrl') or ''
+    token = secrets.get('GITEA_AUTH_TOKEN', '') or ''
+    remote_name = git_cfg.get('remoteName', 'origin')
+
+    # Get current branch
+    current_branch = _current_git_branch(project_root) or 'main'
+
+    # Build git context info for the Boss
+    auth_url = _build_auth_url(repo_url, token) if token else repo_url
+
+    coder_dir = project_root / 'Coder'
+    coder_dir.mkdir(parents=True, exist_ok=True)
+
+    assignment_path = coder_dir / 'BOSS_ASSIGNMENT.md'
+
+    # Read existing assignment or create new
+    existing = ''
+    if assignment_path.exists():
+        existing = assignment_path.read_text(encoding='utf-8', errors='ignore')
+
+    # Append git task to assignment
+    git_context = f"""
+# GIT TASK: {task}
+
+## Git Context
+- Repo URL: {repo_url}
+- Auth URL: {auth_url}
+- Remote: {remote_name}
+- Current Branch: {current_branch}
+- Working Dir: {project_root}
+
+## Task
+{task}
+
+Fuehre diese Git-Aufgabe aus. Entscheide selbst ob du:
+- Die Aufgabe direkt selbst ausfuehrst (bevorzugt fuer schnelle Git-Operationen)
+- Oder den Coder/Verifier beauftragst wenn komplexere Arbeit noetig ist.
+
+Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante Ergebnisse in Projekt-Plan.md.
+"""
+
+    assignment_path.write_text(git_context, encoding='utf-8')
+
+    # Notify Boss if tmux session is running
+    if _has_tmux_session('coder-boss'):
+        # Send a notification to the Boss session
+        try:
+            subprocess.run(
+                ['tmux', 'send-keys', '-t', 'coder-boss', 'Task: Git-Aufgabe wartet in BOSS_ASSIGNMENT.md', 'Enter'],
+                check=False
+            )
+        except Exception:
+            pass
+
+    return (f'Git-Aufgabe an Boss gesendet: {task}', 0)
+
+
+def _has_tmux_session(session_name: str) -> bool:
+    """Check if a tmux session exists."""
+    try:
+        result = subprocess.run(
+            ['tmux', 'has-session', '-t', session_name],
+            capture_output=True,
+            check=False
+        )
+        return result.returncode == 0
+    except Exception:
+        return False
+
+
 def _git_menu(live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[str, int]:
     _pause_live(live, fd, old)
     try:
         print('\n== Git / Gitea Menu ==\n')
         print('1. Repo URL + Token einrichten')
         print('2. Git Status')
-        print('3. Pull')
-        print('4. Commit')
-        print('5. Push')
-        print('6. Branch wechseln / anlegen')
+        print('3. [BOSS] Pull - aktualisiere lokales Repo')
+        print('4. [BOSS] Commit - committe Aenderungen')
+        print('5. [BOSS] Push - push Commits zum Remote')
+        print('6. [BOSS] Branch - wechsel/anlege Branch basierend auf Projekt-Plan.md')
         print('7. History')
         print('8. Gitea Repo klonen + als Workspace einrichten')
-        choice = input('\nAuswahl [1-8, Enter=abbrechen]: ').strip()
+        print('9. [BOSS] Commit + Push - automatisches commit und push')
+        choice = input('\nAuswahl [1-9, Enter=abbrechen]: ').strip()
         if not choice:
             return ('git menu abgebrochen', 0)
         if choice == '1':
@@ -1967,17 +2047,19 @@ def _git_menu(live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[s
         elif choice == '2':
             msg, rc = _git_status_action(project_root)
         elif choice == '3':
-            msg, rc = _git_pull_action(project_root)
+            msg, rc = _send_git_task_to_boss(project_root, 'PULL - Aktualisiere das lokale Repository mit dem aktuellen Stand vom Remote.')
         elif choice == '4':
-            msg, rc = _git_commit_action(project_root)
+            msg, rc = _send_git_task_to_boss(project_root, 'COMMIT - Pruefe alle Aenderungen (git status, git diff), erstelle einen aussagekraeftigen Commit mit Nachricht.')
         elif choice == '5':
-            msg, rc = _git_push_action(project_root)
+            msg, rc = _send_git_task_to_boss(project_root, 'PUSH - Push die lokalen Commits zum Remote Repository.')
         elif choice == '6':
-            msg, rc = _git_branch_action(project_root)
+            msg, rc = _send_git_task_to_boss(project_root, 'BRANCH ENTSCHEIDUNG - Lese Projekt-Plan.md und entscheide ob ein Branch-Wechsel oder ein neuer Branch noetig ist. Begruende die Entscheidung.')
         elif choice == '7':
             msg, rc = _git_history_action(project_root)
         elif choice == '8':
             msg, rc = _git_clone_workspace_action(project_root)
+        elif choice == '9':
+            msg, rc = _send_git_task_to_boss(project_root, 'COMMIT + PUSH - Pruefe Aenderungen, erstelle Commit, und push zum Remote. Automatischer Workflow.')
         else:
             msg, rc = ('ungueltige Git-Menue-Auswahl', 1)
         _wait_return()
