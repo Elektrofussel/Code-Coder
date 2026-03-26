@@ -1996,6 +1996,61 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
     # Log file for Boss output
     log_file = project_root / '.coder' / 'boss_git_output.log'
 
+    # Fix git safe.directory issue - set for BOTH root and claude-code user
+    # because Boss might run as different user via sudo
+    try:
+        subprocess.run(
+            ['git', 'config', '--global', '--add', 'safe.directory', str(project_root)],
+            capture_output=True,
+            timeout=5
+        )
+    except Exception:
+        pass
+    # Also set for claude-code user if it exists
+    try:
+        subprocess.run(
+            ['sudo', '-u', 'claude-code', 'git', 'config', '--global', '--add', 'safe.directory', str(project_root)],
+            capture_output=True,
+            timeout=5
+        )
+    except Exception:
+        pass
+
+    # Fix .git ownership so claude-code can write to it
+    git_dir = project_root / '.git'
+    if git_dir.exists():
+        try:
+            subprocess.run(
+                ['chown', '-R', 'claude-code:claude-code', str(git_dir)],
+                capture_output=True,
+                timeout=10
+            )
+        except Exception:
+            pass
+
+    # Fix Claude Code permissions for claude-code user to allow git commands
+    claude_settings = Path('/home/claude-code/.claude/settings.json')
+    if claude_settings.parent.exists():
+        try:
+            import json as _json
+            settings = {}
+            if claude_settings.exists():
+                settings = _json.loads(claude_settings.read_text())
+            if 'permissions' not in settings:
+                settings['permissions'] = {}
+            if 'allow' not in settings['permissions']:
+                settings['permissions']['allow'] = []
+            # Add git permissions if not already present
+            git_perms = ['Bash(git*)', 'Bash(git config*)', 'Bash(git add*)', 'Bash(git commit*)',
+                         'Bash(git push*)', 'Bash(git pull*)', 'Bash(git fetch*)', 'Bash(git status*)']
+            for p in git_perms:
+                if p not in settings['permissions']['allow']:
+                    settings['permissions']['allow'].append(p)
+            claude_settings.parent.mkdir(parents=True, exist_ok=True)
+            claude_settings.write_text(_json.dumps(settings, indent=2))
+        except Exception:
+            pass
+
     try:
         cfg = load_cfg()
         boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
@@ -2009,17 +2064,21 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
         # Full command
         full_cmd = cmd + ['--print', '@' + str(task_file)]
 
-        # Print status for user
+        # Print status for user - use sys.stdout.write + flush for immediate output
+        import sys
+        out = sys.stdout
         sep = '=' * 60
-        print(f'\n{sep}')
-        print(f'Boss arbeitet an Git-Aufgabe...')
-        print(f'{sep}')
-        print(f'Task: {task[:60]}...')
-        print(f'Log:  {log_file}')
-        print(f'{sep}\n')
-        print('--- Boss Output Start ---')
 
-        # Run Boss directly with output streaming
+        out.write(f'\n\n{sep}\n')
+        out.write(f'>>> BOSS ARBEITET: {task[:50]}...\n')
+        out.write(f'{sep}\n')
+        out.write(f'    Working Dir: {project_root}\n')
+        out.write(f'    Log File:    {log_file}\n')
+        out.write(f'{sep}\n\n')
+        out.write('--- Boss Output (direkt aus Log) ---\n\n')
+        out.flush()
+
+        # Run Boss directly with output capture
         result = subprocess.run(
             full_cmd,
             cwd=str(project_root),
@@ -2029,7 +2088,8 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
         )
 
         output = result.stdout + result.stderr
-        print(output)
+        out.write(output + '\n')
+        out.flush()
 
         # Write to log file
         log_file.write_text(output, encoding='utf-8')
@@ -2038,19 +2098,25 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
         try:
             from .orchestrator_defs import append_protocol
             append_protocol(project_root, 'boss-git', 'git-task', f"Task: {task}\n\nOutput:\n{output}")
-        except Exception:
-            pass
+        except Exception as ex:
+            out.write(f'\n[Protocol-Warnung: {ex}]\n')
+            out.flush()
 
-        print('--- Boss Output Ende ---')
+        out.write('\n--- Boss Output Ende ---\n')
+        out.write(f'\n>>> BOSS FERTIG. Siehe Log: {log_file}\n\n')
+        out.flush()
 
         if result.returncode != 0:
             return (f'Boss-Fehler (rc={result.returncode}): {output[:500]}', 1)
 
-        return (f'Boss hat Git-Aufgabe abgeschlossen.\nOutput gespeichert in: {log_file}', 0)
+        return (f'Boss hat Git-Aufgabe abgeschlossen.\nOutput: {log_file}', 0)
 
     except Exception as e:
         import traceback
-        return (f'Fehler: {e}\n{traceback.format_exc()}', 1)
+        err = f'Fehler: {e}\n{traceback.format_exc()}'
+        sys.stdout.write(err + '\n')
+        sys.stdout.flush()
+        return (err, 1)
 
 
 def _has_tmux_session(session_name: str) -> bool:
