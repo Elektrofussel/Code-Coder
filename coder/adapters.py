@@ -277,6 +277,12 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
         api_key = env.get(agent.provider_env_key, '') or secrets.get(agent.provider_env_key, '') or cc_secret
         if api_key:
             env[agent.provider_env_key] = api_key
+
+    # For claude (or other CC-managed agents without provider_env_key),
+    # set ANTHROPIC_API_KEY from CC credentials if available
+    if not agent.provider_env_key and cc_secret and agent.name == 'claude':
+        env['ANTHROPIC_API_KEY'] = cc_secret
+
     return env
 
 
