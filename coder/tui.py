@@ -15,6 +15,8 @@ from datetime import datetime
 
 from .benchmark import benchmark_status_for_doctor
 from .config import get_state, load_cfg, save_cfg
+from .adapters import build_cmd, build_env, AgentSpec
+from .orchestrator_defs import agent_from_cfg, BOSS_SESSION
 from .terminal_ui.artifacts import (
     _artifact_lines as _artifact_lines_impl,
     _changed_file_lines as _changed_file_lines_impl,
@@ -1948,9 +1950,10 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
 
 
 def _send_git_task_to_boss(project_root: Path, task: str) -> tuple[str, int]:
-    """Send a git task to the Boss via BOSS_ASSIGNMENT.md.
+    """Send a git task to the Boss for execution.
 
-    The Boss will read this file and execute the task.
+    The task is written to BOSS_ASSIGNMENT.md and the Boss is invoked
+    with the task as a prompt in a new tmux session.
     Returns (message, rc).
     """
     git_cfg = _git_cfg()
@@ -1971,24 +1974,15 @@ def _send_git_task_to_boss(project_root: Path, task: str) -> tuple[str, int]:
 
     assignment_path = coder_dir / 'BOSS_ASSIGNMENT.md'
 
-    # Read existing assignment or create new
-    existing = ''
-    if assignment_path.exists():
-        existing = assignment_path.read_text(encoding='utf-8', errors='ignore')
+    # Build the full task prompt for the Boss
+    git_context = f"""GIT TASK: {task}
 
-    # Append git task to assignment
-    git_context = f"""
-# GIT TASK: {task}
-
-## Git Context
+Git Context:
 - Repo URL: {repo_url}
 - Auth URL: {auth_url}
 - Remote: {remote_name}
 - Current Branch: {current_branch}
 - Working Dir: {project_root}
-
-## Task
-{task}
 
 Fuehre diese Git-Aufgabe aus. Entscheide selbst ob du:
 - Die Aufgabe direkt selbst ausfuehrst (bevorzugt fuer schnelle Git-Operationen)
@@ -1999,18 +1993,56 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
 
     assignment_path.write_text(git_context, encoding='utf-8')
 
-    # Notify Boss if tmux session is running
-    if _has_tmux_session('coder-boss'):
-        # Send a notification to the Boss session
-        try:
-            subprocess.run(
-                ['tmux', 'send-keys', '-t', 'coder-boss', 'Task: Git-Aufgabe wartet in BOSS_ASSIGNMENT.md', 'Enter'],
-                check=False
-            )
-        except Exception:
-            pass
+    # Kill any existing Boss session to avoid conflicts (ignore errors if session doesn't exist)
+    subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False, capture_output=True)
+    time.sleep(0.3)
 
-    return (f'Git-Aufgabe an Boss gesendet: {task}', 0)
+    try:
+        cfg = load_cfg()
+        boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
+        cmd = build_cmd(boss)
+        env = build_env(boss)
+
+        # Write task to a temp file for reliable passing
+        task_file = project_root / '.coder' / 'git_task.txt'
+        task_file.write_text(git_context, encoding='utf-8')
+
+        # Build the full command with --print flag using file input
+        # Claude CLI supports: --print "$(cat file)"
+        full_cmd = cmd + ['--print', '$(cat ' + str(task_file) + ')']
+
+        # Build a shell script that sources env and runs the Boss
+        env_cmds = []
+        for key, val in env.items():
+            if val:
+                # Properly quote the value for shell
+                val_quoted = val.replace("'", "'\"'\"'")
+                env_cmds.append(f"export {key}='{val_quoted}'")
+
+        script_content = f"""#!/bin/bash
+cd {project_root}
+{chr(10).join(env_cmds)}
+{subprocess.list2cmdline(full_cmd)}
+"""
+        script_file = project_root / '.coder' / 'run_boss_task.sh'
+        script_file.write_text(script_content, encoding='utf-8')
+        script_file.chmod(0o755)
+
+        # Run via tmux detached
+        result = subprocess.run(
+            ['tmux', 'new-session', '-d', '-s', BOSS_SESSION, '-c', str(project_root), str(script_file)],
+            capture_output=True,
+            text=True
+        )
+
+        if result.returncode != 0:
+            return (f'Fehler beim Starten der Boss-Session (rc={result.returncode}): {result.stderr}', 1)
+
+        return (f'Git-Aufgabe in Boss-Session "{BOSS_SESSION}" gestartet.\nBeobachte mit: tmux attach -t {BOSS_SESSION}\nBeende mit: tmux kill-session -t {BOSS_SESSION}', 0)
+
+    except Exception as e:
+        import traceback
+        return (f'Fehler: {e}\n{traceback.format_exc()}', 1)
 
 
 def _has_tmux_session(session_name: str) -> bool:
