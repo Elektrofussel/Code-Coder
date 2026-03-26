@@ -2956,8 +2956,35 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'config', '--wizard'], cwd=_repo_root(), title='Config Wizard')
                     last_action='config wizard'; last_rc=rc
                 elif ch == 'u':
-                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'update', '--wizard'], cwd=_repo_root(), title='Update Wizard')
-                    last_action='update wizard'; last_rc=rc
+                    # Git pull update from origin/main
+                    try:
+                        import urllib.request
+                        # Check for updates first
+                        result = subprocess.run(
+                            ['git', 'fetch', 'origin'],
+                            cwd=_repo_root(),
+                            capture_output=True,
+                            text=True,
+                            timeout=30
+                        )
+                        result = subprocess.run(
+                            ['git', 'log', 'HEAD..origin/main', '--oneline'],
+                            cwd=_repo_root(),
+                            capture_output=True,
+                            text=True,
+                            timeout=30
+                        )
+                        commits = result.stdout.strip()
+                        if commits:
+                            toast_msg = f'Update verfuegbar: {len(commits.splitlines())} commits'
+                            toast_ts = time.time()
+                            status_msg, rc = _run_interactive(live, fd, old, ['git', 'pull', 'origin', 'main'], cwd=_repo_root(), title='Git Pull Update')
+                            last_action='git pull'; last_rc=rc
+                        else:
+                            status_msg = 'bereits aktuell'; last_action='git pull'; last_rc=0
+                            toast_msg = 'Code-Coder ist bereits auf dem neuesten Stand'; toast_ts = time.time()
+                    except Exception as e:
+                        status_msg = f'Update-Fehler: {e}'; last_action='git pull'; last_rc=1
                 elif ch == 'n':
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'uninstall', '--wizard'], cwd=_repo_root(), title='Uninstall Wizard')
                     last_action='uninstall wizard'; last_rc=rc
