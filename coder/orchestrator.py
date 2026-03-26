@@ -139,6 +139,7 @@ from .orchestrator_defs import (  # noqa: E402
     fallback_plan,
     has_tmux,
     log,
+    mark_combination_verified,
     read_error_log,
     role_choices_for_agents,
     role_validation_error,
@@ -2572,6 +2573,8 @@ def run(
     append_protocol(project_root, 'system', 'run-finished', 'Run abgeschlossen')
     log('run finished')
     print(f'Run abgeschlossen in: {project_root}')
+    # Mark this agent/role combination as verified
+    mark_combination_verified(roles)
 
 
 def status() -> None:

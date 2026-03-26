@@ -40,6 +40,65 @@ PROTOCOL_ROTATE_BYTES = _DEFAULT_PROTOCOL_ROTATE_BYTES
 WARMUP_DIRNAME = 'agent-handshakes'
 WARMUP_MAX_ATTEMPTS = 3
 ERROR_LOG_FILE = 'error.log'
+VERIFIED_COMBINATIONS_FILE = 'verified_combinations.json'
+
+
+# ---------------------------------------------------------------------------
+# Verified combinations management
+# ---------------------------------------------------------------------------
+
+
+def load_verified_combinations() -> dict[str, list[dict]]:
+    """Load verified agent/role combinations from ~/.coder/verified_combinations.json.
+
+    Returns dict with keys 'verified_combinations' containing list of entries
+    like [{'boss': 'minimax', 'coder': 'claude', 'verifier': 'minimax', 'verified_at': '...'}, ...]
+    """
+    path = CODER_HOME / VERIFIED_COMBINATIONS_FILE
+    if not path.exists():
+        return {'verified_combinations': []}
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (json.JSONDecodeError, OSError):
+        return {'verified_combinations': []}
+
+
+def save_verified_combinations(data: dict[str, list[dict]]) -> None:
+    """Save verified combinations to ~/.coder/verified_combinations.json."""
+    path = CODER_HOME / VERIFIED_COMBINATIONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+
+
+def mark_combination_verified(roles: dict) -> None:
+    """Mark an agent/role combination as verified after successful run."""
+    if not roles.get('boss') or not roles.get('coder') or not roles.get('verifier'):
+        return
+
+    data = load_verified_combinations()
+    combos = data.get('verified_combinations', [])
+
+    # Check if already verified
+    new_entry = {
+        'boss': roles['boss'],
+        'coder': roles['coder'],
+        'verifier': roles['verifier'],
+        'verified_at': datetime.now().isoformat(),
+    }
+
+    # Remove old entry with same combination if exists
+    combos = [c for c in combos if not (
+        c.get('boss') == new_entry['boss'] and
+        c.get('coder') == new_entry['coder'] and
+        c.get('verifier') == new_entry['verifier']
+    )]
+
+    # Add new entry
+    combos.insert(0, new_entry)
+
+    # Keep only last 20 verified combinations
+    data['verified_combinations'] = combos[:20]
+    save_verified_combinations(data)
 
 # ---------------------------------------------------------------------------
 # Basic utility functions used across all orchestrator sub-modules

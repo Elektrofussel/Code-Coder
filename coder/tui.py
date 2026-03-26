@@ -750,6 +750,9 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict, compact: b
     elif support_status in ('limited', 'advanced'):
         support_style = 'bold yellow'
         tier_tag = '[ADVANCED]'
+    elif support_status == 'approved':
+        support_style = 'bold green'
+        tier_tag = '[APPROVED]'
     elif support_status == 'experimental':
         support_style = 'bold red'
         tier_tag = '[EXPERIMENTAL]'
@@ -1126,6 +1129,8 @@ def _footer(status_msg: str, theme: str, mode: str = 'wide', page: str = 'summar
             line.append('  [STABLE]', style='bold green')
         elif support_status in ('limited', 'advanced'):
             line.append('  [ADVANCED]', style='bold yellow')
+        elif support_status == 'approved':
+            line.append('  [APPROVED]', style='bold green')
         elif support_status == 'experimental':
             line.append('  [EXPERIMENTAL]', style='bold red')
     except Exception:

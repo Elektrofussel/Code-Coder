@@ -421,6 +421,19 @@ def support_entry_for_roles(roles: dict, fallback: str = '') -> SupportMatrixEnt
 
 
 def support_profile_for_roles(roles: dict, fallback: str = '') -> dict:
+    # Check if combination is verified
+    boss = str(roles.get('boss') or '')
+    coder = str(roles.get('coder') or '')
+    verifier = str(roles.get('verifier') or '')
+    verified = _is_combination_verified(boss, coder, verifier)
+    if verified:
+        return {
+            'status': 'approved',
+            'label': 'Verified Combination',
+            'notes': ['Diese Kombination wurde erfolgreich verifiziert.'],
+            'official': True,
+        }
+
     entry = support_entry_for_roles(roles, fallback)
     if entry:
         return {
@@ -435,6 +448,26 @@ def support_profile_for_roles(roles: dict, fallback: str = '') -> dict:
         'notes': ['Kombination ist capability-seitig erlaubt, aber nicht Teil der offiziell getesteten Support-Matrix.'],
         'official': False,
     }
+
+
+def _is_combination_verified(boss: str, coder: str, verifier: str) -> bool:
+    """Check if agent/role combination is in verified_combinations.json."""
+    import json
+    from pathlib import Path
+    path = Path.home() / '.coder' / 'verified_combinations.json'
+    if not path.exists():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        combos = data.get('verified_combinations', [])
+        return any(
+            c.get('boss') == boss and
+            c.get('coder') == coder and
+            c.get('verifier') == verifier
+            for c in combos
+        )
+    except (json.JSONDecodeError, OSError):
+        return False
 
 
 def provider_agents() -> list[str]:
