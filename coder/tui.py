@@ -1952,8 +1952,8 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
 def _send_git_task_to_boss(project_root: Path, task: str) -> tuple[str, int]:
     """Send a git task to the Boss for execution.
 
-    The task is written to BOSS_ASSIGNMENT.md and the Boss is invoked
-    with the task as a prompt in a new tmux session.
+    Runs the Boss directly as a subprocess with output capture,
+    so the user can see the Boss working in real-time.
     Returns (message, rc).
     """
     git_cfg = _git_cfg()
@@ -1993,9 +1993,8 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
 
     assignment_path.write_text(git_context, encoding='utf-8')
 
-    # Kill any existing Boss session to avoid conflicts (ignore errors if session doesn't exist)
-    subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False, capture_output=True)
-    time.sleep(0.3)
+    # Log file for Boss output
+    log_file = project_root / '.coder' / 'boss_git_output.log'
 
     try:
         cfg = load_cfg()
@@ -2003,42 +2002,51 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
         cmd = build_cmd(boss)
         env = build_env(boss)
 
-        # Write task to a temp file for reliable passing
+        # Write task to a temp file
         task_file = project_root / '.coder' / 'git_task.txt'
         task_file.write_text(git_context, encoding='utf-8')
 
-        # Build the full command with --print flag using file input
-        # Claude CLI supports: --print "$(cat file)"
-        full_cmd = cmd + ['--print', '$(cat ' + str(task_file) + ')']
+        # Full command
+        full_cmd = cmd + ['--print', '@' + str(task_file)]
 
-        # Build a shell script that sources env and runs the Boss
-        env_cmds = []
-        for key, val in env.items():
-            if val:
-                # Properly quote the value for shell
-                val_quoted = val.replace("'", "'\"'\"'")
-                env_cmds.append(f"export {key}='{val_quoted}'")
+        # Print status for user
+        sep = '=' * 60
+        print(f'\n{sep}')
+        print(f'Boss arbeitet an Git-Aufgabe...')
+        print(f'{sep}')
+        print(f'Task: {task[:60]}...')
+        print(f'Log:  {log_file}')
+        print(f'{sep}\n')
+        print('--- Boss Output Start ---')
 
-        script_content = f"""#!/bin/bash
-cd {project_root}
-{chr(10).join(env_cmds)}
-{subprocess.list2cmdline(full_cmd)}
-"""
-        script_file = project_root / '.coder' / 'run_boss_task.sh'
-        script_file.write_text(script_content, encoding='utf-8')
-        script_file.chmod(0o755)
-
-        # Run via tmux detached
+        # Run Boss directly with output streaming
         result = subprocess.run(
-            ['tmux', 'new-session', '-d', '-s', BOSS_SESSION, '-c', str(project_root), str(script_file)],
+            full_cmd,
+            cwd=str(project_root),
+            env={**os.environ, **env},
             capture_output=True,
             text=True
         )
 
-        if result.returncode != 0:
-            return (f'Fehler beim Starten der Boss-Session (rc={result.returncode}): {result.stderr}', 1)
+        output = result.stdout + result.stderr
+        print(output)
 
-        return (f'Git-Aufgabe in Boss-Session "{BOSS_SESSION}" gestartet.\nBeobachte mit: tmux attach -t {BOSS_SESSION}\nBeende mit: tmux kill-session -t {BOSS_SESSION}', 0)
+        # Write to log file
+        log_file.write_text(output, encoding='utf-8')
+
+        # Append to Projekt-Plan.md for protocol
+        try:
+            from .orchestrator_defs import append_protocol
+            append_protocol(project_root, 'boss-git', 'git-task', f"Task: {task}\n\nOutput:\n{output}")
+        except Exception:
+            pass
+
+        print('--- Boss Output Ende ---')
+
+        if result.returncode != 0:
+            return (f'Boss-Fehler (rc={result.returncode}): {output[:500]}', 1)
+
+        return (f'Boss hat Git-Aufgabe abgeschlossen.\nOutput gespeichert in: {log_file}', 0)
 
     except Exception as e:
         import traceback
