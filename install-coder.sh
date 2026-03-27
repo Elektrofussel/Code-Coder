@@ -1252,41 +1252,57 @@ install_or_update_codex() {
   fi
 }
 
+_ensure_python312() {
+  # Returns the python3.12+ command to use, installs it if needed (self-contained, no system-deps flag)
+  local py_cmd=""
+  for py in python3.13 python3.12; do
+    command -v "$py" >/dev/null 2>&1 && py_cmd="$py" && break
+  done
+  if [ -n "$py_cmd" ]; then
+    printf '%s' "$py_cmd"; return 0
+  fi
+
+  log "Python 3.12+ nicht gefunden – installiere jetzt ..."
+  if command -v apt-get >/dev/null 2>&1; then
+    # Try direct apt first (Ubuntu 24.04+, some Debian configs)
+    if "${SUDO_CMD[@]}" apt-get install -y python3.12 2>/dev/null; then
+      command -v python3.12 >/dev/null 2>&1 && printf 'python3.12' && return 0
+    fi
+    # Enable Debian backports and retry
+    local codename=""
+    codename="$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-bookworm}")"
+    local bp_file="/etc/apt/sources.list.d/${codename}-backports.list"
+    if ! grep -qr "${codename}-backports" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+      log "Aktiviere ${codename}-backports fuer python3.12 ..."
+      echo "deb http://deb.debian.org/debian ${codename}-backports main" | "${SUDO_CMD[@]}" tee "$bp_file" >/dev/null
+      "${SUDO_CMD[@]}" apt-get update -qq 2>/dev/null || true
+    fi
+    "${SUDO_CMD[@]}" apt-get install -y -t "${codename}-backports" python3.12 2>/dev/null || \
+      "${SUDO_CMD[@]}" apt-get install -y python3.12 2>/dev/null || true
+  fi
+
+  for py in python3.13 python3.12; do
+    command -v "$py" >/dev/null 2>&1 && printf '%s' "$py" && return 0
+  done
+  return 1
+}
+
 install_or_update_kimi() {
   log "Installing/updating Kimi Code CLI (requires Python >= 3.12) ..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: pip3.12 install --break-system-packages kimi-cli"
+    log "DRY-RUN: python3.12 -m pip install --break-system-packages kimi-cli"
     return 0
   fi
 
-  # kimi-cli requires Python >= 3.12. Find or install it.
   local py_cmd=""
-  for py in python3.13 python3.12; do
-    if command -v "$py" >/dev/null 2>&1; then
-      py_cmd="$py"
-      break
-    fi
-  done
+  py_cmd="$(_ensure_python312)" || die "Python 3.12+ nicht verfuegbar. Bitte manuell installieren: apt-get install python3.12"
 
-  if [ -z "$py_cmd" ]; then
-    log "Python 3.12+ nicht gefunden – versuche python3.12 zu installieren ..."
-    if command -v apt-get >/dev/null 2>&1; then
-      # Debian Bookworm backports / Ubuntu
-      "${SUDO_CMD[@]}" apt-get install -y python3.12 2>/dev/null || true
-    fi
-    command -v python3.12 >/dev/null 2>&1 && py_cmd="python3.12" || true
-  fi
-
-  if [ -z "$py_cmd" ]; then
-    die "Python 3.12+ nicht gefunden und konnte nicht installiert werden. kimi-cli benoetigt Python >= 3.12."
-  fi
-
-  log "Verwende $py_cmd fuer kimi-cli Installation ..."
-  if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli 2>/dev/null || \
-     "$py_cmd" -m pip install --upgrade --user kimi-cli 2>/dev/null; then
+  log "Installiere kimi-cli mit $py_cmd ..."
+  if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli ||
+     "$py_cmd" -m pip install --upgrade --user kimi-cli; then
     log "Kimi Code CLI installed/updated successfully."
   else
-    die "Kimi Code CLI install failed. Versuche manuell: $py_cmd -m pip install kimi-cli"
+    die "Kimi Code CLI install fehlgeschlagen. Manuell: $py_cmd -m pip install kimi-cli"
   fi
 }
 
