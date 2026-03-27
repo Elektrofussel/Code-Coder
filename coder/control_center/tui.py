@@ -31,7 +31,7 @@ PAGES = [
     ("7", "Audit Log"),
 ]
 
-HELP_TEXT = """[bold cyan]AI Control Center 2.0 - Tastenkürzel[/bold cyan]
+HELP_TEXT = """[bold cyan]AI Control Center 2.5 - Tastenkürzel[/bold cyan]
 
 [yellow]Navigation:[/yellow]
   [cyan]1-7[/cyan]   Seite wechseln
@@ -41,16 +41,17 @@ HELP_TEXT = """[bold cyan]AI Control Center 2.0 - Tastenkürzel[/bold cyan]
 [yellow]Aktionen:[/yellow]
   [cyan]s[/cyan]     Setup-Wizard starten
   [cyan]d[/cyan]     coder doctor ausfuehren
-  [cyan]a[/cyan]     Agents-Verwaltung (Rollen/Modelle)
+  [cyan]a[/cyan]     Agents-Verwaltung (Rollen/Modelle) → sync to config
+  [cyan]t[/cyan]     Zur coder TUI wechseln
   [cyan]h/?[/cyan]   Hilfe ein-/ausblenden
   [cyan]q[/cyan]     Beenden
 """
 
-COMPACT_HELP_TEXT = """[bold cyan]AI Control Center 2.0[/bold cyan]
+COMPACT_HELP_TEXT = """[bold cyan]AI Control Center 2.5[/bold cyan]
 
 [yellow]Kurzbefehle:[/yellow]
   [cyan]1-7[/cyan] Seite  [cyan]p/Tab[/cyan] weiter  [cyan]r[/cyan] refresh
-  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]a[/cyan] agents  [cyan]h[/cyan] hilfe  [cyan]q[/cyan] quit
+  [cyan]s[/cyan] setup  [cyan]d[/cyan] doctor  [cyan]a[/cyan] agents  [cyan]t[/cyan] coder-tui  [cyan]h[/cyan] hilfe  [cyan]q[/cyan] quit
 """
 
 
@@ -1017,6 +1018,9 @@ def run_control_center_tui() -> None:
             elif key == "a":
                 action = "agents"
                 break
+            elif key == "t":
+                action = "main_tui"
+                break
 
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
@@ -1030,7 +1034,16 @@ def run_control_center_tui() -> None:
     elif action == "agents":
         from ..wizard import run_agents_wizard
         run_agents_wizard(wizard=True)
+        # Sync CC registry → config so CC remains authoritative source for roles
+        try:
+            from .bridge import sync_cc_to_config
+            sync_cc_to_config()
+        except Exception:
+            pass
         run_control_center_tui()
+    elif action == "main_tui":
+        import subprocess
+        subprocess.call(['python3', '-m', 'coder.orchestrator', 'tui'])
 
 
 def main() -> None:

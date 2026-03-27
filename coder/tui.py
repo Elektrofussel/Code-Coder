@@ -1070,7 +1070,7 @@ def _help_panel(compact: bool = False) -> Panel:
     txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
-    txt.append('- d doctor  s status  G git menu  z agent-status  A agents menu  Z dashboard  V version\n')
+    txt.append('- d doctor  s status  G git menu  z agent-status  A agents menu  Z dashboard  V version  C Control-Center\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch, History und Clone+Workspace\n')
@@ -1085,19 +1085,19 @@ def _footer(status_msg: str, theme: str, mode: str = 'wide', page: str = 'summar
         if mode == 'compact':
             line.append('[w]code [p]live [h]help [q]quit', style='bold')
         elif mode == 'medium':
-            line.append('[w]code [O]parallel [W]warmup [d]doctor [G]git [A]gents', style='bold')
-            line.append('\n[P]pause [E]recover [a]attach [x]stop [p/tab]page [t]theme [q]quit', style='dim')
+            line.append('[w]code [O]parallel [W]warmup [d]doctor [G]git [A]agents [C]CC', style='bold')
+            line.append('\n[P]pause [E]recover [a]attach [x]stop [p/tab]page [t]theme [h]help [q]quit', style='dim')
         else:
-            line.append('[g]setup [i]init [c]config [w]code [O]parallel [W]warmup [R]warmup-refresh', style='bold')
-            line.append('\n[P]pause [E]recover [e]resume | [a]attach [x]stop | [d]doctor [s]status | [p]live [h]help | [t]theme [v]view [q]quit', style='dim')
+            # Wide mode: keybindings shown in sidebar panel, footer = status only
+            line.append('[w]code [p]live [h]hilfe [q]quit', style='dim')
     elif page == 'live':
         if mode == 'compact':
             line.append('[1]boss [2]coder [3]verifier [0]all [p]review [h]help [q]quit', style='bold')
         elif mode == 'medium':
             line.append('[1]boss [2]coder [3]verifier [0]all [/]search [m]next-match', style='bold')
-            line.append('\n[p]review [h]help [q]quit', style='dim')
+            line.append('\n[p]review [k/j]scroll [f]follow [h]help [q]quit', style='dim')
         else:
-            line.append('[1]boss [2]coder [3]verifier [0]all [/]search [m]next-match [p]review [h]help [q]quit', style='bold')
+            line.append('[1]boss [2]coder [3]verifier [0]all [/]search [m/M]treffer [k/j]scroll [f]follow [p]review [q]quit', style='bold')
     elif page == 'review':
         if mode == 'compact':
             line.append('[1]files [2]diff [3]artifacts [0]all [p]live [h]help [q]quit', style='bold')
@@ -1504,7 +1504,10 @@ def _pause_live(live: Any, fd: int, old: list[Any]) -> None:
 
 def _resume_live(live: Any, fd: int) -> None:
     tty.setcbreak(fd)
-    live.start()
+    try:
+        live.start()
+    except Exception:
+        pass  # Already running – idempotent
 
 
 def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
@@ -1535,9 +1538,7 @@ def _run_interactive(live: Any, fd: int, old: list[Any], cmd: list[str], cwd: Pa
             _wait_return()
         return (f'finished rc={rc}: {" ".join(cmd)}', rc)
     except KeyboardInterrupt:
-        # Ctrl+C: resume TUI immediately, skip _wait_return which would
-        # be called in cbreak state (terminal already restored by finally).
-        _resume_live(live, fd)
+        # Ctrl+C: finally block handles _resume_live
         return (f'cancelled: {" ".join(cmd)}', 1)
     except Exception as e:
         print(f'failed: {e}')
@@ -2197,7 +2198,9 @@ def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
             print(out)
             msg = 'agents list'
         elif choice == '2':
-            msg, rc = _run_interactive(
+            # _run_interactive handles pause/wait/resume internally;
+            # return early to avoid calling _wait_return while live is running.
+            return _run_interactive(
                 live, fd, old,
                 ['python3', '-m', 'coder.orchestrator', 'agents', '--wizard'],
                 cwd=_repo_root(), title='Agents Wizard'
@@ -2267,27 +2270,30 @@ def _run_git_action(live: Any, fd: int, old: list[Any], project_root: Path, acti
 
 def _actions_panel(compact: bool = False) -> Panel:
     txt = Text()
-    txt.append('Project Actions\n', style='bold cyan')
+    txt.append('Tastenbelegungen\n', style='bold cyan')
     if compact:
-        txt.append('[g] setup  [i] init  [w] code  [O] parallel  [W] warmup  [A] agents\n')
-        txt.append('[P] pause  [e] resume  [d] doctor  [G] git  [B]/[F] bench\n')
-        txt.append('[b] boss  [a] attach  [x] stop  [:] palette\n', style='dim')
-        return Panel(txt, title='Actions', border_style='bright_blue')
-    txt.append('[g] control center setup  [i] init wizard  [w] code run (voller Loop)\n')
-    txt.append('[B] benchmark quick  [F] benchmark full\n')
-    txt.append('[W] erster Run mit Warm-up  [R] Warm-up refresh + Run\n')
-    txt.append('[P] pause request  [E] auto-recover  [e] resume safe point\n')
+        txt.append('[w] code  [O] parallel  [W] warmup  [b] boss  [a] attach  [x] stop\n')
+        txt.append('[G] git   [A] agents    [g] setup   [d] doctor  [C] CC-Admin\n')
+        txt.append('[p/Tab] Seite  [h] Hilfe  [q] Beenden  [:] Palette\n', style='dim')
+        return Panel(txt, title='Tastenbelegungen', border_style='bright_blue')
+    txt.append('Run\n', style='bold')
+    txt.append('[w] code run  [O] parallel  [W] warmup  [R] warmup-refresh\n')
+    txt.append('[B] bench quick  [F] bench full\n')
+    txt.append('Boss\n', style='bold')
+    txt.append('[b] boss start  [a] attach  [x] stop\n')
+    txt.append('[P] pause  [E] auto-recover  [e] resume\n')
     txt.append('[y] retry actor  [l] restart loop\n')
-    txt.append('[c] config wizard [u] update wizard [n] uninstall wizard\n')
-    txt.append('[b] boss start (nur Boss)  [a] boss attach   [x] stop run/boss\n')
-    txt.append('[d] doctor  [s] status  [G] git menu  [A] agents menu\n')
-    txt.append('[p/tab] page      [v] human/raw     [:] palette\n', style='dim')
-    txt.append('git: setup / status / pull / commit / push / branch / history / clone\n', style='dim')
-    txt.append('agents: list / set-role / set-model / wizard\n', style='dim')
-    txt.append('parallel: per [w]/[W]/[R] Dialog oder `code ... parallel ...` via palette\n', style='dim')
-    txt.append('dry-run: `--dry-run` CLI-Flag oder `dry-run` in Palette hinzufuegen\n', style='dim')
-    txt.append('benchmark: quick / full / json via palette', style='dim')
-    return Panel(txt, title='Actions', border_style='bright_blue')
+    txt.append('Tools\n', style='bold')
+    txt.append('[g] CC-Setup  [i] init  [c] config  [u] update  [n] uninstall\n')
+    txt.append('[d] doctor  [s] status  [K] concept-chat  [V] version\n')
+    txt.append('[G] git menu  [A] agents menu  [z] agent-status  [Z] dashboard\n')
+    txt.append('[C] Control Center Admin\n')
+    txt.append('Navigation\n', style='bold')
+    txt.append('[p/Tab] Seite  [1-3/0] Fokus  [h] Hilfe  [v] Raw/Human\n')
+    txt.append('[t] Theme  [r] Refresh  [q] Beenden\n')
+    txt.append('[/] Suche  [m/M] Treffer  [k/j] aelter/neuer  [f] follow\n', style='dim')
+    txt.append('[:] Palette  z.B. code 2 parallel, git branch, page review\n', style='dim')
+    return Panel(txt, title='Tastenbelegungen', border_style='bright_blue')
 
 
 def _parse_palette_command(cmd: str) -> tuple[str, str]:
@@ -3220,6 +3226,9 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                 elif ch == 'Z':
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'dashboard'], cwd=_repo_root(), title='Dashboard')
                     last_action='dashboard'; last_rc=rc
+                elif ch == 'C':
+                    status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'admin'], cwd=_repo_root(), title='Control Center Admin')
+                    last_action='control center'; last_rc=rc
                 elif ch == 'V':
                     rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'version'], cwd=_repo_root())
                     status_msg = out.strip() if out.strip() else 'version check'
