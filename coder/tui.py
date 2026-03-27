@@ -3029,20 +3029,16 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'config', '--wizard'], cwd=_repo_root(), title='Config Wizard')
                     last_action='config wizard'; last_rc=rc
                 elif ch == 'u':
-                    # Full update via install-coder.sh: code-coder repo + all configured agent CLIs
+                    # Full update: code-coder repo + claude + all supported agent CLIs (idempotent)
                     installer = _repo_root() / 'install-coder.sh'
                     if not installer.exists():
                         status_msg = f'Installer nicht gefunden: {installer}'; last_action='update'; last_rc=1
                     else:
-                        _cfg = load_cfg()
-                        _agents = _cfg.get('agents', {})
-                        update_cmd = ['bash', str(installer), '--non-interactive', '--skip-system-deps']
-                        if 'codex' in _agents:
-                            update_cmd.append('--with-codex')
-                        if 'kimi' in _agents:
-                            update_cmd.append('--with-kimi')
-                        if 'gemini' in _agents:
-                            update_cmd.append('--with-gemini')
+                        update_cmd = [
+                            'bash', str(installer),
+                            '--non-interactive', '--skip-system-deps',
+                            '--with-codex', '--with-kimi', '--with-gemini',
+                        ]
                         status_msg, rc = _run_interactive(live, fd, old, update_cmd, cwd=_repo_root(), title='Update (Code-Coder + Agents)')
                         last_action='update'; last_rc=rc
                 elif ch == 'n':
