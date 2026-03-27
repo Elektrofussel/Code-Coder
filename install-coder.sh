@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Self-reference for re-exec after repo update
+INSTALL_SCRIPT_SELF="${BASH_SOURCE[0]:-$0}"
+INSTALL_SCRIPT_ARGS=()
+
 REPO_URL="${CODER_REPO_URL:-https://git.ezzmor.cloud/ezzmor/Code-Coder.git}"
 INSTALL_DIR="${CODER_INSTALL_DIR:-/opt/code-coder}"
 BIN_LINK="${CODER_BIN_LINK:-/usr/local/bin/coder}"
@@ -801,11 +805,7 @@ check_prerequisites() {
   if [ "$INSTALL_CODEX" -eq 1 ]; then
     need_cmd npm
   fi
-  if [ "$INSTALL_KIMI" -eq 1 ]; then
-    if ! command -v pip3 >/dev/null 2>&1 && ! command -v pip >/dev/null 2>&1; then
-      need_cmd python3-pip
-    fi
-  fi
+  # pip presence is checked at runtime in install_or_update_kimi (auto-installs if missing)
   if [ "$INSTALL_GEMINI" -eq 1 ]; then
     need_cmd npm
   fi
@@ -852,6 +852,8 @@ install_or_update_repo() {
 
   if [ -d "$INSTALL_DIR/.git" ]; then
     log "Updating existing install at $INSTALL_DIR"
+    local commit_before=""
+    commit_before="$("${SUDO_CMD[@]}" git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
     if [ "$DRY_RUN" -ne 1 ] && ! "${SUDO_CMD[@]}" git -C "$INSTALL_DIR" diff --quiet 2>/dev/null; then
       if [ "$ALLOW_OVERWRITE" -eq 1 ]; then
         warn "Local modifications detected in $INSTALL_DIR"
@@ -865,6 +867,12 @@ install_or_update_repo() {
     fi
     run_privileged_cmd git -C "$INSTALL_DIR" fetch --all --prune
     run_privileged_cmd git -C "$INSTALL_DIR" checkout -B "$BRANCH" "origin/$BRANCH"
+    local commit_after=""
+    commit_after="$("${SUDO_CMD[@]}" git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
+    if [ -n "$commit_before" ] && [ "$commit_before" != "$commit_after" ]; then
+      log "Repository aktualisiert ($commit_before -> $commit_after). Starte Installer mit neuer Version neu..."
+      exec bash "$INSTALL_DIR/install-coder.sh" "${INSTALL_SCRIPT_ARGS[@]}"
+    fi
   else
     if [ -e "$INSTALL_DIR" ]; then
       if [ "$ALLOW_OVERWRITE" -eq 1 ]; then
@@ -895,6 +903,12 @@ install_system_dependencies() {
     logical_packages+=(curl ca-certificates sudo)
   fi
   if [ "$INSTALL_CODEX" -eq 1 ]; then
+    logical_packages+=(nodejs npm ca-certificates)
+  fi
+  if [ "$INSTALL_KIMI" -eq 1 ]; then
+    logical_packages+=(python3-pip)
+  fi
+  if [ "$INSTALL_GEMINI" -eq 1 ]; then
     logical_packages+=(nodejs npm ca-certificates)
   fi
 
@@ -1581,6 +1595,7 @@ print_summary() {
 
 main() {
   INITIAL_ARG_COUNT="$#"
+  INSTALL_SCRIPT_ARGS=("$@")
   parse_args "$@"
   prepare_privilege_mode
   resolve_target_user
