@@ -1252,15 +1252,35 @@ install_or_update_codex() {
   fi
 }
 
+# Check if kimi is actually authenticated (not just installed)
+# Uses --print probe to verify token is valid, not just expired
+_kimi_is_authenticated() {
+  local target_user="$1"
+  local kimi_bin="/usr/local/bin/kimi"
+
+  # Run a minimal prompt probe - if LLM is set (not "LLM not set"), auth works
+  local output
+  output="$(sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" HOME="/home/$target_user" "$kimi_bin" --print --prompt "x" 2>&1 || true)"
+  # Check for failure indicators
+  if echo "$output" | grep -qi "LLM not set\|missing\|invalid\|expired\|unauthorized\|not.*auth"; then
+    return 1
+  fi
+  # If we got any actual response (not error), auth is working
+  if [ -n "$output" ] && ! echo "$output" | grep -qi "error"; then
+    return 0
+  fi
+  return 1
+}
+
 # Run kimi login as target user, handling device-code OAuth flow
 # Stores credentials in target user's home so orchestrator can access them
 _run_kimi_oauth_as_user() {
   local target_user="$1"
   local kimi_bin="/usr/local/bin/kimi"
 
-  # Check if already logged in by probing
+  # Check if already logged in with proper probe (not just --version)
   if [ -n "$target_user" ] && [ "$target_user" != "root" ]; then
-    if sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" "$kimi_bin" --version 2>/dev/null | grep -q "kimi"; then
+    if _kimi_is_authenticated "$target_user"; then
       log "Kimi: already authenticated for user $target_user"
       return 0
     fi
@@ -1335,7 +1355,7 @@ _run_kimi_oauth_as_user() {
   local max_wait=300
   local waited=0
   while [ $waited -lt $max_wait ]; do
-    if sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" "$kimi_bin" --version 2>/dev/null | grep -q "kimi"; then
+    if _kimi_is_authenticated "$target_user"; then
       echo "Kimi: Authentication successful!"
       kill "$login_pid" 2>/dev/null || true
       return 0
