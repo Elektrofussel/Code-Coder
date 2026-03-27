@@ -66,6 +66,10 @@ def ensure_cli(
         rc = run_agent_installer_fn('Installing claude CLI (silent)', install_claude=True, install_codex=False)
     elif agent == 'codex':
         rc = run_agent_installer_fn('Installing codex CLI (silent)', install_claude=False, install_codex=True)
+    elif agent == 'kimi':
+        rc = subprocess.call(['pip', 'install', '--quiet', 'kimi-cli'])
+    elif agent == 'gemini':
+        rc = subprocess.call(['npm', 'install', '-g', '--silent', '@google/gemini-cli'])
     else:
         return False, 'no-installer'
     return (rc == 0 and resolve_cli_path_fn(cmd) is not None), ('installed' if rc == 0 else 'install-failed')
@@ -98,6 +102,9 @@ def default_probe(agent: str, cmd: str, model: str = '') -> str:
         return f"{cmd}{model_flag} -p 'Reply exactly: OK'"
     if agent == 'codex':
         return f"tmp=$(mktemp -d); cd $tmp; git init -q; timeout 25 {cmd} exec 'Reply exactly: OK'"
+    if agent in ('kimi', 'gemini'):
+        model_flag = f" --model {model}" if model else ''
+        return f"{cmd}{model_flag} -p 'Reply exactly: OK'"
     return 'echo OK'
 
 

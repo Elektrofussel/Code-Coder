@@ -118,6 +118,10 @@ def login_hint(agent: str, cmd: str) -> str:
         return f"{cmd} auth login"
     if agent == 'minimax':
         return f"{cmd} login"
+    if agent == 'kimi':
+        return f"{cmd} /login"
+    if agent == 'gemini':
+        return f"{cmd} auth login"
     return f"{cmd} --help"
 
 

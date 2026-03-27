@@ -1804,8 +1804,8 @@ class TestControlCenterBridge(unittest.TestCase):
         self.assertEqual(cfg["agents"]["zai"]["providerEnvKey"], "ZAI_API_KEY")
         self.assertEqual(cfg["agents"]["zai"]["profile"], "zai")
         self.assertNotIn("baseUrl", cfg["agents"]["zai"])
-        self.assertEqual(cfg["agents"]["kimi"]["cmd"], "python3")
-        self.assertEqual(cfg["agents"]["gemini"]["cmd"], "python3")
+        self.assertEqual(cfg["agents"]["kimi"]["cmd"], "kimi")    # CLI-based OAuth agent
+        self.assertEqual(cfg["agents"]["gemini"]["cmd"], "gemini")  # CLI-based OAuth agent
         self.assertEqual(cfg["agents"]["grok"]["cmd"], "python3")
         self.assertEqual(cfg["fallbacks"]["coder"], "grok")
 

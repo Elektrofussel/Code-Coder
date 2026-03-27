@@ -37,7 +37,7 @@ ZAI_PROFILE = 'zai'
 SECRETS_FILE = Path.home() / '.coder' / 'secrets.env'
 BASHRC_FILE = Path.home() / '.bashrc'
 CLAUDE_PERMISSION_MODES = ['bypassPermissions', 'default', 'acceptEdits', 'dontAsk', 'plan', 'auto']
-EXPERIMENTAL_PROVIDER_NAMES = ['openrouter', 'kimi', 'grok', 'gemini']
+EXPERIMENTAL_PROVIDER_NAMES = ['openrouter', 'grok']  # kimi + gemini nutzen jetzt OAuth CLI, kein API-Key
 
 
 def _parallel_agent_choices(agents: dict) -> list[str]:
@@ -815,6 +815,10 @@ def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_za
     for agent_name in ['zai', *EXPERIMENTAL_PROVIDER_NAMES]:
         if agent_name in agents:
             agents[agent_name]['authMethod'] = {'kind': 'openai_compatible_provider'}
+    for agent_name in ('kimi', 'gemini'):
+        if agent_name in agents:
+            agents[agent_name]['authMethod'] = {'kind': 'oauth_or_device_code'}
+            agents[agent_name]['loginHint'] = login_hint(agent_name, agent_name)
 
 
 def _role_choices(agents: dict) -> tuple[list[str], list[str], list[str]]:
