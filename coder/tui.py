@@ -3036,7 +3036,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     else:
                         update_cmd = [
                             'bash', str(installer),
-                            '--non-interactive', '--skip-system-deps',
+                            '--non-interactive',
                             '--with-codex', '--with-kimi', '--with-gemini',
                         ]
                         status_msg, rc = _run_interactive(live, fd, old, update_cmd, cwd=_repo_root(), title='Update (Code-Coder + Agents)')
