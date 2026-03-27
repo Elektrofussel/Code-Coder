@@ -1253,48 +1253,40 @@ install_or_update_codex() {
 }
 
 install_or_update_kimi() {
-  log "Installing/updating Kimi Code CLI via pipx/pip ..."
+  log "Installing/updating Kimi Code CLI (requires Python >= 3.12) ..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: pipx install kimi-cli"
+    log "DRY-RUN: pip3.12 install --break-system-packages kimi-cli"
     return 0
   fi
 
-  # Prefer pipx (correct tool for CLI apps, avoids PEP 668 restrictions)
-  if ! command -v pipx >/dev/null 2>&1; then
-    log "pipx nicht gefunden – installiere pipx ..."
-    if command -v apt-get >/dev/null 2>&1; then
-      "${SUDO_CMD[@]}" apt-get install -y pipx >/dev/null 2>&1 || true
+  # kimi-cli requires Python >= 3.12. Find or install it.
+  local py_cmd=""
+  for py in python3.13 python3.12; do
+    if command -v "$py" >/dev/null 2>&1; then
+      py_cmd="$py"
+      break
     fi
+  done
+
+  if [ -z "$py_cmd" ]; then
+    log "Python 3.12+ nicht gefunden – versuche python3.12 zu installieren ..."
+    if command -v apt-get >/dev/null 2>&1; then
+      # Debian Bookworm backports / Ubuntu
+      "${SUDO_CMD[@]}" apt-get install -y python3.12 2>/dev/null || true
+    fi
+    command -v python3.12 >/dev/null 2>&1 && py_cmd="python3.12" || true
   fi
 
-  if command -v pipx >/dev/null 2>&1; then
-    if pipx install kimi-cli 2>/dev/null || pipx upgrade kimi-cli 2>/dev/null; then
-      # Ensure pipx bin dir is in PATH
-      pipx ensurepath >/dev/null 2>&1 || true
-      log "Kimi Code CLI installed/updated via pipx successfully."
-      return 0
-    fi
+  if [ -z "$py_cmd" ]; then
+    die "Python 3.12+ nicht gefunden und konnte nicht installiert werden. kimi-cli benoetigt Python >= 3.12."
   fi
 
-  # Fallback: pip with --break-system-packages (dedicated container, root OK)
-  local pip_cmd=""
-  if command -v pip3 >/dev/null 2>&1; then
-    pip_cmd="pip3"
-  elif command -v pip >/dev/null 2>&1; then
-    pip_cmd="pip"
+  log "Verwende $py_cmd fuer kimi-cli Installation ..."
+  if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli 2>/dev/null || \
+     "$py_cmd" -m pip install --upgrade --user kimi-cli 2>/dev/null; then
+    log "Kimi Code CLI installed/updated successfully."
   else
-    log "pip nicht gefunden – versuche python3-pip zu installieren ..."
-    if command -v apt-get >/dev/null 2>&1; then
-      "${SUDO_CMD[@]}" apt-get install -y python3-pip >/dev/null 2>&1 || true
-    fi
-    command -v pip3 >/dev/null 2>&1 && pip_cmd="pip3" || true
-    command -v pip  >/dev/null 2>&1 && pip_cmd="pip"  || true
-    [ -z "$pip_cmd" ] && die "pip nicht gefunden und konnte nicht installiert werden."
-  fi
-  if $pip_cmd install --upgrade --break-system-packages kimi-cli; then
-    log "Kimi Code CLI installed/updated via pip successfully."
-  else
-    die "Kimi Code CLI install failed."
+    die "Kimi Code CLI install failed. Versuche manuell: $py_cmd -m pip install kimi-cli"
   fi
 }
 

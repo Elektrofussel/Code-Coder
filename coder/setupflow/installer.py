@@ -67,13 +67,9 @@ def ensure_cli(
     elif agent == 'codex':
         rc = run_agent_installer_fn('Installing codex CLI (silent)', install_claude=False, install_codex=True)
     elif agent == 'kimi':
-        if shutil.which('pipx'):
-            rc = subprocess.call(['pipx', 'install', 'kimi-cli'])
-            if rc != 0:
-                rc = subprocess.call(['pipx', 'upgrade', 'kimi-cli'])
-        else:
-            pip_cmd = 'pip3' if shutil.which('pip3') else 'pip'
-            rc = subprocess.call([pip_cmd, 'install', '--quiet', '--break-system-packages', 'kimi-cli'])
+        # kimi-cli requires Python >= 3.12
+        py_cmd = next((p for p in ('python3.12', 'python3.13') if shutil.which(p)), None) or 'python3'
+        rc = subprocess.call([py_cmd, '-m', 'pip', 'install', '--quiet', '--break-system-packages', 'kimi-cli'])
     elif agent == 'gemini':
         rc = subprocess.call(['npm', 'install', '-g', '--silent', '@google/gemini-cli'])
     else:
