@@ -489,16 +489,6 @@ def _oauth_login_commands(provider_id: str) -> dict:
                 "Ein Plus-Abo genuegt — kein separater API-Key noetig."
             ),
         },
-        "gemini": {
-            "cli": "gemini",
-            "login_args": ["auth", "login"],
-            "probe_args": ["--version"],
-            "hint": (
-                "Gemini CLI startet den Device-Auth-Flow. Oeffne die angezeigte URL im Browser\n"
-                "und melde dich mit deinem Google-Account an.\n"
-                "Ein Plus-/AI-Studio-Abo genuegt — kein separater API-Key noetig."
-            ),
-        },
     }
     return commands.get(provider_id, {})
 
