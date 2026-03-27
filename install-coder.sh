@@ -1256,12 +1256,23 @@ install_or_update_kimi() {
   log "Installing/updating Kimi Code CLI ..."
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: curl -L code.kimi.com/install.sh | bash"
+    log "DRY-RUN: uv tool install --python 3.13 kimi-cli"
     return 0
   fi
 
-  # Use official Kimi install script: installs uv, then uv tool install --python 3.13 kimi-cli
-  if curl -L code.kimi.com/install.sh 2>/dev/null | bash 2>&1; then
+  # Ensure uv is installed and in PATH
+  local uv_bin="$HOME/.local/bin/uv"
+  if [ ! -f "$uv_bin" ]; then
+    log "Installing uv ..."
+    if ! curl -fsSL https://astral.sh/uv/install.sh 2>/dev/null | bash 2>&1; then
+      warn "uv installation failed."
+      return 1
+    fi
+  fi
+
+  # Add uv to PATH and install kimi-cli
+  export PATH="$HOME/.local/bin:$PATH"
+  if "$uv_bin" tool install --python 3.13 kimi-cli 2>&1; then
     log "Kimi Code CLI installed successfully."
   else
     warn "Kimi Code CLI installation failed."
