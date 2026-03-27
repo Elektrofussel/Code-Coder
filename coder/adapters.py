@@ -170,7 +170,9 @@ def build_cmd(agent: AgentSpec) -> list[str]:
     # Skip --model for MiniMax: it uses ANTHROPIC_MODEL env var which the CLI
     # validates differently. MiniMax models (MiniMax-M2.7 etc.) are not recognized
     # by the CLI's --model validation but work via env var.
-    if model and agent.name != 'minimax':
+    # Skip --model for kimi: the kimi CLI uses model names like "kimi-for-coding"
+    # not "kimi-k2-5" - let it use its default model from config instead.
+    if model and agent.name not in ('minimax', 'kimi'):
         cmd.extend(['--model', model])
     if permission_mode:
         cmd.extend(['--permission-mode', permission_mode])
