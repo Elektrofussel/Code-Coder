@@ -823,13 +823,26 @@ def _run_oauth_login(console, provider_id: str) -> bool:
         if export_hint:
             console.print(f"[yellow]Fuer neue Shells: {export_hint}[/yellow]")
 
+    # Get the orchestrator user - for kimi/gemini, OAuth must run as this user
+    # so credentials are stored in the right place for the orchestrator
+    runner_user = _default_claude_runner_user() if provider_id in ("kimi", "gemini") else None
+
     console.print(f"\n[bold yellow]OAuth-Login fuer {provider_id}:[/bold yellow]")
     console.print(f"[dim]{hint}[/dim]\n")
-    console.print(f"[cyan]Starte: {shlex.join([cli_path, *login_args])}[/cyan]\n")
+
+    # Build the command - use sudo for kimi/gemini to run as orchestrator user
+    if runner_user:
+        login_cmd = ["sudo", "-u", runner_user, cli_path, *login_args]
+        probe_cmd = ["sudo", "-u", runner_user, cli_path, *probe_args]
+        console.print(f"[cyan]Starte: sudo -u {runner_user} {cli_path} {' '.join(login_args)}[/cyan]\n")
+    else:
+        login_cmd = [cli_path, *login_args]
+        probe_cmd = [cli_path, *probe_args]
+        console.print(f"[cyan]Starte: {shlex.join(login_cmd)}[/cyan]\n")
 
     # Run the login command interactively
     try:
-        rc = subprocess.call([cli_path, *login_args])
+        rc = subprocess.call(login_cmd)
     except KeyboardInterrupt:
         console.print("\n[yellow]OAuth-Login abgebrochen.[/yellow]")
         return False
@@ -838,10 +851,11 @@ def _run_oauth_login(console, provider_id: str) -> bool:
         return False
 
     # Probe to verify login succeeded
-    console.print(f"\n[dim]Pruefe Login... ({shlex.join([cli_path, *probe_args])})[/dim]")
+    probe_display = shlex.join(probe_cmd) if not runner_user else f"sudo -u {runner_user} {cli_path} {' '.join(probe_args)}"
+    console.print(f"\n[dim]Pruefe Login... ({probe_display})[/dim]")
     try:
         result = subprocess.run(
-            [cli_path, *probe_args],
+            probe_cmd,
             capture_output=True,
             text=True,
             timeout=60,

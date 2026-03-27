@@ -1252,6 +1252,104 @@ install_or_update_codex() {
   fi
 }
 
+# Run kimi login as target user, handling device-code OAuth flow
+# Stores credentials in target user's home so orchestrator can access them
+_run_kimi_oauth_as_user() {
+  local target_user="$1"
+  local kimi_bin="/usr/local/bin/kimi"
+
+  # Check if already logged in by probing
+  if [ -n "$target_user" ] && [ "$target_user" != "root" ]; then
+    if sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" "$kimi_bin" --version 2>/dev/null | grep -q "kimi"; then
+      log "Kimi: already authenticated for user $target_user"
+      return 0
+    fi
+  fi
+
+  # Skip OAuth if non-interactive mode
+  if [ "$NON_INTERACTIVE" -eq 1 ]; then
+    warn "Kimi: OAuth login skipped in non-interactive mode."
+    warn "Run 'sudo -u $target_user $kimi_bin login' manually, then re-run installer."
+    return 0
+  fi
+
+  log "Starting Kimi OAuth login for user '$target_user' ..."
+  log "This requires opening a URL in a browser on THIS machine."
+
+  # Start kimi login with JSON output to capture device code
+  local output_file
+  output_file="$(mktemp)"
+  trap "rm -f '$output_file'" EXIT
+
+  # Run kimi login in background, capturing output
+  sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" "$kimi_bin" login --json > "$output_file" 2>&1 &
+  local login_pid=$!
+
+  # Wait briefly for initial output
+  sleep 2
+
+  # Parse verification_url and user_code from JSON lines
+  local verification_url="" user_code=""
+  while IFS= read -r line; do
+    case "$line" in
+      *'"verification_url"'*'"'*"'*)
+        verification_url="$(echo "$line" | grep -o '"verification_url": *"[^"]*"' | sed 's/.*"verification_url": *"\([^"]*\)"/\1/')"
+        ;;
+      *'"user_code"'*'"'*"'*)
+        user_code="$(echo "$line" | grep -o '"user_code": *"[^"]*"' | sed 's/.*"user_code": *"\([^"]*\)"/\1/')"
+        ;;
+    esac
+  done < "$output_file"
+
+  if [ -z "$verification_url" ] || [ -z "$user_code" ]; then
+    # Check if login already succeeded quickly
+    if sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" "$kimi_bin" --version 2>/dev/null | grep -q "kimi"; then
+      log "Kimi: authentication completed quickly"
+      kill "$login_pid" 2>/dev/null || true
+      return 0
+    fi
+    warn "Kimi: could not parse OAuth device code from login output"
+    kill "$login_pid" 2>/dev/null || true
+    return 1
+  fi
+
+  echo ""
+  echo "============================================================"
+  echo "  Kimi OAuth Authentication Required"
+  echo "============================================================"
+  echo ""
+  echo "  1. Open this URL on THIS machine (where the installer runs):"
+  echo ""
+  echo "     $verification_url"
+  echo ""
+  echo "  2. Enter this code when prompted:"
+  echo ""
+  echo "     $user_code"
+  echo ""
+  echo "  3. Complete the login in your browser"
+  echo ""
+  echo "============================================================"
+  echo ""
+
+  # Poll for completion (max 5 minutes)
+  local max_wait=300
+  local waited=0
+  while [ $waited -lt $max_wait ]; do
+    if sudo -u "$target_user" env PATH="/usr/local/bin:/usr/bin:/bin" "$kimi_bin" --version 2>/dev/null | grep -q "kimi"; then
+      echo "Kimi: Authentication successful!"
+      kill "$login_pid" 2>/dev/null || true
+      return 0
+    fi
+    sleep 5
+    waited=$((waited + 5))
+    echo "  Waiting for authentication... ($waited/$max_wait seconds)"
+  done
+
+  warn "Kimi: OAuth login timed out after $max_wait seconds"
+  kill "$login_pid" 2>/dev/null || true
+  return 1
+}
+
 install_or_update_kimi() {
   log "Installing/updating Kimi Code CLI ..."
 
@@ -1272,12 +1370,31 @@ install_or_update_kimi() {
 
   # Add uv to PATH and install kimi-cli
   export PATH="$HOME/.local/bin:$PATH"
-  if "$uv_bin" tool install --python 3.13 kimi-cli 2>&1; then
-    log "Kimi Code CLI installed successfully."
-  else
+  if ! "$uv_bin" tool install --python 3.13 kimi-cli 2>&1; then
     warn "Kimi Code CLI installation failed."
     warn "Skipping kimi-cli installation, continuing with remaining steps..."
+    return 1
   fi
+  log "Kimi Code CLI installed successfully."
+
+  # Ensure kimi is accessible via /usr/local/bin/kimi (common PATH location)
+  local kimi_source="$HOME/.local/bin/kimi"
+  local kimi_link="/usr/local/bin/kimi"
+  if [ -f "$kimi_source" ] && [ ! -L "$kimi_link" ]; then
+    ln -sf "$kimi_source" "$kimi_link"
+  fi
+
+  # Ensure kimi is linked in target user's ~/.local/bin if different from root
+  if [ "$TARGET_USER" != "root" ] && [ -d "/home/$TARGET_USER/.local/bin" ]; then
+    local user_kimi="/home/$TARGET_USER/.local/bin/kimi"
+    if [ ! -e "$user_kimi" ]; then
+      ln -sf "$kimi_source" "$user_kimi"
+      chown -h "$TARGET_USER:$TARGET_GROUP" "$user_kimi"
+    fi
+  fi
+
+  # Run OAuth login as the target user (not root) so credentials are stored correctly
+  _run_kimi_oauth_as_user "$TARGET_USER"
 }
 
 install_or_update_gemini() {
