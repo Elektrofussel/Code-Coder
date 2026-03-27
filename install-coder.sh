@@ -891,7 +891,7 @@ install_or_update_repo() {
 }
 
 install_system_dependencies() {
-  local logical_packages=(tmux python3-rich python3-cryptography bash-completion)
+  local logical_packages=(tmux python3-rich python3-cryptography bash-completion python3-pip)
   local packages=()
   local unique_packages=()
   local package
@@ -1322,6 +1322,22 @@ install_or_update_gemini() {
   fi
 }
 
+install_python_package() {
+  if [ "$INSTALL_CODE_CODER" -ne 1 ]; then
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: pip install -e $INSTALL_DIR"
+    return 0
+  fi
+  log "Installing code-coder Python package..."
+  if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR"[scripts] 2>/dev/null; then
+    warn "pip install -e failed, trying without scripts..."
+    "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR" || true
+  fi
+  log "Python package installed."
+}
+
 install_symlinks() {
   ensure_dir "$(dirname "$BIN_LINK")"
   ensure_dir "$(dirname "$CONTROL_BIN_LINK")"
@@ -1640,6 +1656,7 @@ main() {
 
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     install_or_update_repo
+    install_python_package
   fi
 
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
