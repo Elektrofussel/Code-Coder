@@ -1253,56 +1253,86 @@ install_or_update_codex() {
 }
 
 _ensure_python312() {
-  # Returns the python3.12+ command to use, installs it if needed (self-contained, no system-deps flag)
-  local py_cmd=""
-  for py in python3.13 python3.12; do
-    command -v "$py" >/dev/null 2>&1 && py_cmd="$py" && break
-  done
-  if [ -n "$py_cmd" ]; then
-    printf '%s' "$py_cmd"; return 0
-  fi
-
-  log "Python 3.12+ nicht gefunden – installiere jetzt ..."
-  if command -v apt-get >/dev/null 2>&1; then
-    # Try direct apt first (Ubuntu 24.04+, some Debian configs)
-    if "${SUDO_CMD[@]}" apt-get install -y python3.12 2>/dev/null; then
-      command -v python3.12 >/dev/null 2>&1 && printf 'python3.12' && return 0
-    fi
-    # Enable Debian backports and retry
-    local codename=""
-    codename="$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-bookworm}")"
-    local bp_file="/etc/apt/sources.list.d/${codename}-backports.list"
-    if ! grep -qr "${codename}-backports" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-      log "Aktiviere ${codename}-backports fuer python3.12 ..."
-      echo "deb http://deb.debian.org/debian ${codename}-backports main" | "${SUDO_CMD[@]}" tee "$bp_file" >/dev/null
-      "${SUDO_CMD[@]}" apt-get update -qq 2>/dev/null || true
-    fi
-    "${SUDO_CMD[@]}" apt-get install -y -t "${codename}-backports" python3.12 2>/dev/null || \
-      "${SUDO_CMD[@]}" apt-get install -y python3.12 2>/dev/null || true
-  fi
-
+  # Returns python3.12+ command if available, else empty string
   for py in python3.13 python3.12; do
     command -v "$py" >/dev/null 2>&1 && printf '%s' "$py" && return 0
   done
   return 1
 }
 
+_try_install_python312() {
+  # Attempt to install python3.12, return 0 on success, 1 on failure
+  if ! command -v apt-get >/dev/null 2>&1; then
+    return 1
+  fi
+
+  local codename=""
+  codename="$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-}")"
+  [ -z "$codename" ] && return 1
+
+  # Try direct apt install first (Ubuntu 24.04 has python3.12 in main)
+  if "${SUDO_CMD[@]}" apt-get install -y python3.12 >/dev/null 2>&1; then
+    command -v python3.12 >/dev/null 2>&1 && return 0
+  fi
+
+  # Try enabling backports
+  local bp_file="/etc/apt/sources.list.d/${codename}-backports.list"
+  if [ -n "$codename" ]; then
+    if ! grep -qr "${codename}-backports" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+      log "Aktiviere ${codename}-backports fuer python3.12 ..."
+      printf 'deb http://deb.debian.org/debian %s-backports main\n' "$codename" | "${SUDO_CMD[@]}" tee "$bp_file" >/dev/null 2>&1 || return 1
+      "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || return 1
+    fi
+    if "${SUDO_CMD[@]}" apt-get install -y -t "${codename}-backports" python3.12 >/dev/null 2>&1; then
+      command -v python3.12 >/dev/null 2>&1 && return 0
+    fi
+  fi
+
+  # Try deadsnakes PPA (Ubuntu)
+  if "${SUDO_CMD[@]}" add-apt-repository -y ppa:deadsnakes/ppa >/dev/null 2>&1; then
+    "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || true
+    if "${SUDO_CMD[@]}" apt-get install -y python3.12 >/dev/null 2>&1; then
+      command -v python3.12 >/dev/null 2>&1 && return 0
+    fi
+  fi
+
+  return 1
+}
+
 install_or_update_kimi() {
   log "Installing/updating Kimi Code CLI (requires Python >= 3.12) ..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: python3.12 -m pip install --break-system-packages kimi-cli"
+    log "DRY-RUN: pip install --break-system-packages kimi-cli"
     return 0
   fi
 
   local py_cmd=""
-  py_cmd="$(_ensure_python312)" || die "Python 3.12+ nicht verfuegbar. Bitte manuell installieren: apt-get install python3.12"
+  # First check if python3.12/3.13 already exists
+  py_cmd="$(_ensure_python312)" || true
+
+  if [ -z "$py_cmd" ]; then
+    # Try to install python3.12
+    log "Python 3.12+ nicht gefunden – versuche Installation..."
+    if _try_install_python312; then
+      py_cmd="$(_ensure_python312)" || true
+    fi
+  fi
+
+  if [ -z "$py_cmd" ]; then
+    # Last resort: try with python3 and pip - let pip fail with clear message
+    py_cmd="python3"
+  fi
 
   log "Installiere kimi-cli mit $py_cmd ..."
-  if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli ||
-     "$py_cmd" -m pip install --upgrade --user kimi-cli; then
+  if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli 2>&1; then
     log "Kimi Code CLI installed/updated successfully."
   else
-    die "Kimi Code CLI install fehlgeschlagen. Manuell: $py_cmd -m pip install kimi-cli"
+    # If python3.12 was supposed to be used, show clear error
+    if [ "$py_cmd" != "python3" ]; then
+      die "Kimi Code CLI install fehlgeschlagen. Bitte manuell installieren: apt-get install python3.12 && pip install kimi-cli"
+    else
+      die "Kimi Code CLI install fehlgeschlagen (pip require Python >= 3.12). Bitte python3.12 installieren."
+    fi
   fi
 }
 
