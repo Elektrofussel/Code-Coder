@@ -26,6 +26,8 @@ INSTALL_SHELL_HOOK=1
 ALLOW_OVERWRITE=1
 INSTALL_CLAUDE=1
 INSTALL_CODEX=0
+INSTALL_KIMI=0
+INSTALL_GEMINI=0
 INTERACTIVE_MODE="auto"
 INTERACTIVE_ENABLED=0
 INITIAL_ARG_COUNT=0
@@ -76,6 +78,8 @@ Optionen:
   --control-bin-link P  Symlink fuer code-coder-control
   --target-user USER    Zieluser fuer ~/.bashrc und User-Completion
   --with-codex          Codex CLI per npm -g installieren/aktualisieren
+  --with-kimi           Kimi Code CLI per pip installieren/aktualisieren
+  --with-gemini         Google Gemini CLI per npm -g installieren/aktualisieren
   --skip-claude         Claude Code Install/Update ueberspringen
   --skip-system-deps    System-/Runtime-Dependencies nicht anfassen
   --skip-shell-hook     Bash-Completion-Dateien/Hook nicht schreiben
@@ -505,6 +509,12 @@ parse_args() {
       --with-codex)
         INSTALL_CODEX=1
         ;;
+      --with-kimi)
+        INSTALL_KIMI=1
+        ;;
+      --with-gemini)
+        INSTALL_GEMINI=1
+        ;;
       --skip-claude)
         INSTALL_CLAUDE=0
         ;;
@@ -791,6 +801,12 @@ check_prerequisites() {
   if [ "$INSTALL_CODEX" -eq 1 ]; then
     need_cmd npm
   fi
+  if [ "$INSTALL_KIMI" -eq 1 ]; then
+    need_cmd pip3
+  fi
+  if [ "$INSTALL_GEMINI" -eq 1 ]; then
+    need_cmd npm
+  fi
 }
 
 show_plan() {
@@ -798,6 +814,8 @@ show_plan() {
   log "- code-coder : $([ "$INSTALL_CODE_CODER" -eq 1 ] && echo yes || echo no)"
   log "- claude     : $([ "$INSTALL_CLAUDE" -eq 1 ] && echo yes || echo no)"
   log "- codex      : $([ "$INSTALL_CODEX" -eq 1 ] && echo yes || echo no)"
+  log "- kimi       : $([ "$INSTALL_KIMI" -eq 1 ] && echo yes || echo no)"
+  log "- gemini     : $([ "$INSTALL_GEMINI" -eq 1 ] && echo yes || echo no)"
   log "- system-deps: $([ "$INSTALL_SYSTEM_DEPS" -eq 1 ] && echo yes || echo no)"
   if [ "$INSTALL_SYSTEM_DEPS" -eq 1 ]; then
     log "- pkg-manager: ${PACKAGE_MANAGER:-manual}"
@@ -1218,6 +1236,38 @@ install_or_update_codex() {
   fi
 }
 
+install_or_update_kimi() {
+  log "Installing/updating Kimi Code CLI via pip ..."
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: pip3 install --upgrade kimi-cli"
+    return 0
+  fi
+  if ! command -v pip3 >/dev/null 2>&1; then
+    die "pip3 nicht gefunden. Installiere python3-pip oder starte erneut ohne --with-kimi."
+  fi
+  if pip3 install --upgrade kimi-cli; then
+    log "Kimi Code CLI installed/updated successfully."
+  else
+    die "Kimi Code CLI install failed."
+  fi
+}
+
+install_or_update_gemini() {
+  log "Installing/updating Google Gemini CLI via npm -g ..."
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: npm install -g @google/gemini-cli"
+    return 0
+  fi
+  if ! command -v npm >/dev/null 2>&1; then
+    die "npm nicht gefunden. Installiere nodejs/npm oder starte erneut ohne --with-gemini."
+  fi
+  if "${SUDO_CMD[@]}" npm install -g @google/gemini-cli; then
+    log "Google Gemini CLI installed/updated successfully."
+  else
+    die "Google Gemini CLI install failed."
+  fi
+}
+
 install_symlinks() {
   ensure_dir "$(dirname "$BIN_LINK")"
   ensure_dir "$(dirname "$CONTROL_BIN_LINK")"
@@ -1497,6 +1547,8 @@ print_summary() {
   fi
   echo "- claude: $([ "$INSTALL_CLAUDE" -eq 1 ] && echo selected || echo skipped)"
   echo "- codex : $([ "$INSTALL_CODEX" -eq 1 ] && echo selected || echo skipped)"
+  echo "- kimi  : $([ "$INSTALL_KIMI" -eq 1 ] && echo selected || echo skipped)"
+  echo "- gemini: $([ "$INSTALL_GEMINI" -eq 1 ] && echo selected || echo skipped)"
   if [ "$INSTALL_CLAUDE" -eq 1 ]; then
     echo "- claude-user: $CLAUDE_RUNNER_USER"
     echo "- claude-wrapper: $CLAUDE_WRAPPER_BIN"
@@ -1540,6 +1592,12 @@ main() {
   fi
   if [ "$INSTALL_CODEX" -eq 1 ]; then
     install_or_update_codex
+  fi
+  if [ "$INSTALL_KIMI" -eq 1 ]; then
+    install_or_update_kimi
+  fi
+  if [ "$INSTALL_GEMINI" -eq 1 ]; then
+    install_or_update_gemini
   fi
 
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then

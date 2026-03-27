@@ -822,7 +822,10 @@ def _set_agent_metadata(agents: dict, claude_cmd: str, codex_cmd: str, enable_za
 
 
 def _role_choices(agents: dict) -> tuple[list[str], list[str], list[str]]:
-    names = _ordered_agent_names(set(agents.keys()))
+    # Only offer agents that are installed and authenticated.
+    # If the fields are absent (legacy/manual config), treat as eligible.
+    ready = {n for n, a in agents.items() if a.get('available', True) and a.get('oauthReady', True)}
+    names = _ordered_agent_names(ready)
     boss_choices = agents_for_role(names, 'boss', agents)
     coder_choices = agents_for_role(names, 'coder', agents)
     verifier_choices = agents_for_role(names, 'verifier', agents)
