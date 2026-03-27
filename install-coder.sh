@@ -802,7 +802,9 @@ check_prerequisites() {
     need_cmd npm
   fi
   if [ "$INSTALL_KIMI" -eq 1 ]; then
-    need_cmd pip3
+    if ! command -v pip3 >/dev/null 2>&1 && ! command -v pip >/dev/null 2>&1; then
+      need_cmd python3-pip
+    fi
   fi
   if [ "$INSTALL_GEMINI" -eq 1 ]; then
     need_cmd npm
@@ -1239,13 +1241,29 @@ install_or_update_codex() {
 install_or_update_kimi() {
   log "Installing/updating Kimi Code CLI via pip ..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: pip3 install --upgrade kimi-cli"
+    log "DRY-RUN: pip install --upgrade kimi-cli"
     return 0
   fi
-  if ! command -v pip3 >/dev/null 2>&1; then
-    die "pip3 nicht gefunden. Installiere python3-pip oder starte erneut ohne --with-kimi."
+  # Resolve pip command: prefer pip3, fall back to pip, auto-install if missing
+  local pip_cmd=""
+  if command -v pip3 >/dev/null 2>&1; then
+    pip_cmd="pip3"
+  elif command -v pip >/dev/null 2>&1; then
+    pip_cmd="pip"
+  else
+    log "pip nicht gefunden – versuche python3-pip zu installieren ..."
+    if command -v apt-get >/dev/null 2>&1; then
+      "${SUDO_CMD[@]}" apt-get install -y python3-pip >/dev/null 2>&1 || true
+    fi
+    if command -v pip3 >/dev/null 2>&1; then
+      pip_cmd="pip3"
+    elif command -v pip >/dev/null 2>&1; then
+      pip_cmd="pip"
+    else
+      die "pip nicht gefunden und konnte nicht installiert werden."
+    fi
   fi
-  if pip3 install --upgrade kimi-cli; then
+  if $pip_cmd install --upgrade kimi-cli; then
     log "Kimi Code CLI installed/updated successfully."
   else
     die "Kimi Code CLI install failed."

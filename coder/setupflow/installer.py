@@ -67,7 +67,8 @@ def ensure_cli(
     elif agent == 'codex':
         rc = run_agent_installer_fn('Installing codex CLI (silent)', install_claude=False, install_codex=True)
     elif agent == 'kimi':
-        rc = subprocess.call(['pip', 'install', '--quiet', 'kimi-cli'])
+        pip_cmd = 'pip3' if shutil.which('pip3') else 'pip'
+        rc = subprocess.call([pip_cmd, 'install', '--quiet', 'kimi-cli'])
     elif agent == 'gemini':
         rc = subprocess.call(['npm', 'install', '-g', '--silent', '@google/gemini-cli'])
     else:
