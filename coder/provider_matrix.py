@@ -421,19 +421,7 @@ def support_entry_for_roles(roles: dict, fallback: str = '') -> SupportMatrixEnt
 
 
 def support_profile_for_roles(roles: dict, fallback: str = '') -> dict:
-    # Check if combination is verified
-    boss = str(roles.get('boss') or '')
-    coder = str(roles.get('coder') or '')
-    verifier = str(roles.get('verifier') or '')
-    verified = _is_combination_verified(boss, coder, verifier)
-    if verified:
-        return {
-            'status': 'approved',
-            'label': 'Verified Combination',
-            'notes': ['Diese Kombination wurde erfolgreich verifiziert.'],
-            'official': True,
-        }
-
+    # Check official support matrix first — stable/limited paths take precedence
     entry = support_entry_for_roles(roles, fallback)
     if entry:
         return {
@@ -442,6 +430,19 @@ def support_profile_for_roles(roles: dict, fallback: str = '') -> dict:
             'notes': list(entry.notes),
             'official': entry.status in ('stable', 'limited'),
         }
+
+    # Check if combination has been user-verified (approved after successful run)
+    boss = str(roles.get('boss') or '')
+    coder = str(roles.get('coder') or '')
+    verifier = str(roles.get('verifier') or '')
+    if _is_combination_verified(boss, coder, verifier):
+        return {
+            'status': 'approved',
+            'label': 'Verified Combination',
+            'notes': ['Diese Kombination wurde erfolgreich verifiziert.'],
+            'official': True,
+        }
+
     return {
         'status': 'experimental',
         'label': 'Experimental Path',

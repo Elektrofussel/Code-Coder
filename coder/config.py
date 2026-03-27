@@ -214,6 +214,13 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
     # assignments are respected without auto-repair. Every configured
     # agent can fulfill any role regardless of role_capabilities.
 
+    # Clean up dangling fallbacks (fallback agent not in configured agents)
+    for fkey in list(fallbacks.keys()):
+        fval = fallbacks.get(fkey, '')
+        if fval and fval not in agents:
+            del fallbacks[fkey]
+            changed = True
+
     workspace = str(data.get('workspace') or '').strip()
     if _workspace_needs_repair(workspace):
         replacement = _default_workspace_dir()

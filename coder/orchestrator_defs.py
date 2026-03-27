@@ -340,11 +340,17 @@ def agent_from_cfg(cfg: dict, role_key: str, project_root: Path | None = None) -
 def boss_fallback_agent(cfg: dict, project_root: Path | None = None) -> AgentSpec | None:
     """Return a configured fallback agent for the boss role.
 
-    The fallback is read from cfg['fallbacks']['boss']. If not configured,
-    returns None and the caller should use recovery policies (retry, block).
+    First checks cfg['fallbacks']['boss']. If not explicitly configured,
+    falls back implicitly to the coder agent (if it can fulfill the boss role).
     """
     fallbacks = cfg.get('fallbacks', {})
     boss_fallback = str(fallbacks.get('boss') or '').strip().lower()
+
+    # If no explicit boss fallback, use the coder agent as implicit fallback
+    if not boss_fallback:
+        roles = cfg.get('roles', {})
+        boss_fallback = str(roles.get('coder') or '').strip().lower()
+
     if not boss_fallback:
         return None
     agents = cfg.get('agents', {})

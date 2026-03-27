@@ -24,8 +24,10 @@ class ConfigMigrationTest(TestCase):
         self.assertEqual(cfg['configVersion'], CONFIG_VERSION)
         self.assertEqual(cfg['appVersion'], APP_VERSION)
         self.assertEqual(cfg['agents']['claude']['model'], 'claude-opus-4-6')
-        self.assertEqual(cfg['roles']['coder'], 'claude')
+        # Roles are user-controlled and preserved as-is (no auto-repair)
+        self.assertEqual(cfg['roles']['coder'], 'minimax')
         self.assertEqual(cfg['roles']['verifier'], 'openrouter')
+        # Dangling fallback (minimax not in agents) gets cleaned up
         self.assertEqual(cfg['fallbacks'], {})
 
     def test_migrate_state_backfills_versions(self) -> None:
@@ -55,8 +57,9 @@ class ConfigMigrationTest(TestCase):
                 )
 
         self.assertTrue(changed)
+        # Roles are user-controlled: identical roles are preserved (no auto-spread)
         self.assertEqual(cfg['roles']['boss'], 'claude')
-        self.assertEqual(cfg['roles']['coder'], 'codex')
-        self.assertEqual(cfg['roles']['verifier'], 'minimax')
+        self.assertEqual(cfg['roles']['coder'], 'claude')
+        self.assertEqual(cfg['roles']['verifier'], 'claude')
         self.assertEqual(cfg['workspace'], str(workspace))
         self.assertEqual(cfg['lastProjectRoot'], str(workspace))
