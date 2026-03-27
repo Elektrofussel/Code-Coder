@@ -805,7 +805,7 @@ check_prerequisites() {
   if [ "$INSTALL_CODEX" -eq 1 ]; then
     need_cmd npm
   fi
-  # pip presence is checked at runtime in install_or_update_kimi (auto-installs if missing)
+  # Kimi install script handles uv and Python dependency itself
   if [ "$INSTALL_GEMINI" -eq 1 ]; then
     need_cmd npm
   fi
@@ -1252,84 +1252,19 @@ install_or_update_codex() {
   fi
 }
 
-_ensure_python312() {
-  # Returns python3.12+ command if available, else empty string
-  for py in python3.13 python3.12; do
-    command -v "$py" >/dev/null 2>&1 && printf '%s' "$py" && return 0
-  done
-  return 1
-}
-
-_try_install_python312() {
-  # Attempt to install python3.12, return 0 on success, 1 on failure
-  if ! command -v apt-get >/dev/null 2>&1; then
-    return 1
-  fi
-
-  local codename=""
-  codename="$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-}")"
-  [ -z "$codename" ] && return 1
-
-  # Try direct apt install first (Ubuntu 24.04 has python3.12 in main)
-  if "${SUDO_CMD[@]}" apt-get install -y python3.12 >/dev/null 2>&1; then
-    command -v python3.12 >/dev/null 2>&1 && return 0
-  fi
-
-  # Try enabling backports
-  if [ -n "$codename" ]; then
-    if ! grep -qr "${codename}-backports" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-      log "Aktiviere ${codename}-backports fuer python3.12 ..."
-      printf 'deb http://deb.debian.org/debian %s-backports main\n' "$codename" | "${SUDO_CMD[@]}" tee "/etc/apt/sources.list.d/${codename}-backports.list" >/dev/null 2>&1 || return 1
-      "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || return 1
-    fi
-    if "${SUDO_CMD[@]}" apt-get install -y -t "${codename}-backports" python3.12 >/dev/null 2>&1; then
-      command -v python3.12 >/dev/null 2>&1 && return 0
-    fi
-  fi
-
-  # Try deadsnakes PPA (Ubuntu/Debian with add-apt-repository)
-  if command -v add-apt-repository >/dev/null 2>&1; then
-    if "${SUDO_CMD[@]}" add-apt-repository -y ppa:deadsnakes/ppa >/dev/null 2>&1; then
-      "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || true
-      if "${SUDO_CMD[@]}" apt-get install -y python3.12 >/dev/null 2>&1; then
-        command -v python3.12 >/dev/null 2>&1 && return 0
-      fi
-    fi
-  fi
-
-  return 1
-}
-
 install_or_update_kimi() {
-  log "Installing/updating Kimi Code CLI (requires Python >= 3.12) ..."
+  log "Installing/updating Kimi Code CLI ..."
+
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: pip install --break-system-packages kimi-cli"
+    log "DRY-RUN: curl -L code.kimi.com/install.sh | bash"
     return 0
   fi
 
-  local py_cmd=""
-  # First check if python3.12/3.13 already exists
-  py_cmd="$(_ensure_python312)" || true
-
-  if [ -z "$py_cmd" ]; then
-    # Try to install python3.12
-    log "Python 3.12+ nicht gefunden – versuche Installation..."
-    if _try_install_python312; then
-      py_cmd="$(_ensure_python312)" || true
-    fi
-  fi
-
-  if [ -z "$py_cmd" ]; then
-    # Last resort: try with python3 and pip - let pip fail with clear message
-    py_cmd="python3"
-  fi
-
-  log "Installiere kimi-cli mit $py_cmd ..."
-  if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli 2>&1; then
-    log "Kimi Code CLI installed/updated successfully."
+  # Use official Kimi install script: installs uv, then uv tool install --python 3.13 kimi-cli
+  if curl -L code.kimi.com/install.sh 2>/dev/null | bash 2>&1; then
+    log "Kimi Code CLI installed successfully."
   else
-    warn "Kimi Code CLI installation failed (requires Python >= 3.12)."
-    warn "To install manually: apt-get install python3.12 && pip install kimi-cli"
+    warn "Kimi Code CLI installation failed."
     warn "Skipping kimi-cli installation, continuing with remaining steps..."
   fi
 }
