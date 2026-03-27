@@ -1253,12 +1253,30 @@ install_or_update_codex() {
 }
 
 install_or_update_kimi() {
-  log "Installing/updating Kimi Code CLI via pip ..."
+  log "Installing/updating Kimi Code CLI via pipx/pip ..."
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: pip install --upgrade kimi-cli"
+    log "DRY-RUN: pipx install kimi-cli"
     return 0
   fi
-  # Resolve pip command: prefer pip3, fall back to pip, auto-install if missing
+
+  # Prefer pipx (correct tool for CLI apps, avoids PEP 668 restrictions)
+  if ! command -v pipx >/dev/null 2>&1; then
+    log "pipx nicht gefunden – installiere pipx ..."
+    if command -v apt-get >/dev/null 2>&1; then
+      "${SUDO_CMD[@]}" apt-get install -y pipx >/dev/null 2>&1 || true
+    fi
+  fi
+
+  if command -v pipx >/dev/null 2>&1; then
+    if pipx install kimi-cli 2>/dev/null || pipx upgrade kimi-cli 2>/dev/null; then
+      # Ensure pipx bin dir is in PATH
+      pipx ensurepath >/dev/null 2>&1 || true
+      log "Kimi Code CLI installed/updated via pipx successfully."
+      return 0
+    fi
+  fi
+
+  # Fallback: pip with --break-system-packages (dedicated container, root OK)
   local pip_cmd=""
   if command -v pip3 >/dev/null 2>&1; then
     pip_cmd="pip3"
@@ -1269,16 +1287,12 @@ install_or_update_kimi() {
     if command -v apt-get >/dev/null 2>&1; then
       "${SUDO_CMD[@]}" apt-get install -y python3-pip >/dev/null 2>&1 || true
     fi
-    if command -v pip3 >/dev/null 2>&1; then
-      pip_cmd="pip3"
-    elif command -v pip >/dev/null 2>&1; then
-      pip_cmd="pip"
-    else
-      die "pip nicht gefunden und konnte nicht installiert werden."
-    fi
+    command -v pip3 >/dev/null 2>&1 && pip_cmd="pip3" || true
+    command -v pip  >/dev/null 2>&1 && pip_cmd="pip"  || true
+    [ -z "$pip_cmd" ] && die "pip nicht gefunden und konnte nicht installiert werden."
   fi
-  if $pip_cmd install --upgrade kimi-cli; then
-    log "Kimi Code CLI installed/updated successfully."
+  if $pip_cmd install --upgrade --break-system-packages kimi-cli; then
+    log "Kimi Code CLI installed/updated via pip successfully."
   else
     die "Kimi Code CLI install failed."
   fi
