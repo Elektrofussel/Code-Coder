@@ -1276,11 +1276,10 @@ _try_install_python312() {
   fi
 
   # Try enabling backports
-  local bp_file="/etc/apt/sources.list.d/${codename}-backports.list"
   if [ -n "$codename" ]; then
     if ! grep -qr "${codename}-backports" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
       log "Aktiviere ${codename}-backports fuer python3.12 ..."
-      printf 'deb http://deb.debian.org/debian %s-backports main\n' "$codename" | "${SUDO_CMD[@]}" tee "$bp_file" >/dev/null 2>&1 || return 1
+      printf 'deb http://deb.debian.org/debian %s-backports main\n' "$codename" | "${SUDO_CMD[@]}" tee "/etc/apt/sources.list.d/${codename}-backports.list" >/dev/null 2>&1 || return 1
       "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || return 1
     fi
     if "${SUDO_CMD[@]}" apt-get install -y -t "${codename}-backports" python3.12 >/dev/null 2>&1; then
@@ -1288,11 +1287,13 @@ _try_install_python312() {
     fi
   fi
 
-  # Try deadsnakes PPA (Ubuntu)
-  if "${SUDO_CMD[@]}" add-apt-repository -y ppa:deadsnakes/ppa >/dev/null 2>&1; then
-    "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || true
-    if "${SUDO_CMD[@]}" apt-get install -y python3.12 >/dev/null 2>&1; then
-      command -v python3.12 >/dev/null 2>&1 && return 0
+  # Try deadsnakes PPA (Ubuntu/Debian with add-apt-repository)
+  if command -v add-apt-repository >/dev/null 2>&1; then
+    if "${SUDO_CMD[@]}" add-apt-repository -y ppa:deadsnakes/ppa >/dev/null 2>&1; then
+      "${SUDO_CMD[@]}" apt-get update >/dev/null 2>&1 || true
+      if "${SUDO_CMD[@]}" apt-get install -y python3.12 >/dev/null 2>&1; then
+        command -v python3.12 >/dev/null 2>&1 && return 0
+      fi
     fi
   fi
 
@@ -1327,12 +1328,9 @@ install_or_update_kimi() {
   if "$py_cmd" -m pip install --upgrade --break-system-packages kimi-cli 2>&1; then
     log "Kimi Code CLI installed/updated successfully."
   else
-    # If python3.12 was supposed to be used, show clear error
-    if [ "$py_cmd" != "python3" ]; then
-      die "Kimi Code CLI install fehlgeschlagen. Bitte manuell installieren: apt-get install python3.12 && pip install kimi-cli"
-    else
-      die "Kimi Code CLI install fehlgeschlagen (pip require Python >= 3.12). Bitte python3.12 installieren."
-    fi
+    warn "Kimi Code CLI installation failed (requires Python >= 3.12)."
+    warn "To install manually: apt-get install python3.12 && pip install kimi-cli"
+    warn "Skipping kimi-cli installation, continuing with remaining steps..."
   fi
 }
 
@@ -1343,12 +1341,13 @@ install_or_update_gemini() {
     return 0
   fi
   if ! command -v npm >/dev/null 2>&1; then
-    die "npm nicht gefunden. Installiere nodejs/npm oder starte erneut ohne --with-gemini."
+    warn "npm nicht gefunden. Gemini CLI übersprungen (benötigt npm)."
+    return 0
   fi
-  if "${SUDO_CMD[@]}" npm install -g @google/gemini-cli; then
+  if "${SUDO_CMD[@]}" npm install -g @google/gemini-cli 2>&1; then
     log "Google Gemini CLI installed/updated successfully."
   else
-    die "Google Gemini CLI install failed."
+    warn "Google Gemini CLI install failed. Skipping..."
   fi
 }
 
