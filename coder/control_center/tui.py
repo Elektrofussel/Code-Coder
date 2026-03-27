@@ -903,6 +903,67 @@ def _make_body_panel(current_page: int, data: dict, show_help: bool, mode: str =
     return _make_audit_panel(data["events"], mode=mode)
 
 
+def _run_agents_menu() -> None:
+    """Full agents management menu (list / wizard / set-role / set-model / json)."""
+    import subprocess
+    from pathlib import Path
+
+    def _repo_root() -> Path:
+        return Path(__file__).resolve().parent.parent.parent
+
+    print('\n== Agents Menu ==\n')
+    print('1. Agents auflisten (--list)')
+    print('2. Rollen und Modelle interaktiv aendern (--wizard)')
+    print('3. Einzelne Rolle setzen (--set-role ROLLE=AGENT)')
+    print('4. Einzelnes Modell setzen (--set-model AGENT=MODEL)')
+    print('5. Config als JSON exportieren (--json)')
+    print()
+    try:
+        choice = input('Auswahl [1-5, Enter=abbrechen]: ').strip()
+    except (EOFError, KeyboardInterrupt):
+        return
+
+    cwd = str(_repo_root())
+    base = ['python3', '-m', 'coder.orchestrator', 'agents']
+
+    if not choice:
+        return
+    elif choice == '1':
+        result = subprocess.run(base + ['--list'], cwd=cwd, capture_output=False)
+    elif choice == '2':
+        subprocess.call(base + ['--wizard'], cwd=cwd)
+    elif choice == '3':
+        try:
+            hint = input('Rolle=Agent (z.B. coder=zai, verifier=minimax): ').strip()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if hint:
+            subprocess.run(base + ['--set-role', hint], cwd=cwd, capture_output=False)
+    elif choice == '4':
+        try:
+            hint = input('Agent=Model (z.B. minimax=MiniMax-M2.5): ').strip()
+        except (EOFError, KeyboardInterrupt):
+            return
+        if hint:
+            subprocess.run(base + ['--set-model', hint], cwd=cwd, capture_output=False)
+    elif choice == '5':
+        subprocess.run(base + ['--json'], cwd=cwd, capture_output=False)
+    else:
+        print('Ungueltige Auswahl.')
+
+    # Sync CC registry → config so CC remains authoritative source for roles
+    try:
+        from .bridge import sync_cc_to_config
+        sync_cc_to_config()
+    except Exception:
+        pass
+
+    try:
+        input('\nEnter druecken fuer Rueckkehr zum Control Center...')
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
 def _render_current_page(console: Console, current_page: int, data: dict, show_help: bool) -> None:
     """Render the current page with explicit clear+print instead of Live updates."""
     mode = _mode_for_console(console)
@@ -1032,14 +1093,7 @@ def run_control_center_tui() -> None:
         _run_doctor_from_admin_tui(console)
         run_control_center_tui()
     elif action == "agents":
-        from ..wizard import run_agents_wizard
-        run_agents_wizard(wizard=True)
-        # Sync CC registry → config so CC remains authoritative source for roles
-        try:
-            from .bridge import sync_cc_to_config
-            sync_cc_to_config()
-        except Exception:
-            pass
+        _run_agents_menu()
         run_control_center_tui()
     elif action == "main_tui":
         import subprocess

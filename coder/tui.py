@@ -1070,7 +1070,8 @@ def _help_panel(compact: bool = False) -> Panel:
     txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
-    txt.append('- d doctor  s status  G git menu  z agent-status  A agents menu  Z dashboard  V version  C Control-Center\n')
+    txt.append('- d doctor  s status  G git menu  z agent-status  Z dashboard  V version  C Control-Center\n')
+    txt.append('- Agents-Verwaltung: [C] → Control Center Admin → [a]\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch, History und Clone+Workspace\n')
@@ -1085,7 +1086,7 @@ def _footer(status_msg: str, theme: str, mode: str = 'wide', page: str = 'summar
         if mode == 'compact':
             line.append('[w]code [p]live [h]help [q]quit', style='bold')
         elif mode == 'medium':
-            line.append('[w]code [O]parallel [W]warmup [d]doctor [G]git [A]agents [C]CC', style='bold')
+            line.append('[w]code [O]parallel [W]warmup [d]doctor [G]git [C]CC-Admin', style='bold')
             line.append('\n[P]pause [E]recover [a]attach [x]stop [p/tab]page [t]theme [h]help [q]quit', style='dim')
         else:
             # Wide mode: keybindings shown in sidebar panel, footer = status only
@@ -2273,7 +2274,7 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('Tastenbelegungen\n', style='bold cyan')
     if compact:
         txt.append('[w] code  [O] parallel  [W] warmup  [b] boss  [a] attach  [x] stop\n')
-        txt.append('[G] git   [A] agents    [g] setup   [d] doctor  [C] CC-Admin\n')
+        txt.append('[G] git   [g] setup   [d] doctor  [C] CC-Admin (Agents via CC [a])\n')
         txt.append('[p/Tab] Seite  [h] Hilfe  [q] Beenden  [:] Palette\n', style='dim')
         return Panel(txt, title='Tastenbelegungen', border_style='bright_blue')
     txt.append('Run\n', style='bold')
@@ -2286,8 +2287,8 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('Tools\n', style='bold')
     txt.append('[g] CC-Setup  [i] init  [c] config  [u] update  [n] uninstall\n')
     txt.append('[d] doctor  [s] status  [K] concept-chat  [V] version\n')
-    txt.append('[G] git menu  [A] agents menu  [z] agent-status  [Z] dashboard\n')
-    txt.append('[C] Control Center Admin\n')
+    txt.append('[G] git menu  [z] agent-status  [Z] dashboard\n')
+    txt.append('[C] Control Center Admin  (Agents-Verwaltung → im CC via [a])\n')
     txt.append('Navigation\n', style='bold')
     txt.append('[p/Tab] Seite  [1-3/0] Fokus  [h] Hilfe  [v] Raw/Human\n')
     txt.append('[t] Theme  [r] Refresh  [q] Beenden\n')
@@ -3215,9 +3216,6 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                 elif ch == 'G':
                     status_msg, rc = _git_menu(live, fd, old, _current_project_root())
                     last_action='git menu'; last_rc=rc
-                elif ch == 'A':
-                    status_msg, rc = _agents_menu(live, fd, old)
-                    last_action='agents menu'; last_rc=rc
                 elif ch == 'z':
                     raw = _prompt_line(live, fd, old, 'Agent [boss|coder|verifier]', 'all')
                     if raw.strip():
