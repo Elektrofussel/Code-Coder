@@ -3029,35 +3029,22 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'config', '--wizard'], cwd=_repo_root(), title='Config Wizard')
                     last_action='config wizard'; last_rc=rc
                 elif ch == 'u':
-                    # Git pull update from origin/main
-                    try:
-                        import urllib.request
-                        # Check for updates first
-                        result = subprocess.run(
-                            ['git', 'fetch', 'origin'],
-                            cwd=_repo_root(),
-                            capture_output=True,
-                            text=True,
-                            timeout=30
-                        )
-                        result = subprocess.run(
-                            ['git', 'log', 'HEAD..origin/main', '--oneline'],
-                            cwd=_repo_root(),
-                            capture_output=True,
-                            text=True,
-                            timeout=30
-                        )
-                        commits = result.stdout.strip()
-                        if commits:
-                            toast_msg = f'Update verfuegbar: {len(commits.splitlines())} commits'
-                            toast_ts = time.time()
-                            status_msg, rc = _run_interactive(live, fd, old, ['git', 'pull', 'origin', 'main'], cwd=_repo_root(), title='Git Pull Update')
-                            last_action='git pull'; last_rc=rc
-                        else:
-                            status_msg = 'bereits aktuell'; last_action='git pull'; last_rc=0
-                            toast_msg = 'Code-Coder ist bereits auf dem neuesten Stand'; toast_ts = time.time()
-                    except Exception as e:
-                        status_msg = f'Update-Fehler: {e}'; last_action='git pull'; last_rc=1
+                    # Full update via install-coder.sh: code-coder repo + all configured agent CLIs
+                    installer = _repo_root() / 'install-coder.sh'
+                    if not installer.exists():
+                        status_msg = f'Installer nicht gefunden: {installer}'; last_action='update'; last_rc=1
+                    else:
+                        _cfg = load_cfg()
+                        _agents = _cfg.get('agents', {})
+                        update_cmd = ['bash', str(installer), '--non-interactive', '--skip-system-deps']
+                        if 'codex' in _agents:
+                            update_cmd.append('--with-codex')
+                        if 'kimi' in _agents:
+                            update_cmd.append('--with-kimi')
+                        if 'gemini' in _agents:
+                            update_cmd.append('--with-gemini')
+                        status_msg, rc = _run_interactive(live, fd, old, update_cmd, cwd=_repo_root(), title='Update (Code-Coder + Agents)')
+                        last_action='update'; last_rc=rc
                 elif ch == 'n':
                     status_msg, rc = _run_interactive(live, fd, old, ['python3', '-m', 'coder.orchestrator', 'uninstall', '--wizard'], cwd=_repo_root(), title='Uninstall Wizard')
                     last_action='uninstall wizard'; last_rc=rc
