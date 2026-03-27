@@ -164,7 +164,8 @@ def build_cmd(agent: AgentSpec) -> list[str]:
         except (IndexError, ValueError, TypeError):
             pass
     cmd = [agent.cmd]
-    if agent.profile:
+    # Skip --profile for kimi: its CLI doesn't have this flag
+    if agent.profile and agent.name != 'kimi':
         cmd.extend(['--profile', agent.profile])
     # Skip --model for MiniMax: it uses ANTHROPIC_MODEL env var which the CLI
     # validates differently. MiniMax models (MiniMax-M2.7 etc.) are not recognized
