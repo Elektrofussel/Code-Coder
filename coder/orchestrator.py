@@ -2976,7 +2976,7 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
                 issues.append(f'parallel.worker.{aname} not in agents')
         if max_limit > 8:
             warnings.append(f'parallel.maxWorkersLimit={max_limit} exceeds recommended maximum of 8')
-    if allow_fallback_worker and not fallback_coder:
+    if allow_fallback_worker and not fallbacks.get('coder'):
         warnings.append('parallel.allowFallbackAsWorker enabled but no fallback coder configured')
 
     pr = _configured_project_root(cfg)

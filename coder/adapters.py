@@ -121,7 +121,7 @@ def login_hint(agent: str, cmd: str) -> str:
     if agent == 'kimi':
         return f"{cmd} login"
     if agent == 'gemini':
-        return f"{cmd} auth login"
+        return f"{cmd}  # OAuth beim ersten Start"
     return f"{cmd} --help"
 
 
@@ -289,6 +289,19 @@ def build_env(agent: AgentSpec) -> dict[str, str]:
     # set ANTHROPIC_API_KEY from CC credentials if available
     if not agent.provider_env_key and cc_secret and agent.name == 'claude':
         env['ANTHROPIC_API_KEY'] = cc_secret
+
+    # OAuth CLI agents (kimi, gemini) store credentials in $HOME/.kimi or $HOME/.gemini.
+    # When running as root, credentials may reside under a different user (e.g. claude-code).
+    # Set HOME so the CLI finds its cached OAuth tokens.
+    if agent.name in ('kimi', 'gemini') and os.geteuid() == 0:
+        runner_user = os.environ.get('CODER_CLAUDE_RUNNER_USER', 'claude-code')
+        if runner_user:
+            import pwd
+            try:
+                pw = pwd.getpwnam(runner_user)
+                env['HOME'] = pw.pw_dir
+            except KeyError:
+                pass
 
     return env
 
