@@ -489,6 +489,16 @@ def _oauth_login_commands(provider_id: str) -> dict:
                 "Ein Plus-Abo genuegt — kein separater API-Key noetig."
             ),
         },
+        "gemini": {
+            "cli": "gemini",
+            "login_args": [],
+            "probe_args": ["-p", "Reply exactly: OK", "--yolo"],
+            "hint": (
+                "Gemini wird gestartet. Beim ersten Start fragt die CLI nach dem\n"
+                "Google-Account — folge dem OAuth-Flow im Browser.\n"
+                "Ein Google-Konto genuegt — kein separater API-Key noetig."
+            ),
+        },
     }
     return commands.get(provider_id, {})
 
@@ -499,6 +509,8 @@ def _provider_default_model(provider_id: str, access_type: AccessType | None = N
     provider_to_agent = {
         "anthropic": "claude",
         "openai": "codex",
+        "gemini": "gemini",
+        "kimi": "kimi",
     }
     return agent_default_model(provider_to_agent.get(provider_id, provider_id))
 
@@ -806,6 +818,10 @@ def _run_oauth_login(console, provider_id: str) -> bool:
             console.print("[yellow]Installation: curl -fsSL https://claude.ai/install.sh | bash[/yellow]")
         elif provider_id == "openai":
             console.print("[yellow]Installation: npm install -g @openai/codex[/yellow]")
+        elif provider_id == "kimi":
+            console.print("[yellow]Installation: pip install kimi-cli (Python 3.12+ erforderlich)[/yellow]")
+        elif provider_id == "gemini":
+            console.print("[yellow]Installation: npm install -g @google/gemini-cli[/yellow]")
         return False
     if not cli_on_path:
         console.print(f"\n[yellow]CLI '{cli_name}' unter {cli_path} gefunden, aber nicht im PATH.[/yellow]")
