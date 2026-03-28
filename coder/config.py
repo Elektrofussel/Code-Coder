@@ -106,56 +106,6 @@ def _workspace_needs_repair(value: object) -> bool:
     return not os.access(parent, os.W_OK | os.X_OK)
 
 
-def _repair_roles(roles: dict, available_agents: list[str], agents: dict | None = None) -> bool:
-    """Repair role assignments only if the current agent cannot fulfill those roles.
-
-    If all three roles are assigned to the same agent, check whether that agent
-    is actually capable of all those roles (using configured allowedRoles). Only
-    repair if the assignment is invalid.
-    """
-    changed = False
-    defaults = {
-        'boss': 'claude',
-        'coder': 'codex',
-        'verifier': 'minimax',
-    }
-    # Check if all roles are the same agent
-    if not (roles.get('boss') == roles.get('coder') == roles.get('verifier')):
-        return False
-
-    # All roles assigned to same agent - check if that's actually valid
-    agent_name = roles.get('boss', '')
-    if not agent_name:
-        return False
-
-    # Check if this agent can fulfill all three roles (using configured allowedRoles)
-    all_valid = True
-    for role_key in ('boss', 'coder', 'verifier'):
-        choices = agents_for_role(available_agents, role_key, agents)
-        if agent_name not in choices:
-            all_valid = False
-            break
-
-    # If the agent CAN do all roles, this is a valid configuration - don't repair
-    if all_valid:
-        return False
-
-    # Agent cannot fulfill all roles - repair by spreading
-    used: set[str] = set()
-    for role_key in ('boss', 'coder', 'verifier'):
-        choices = [name for name in agents_for_role(available_agents, role_key, agents) if name not in used]
-        if not choices:
-            choices = agents_for_role(available_agents, role_key, agents)
-        preferred = defaults[role_key]
-        replacement = preferred if preferred in choices else (choices[0] if choices else '')
-        if roles.get(role_key) != replacement:
-            roles[role_key] = replacement
-            changed = True
-        if replacement:
-            used.add(replacement)
-    return changed
-
-
 def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
     data = dict(cfg or {})
     changed = False

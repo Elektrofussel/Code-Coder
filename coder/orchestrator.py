@@ -2901,10 +2901,17 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
         warnings.append('support combination limited')
     elif support.get('status') == 'experimental':
         warnings.append('support combination experimental')
-    fallback_coder = cfg.get('fallbacks', {}).get('coder')
-    print(f'fallback.coder: {fallback_coder or "-"}')
-    if fallback_coder and fallback_coder not in cfg.get('agents', {}):
-        issues.append(f'invalid fallback.coder={fallback_coder}')
+    fallbacks = cfg.get('fallbacks', {})
+    for fk in ['boss', 'coder', 'verifier']:
+        fb_val = fallbacks.get(fk)
+        print(f'fallback.{fk}: {fb_val or "-"}')
+        if fb_val and fb_val not in cfg.get('agents', {}):
+            issues.append(f'invalid fallback.{fk}={fb_val}')
+        elif fb_val:
+            fb_agent = cfg.get('agents', {}).get(fb_val, {})
+            fb_roles = fb_agent.get('roles') or []
+            if fb_roles and fk not in fb_roles:
+                warnings.append(f'fallback.{fk}={fb_val} agent not listed for role {fk}')
 
     agents = cfg.get('agents', {})
     for name in configured_agents(cfg):

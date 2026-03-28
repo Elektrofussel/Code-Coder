@@ -66,6 +66,7 @@ from coder.orchestrator import (
     record_recovery_event,
     request_pause_run,
     runtime_support_profile,
+    verifier_fallback_name,
     verifier_recovery_policy,
     validate_stage_payload,
     normalize_stage_payload,
@@ -2244,7 +2245,8 @@ class DoctorControlCenterSecretsTest(TestCase):
                 patch('coder.orchestrator.load_cfg', return_value=cfg), \
                 patch('coder.orchestrator.reconcile_runtime_state', return_value={'status': 'idle'}), \
                 patch('coder.orchestrator.provider_probe', return_value=(True, 'OK')), \
-                patch('coder.orchestrator.has_tmux', return_value=False):
+                patch('coder.orchestrator.has_tmux', return_value=False), \
+                patch.object(reg_mod.ProviderRegistry, 'load_defaults'):
                 buffer = StringIO()
                 with patch.object(sys, 'stdout', buffer):
                     doctor()
@@ -2379,6 +2381,55 @@ class ErrorLogHandlingTest(TestCase):
                 root, '', [],
             )
             self.assertNotIn('FEHLER-LOG', prompt)
+
+    # -- verifier_fallback_name ------------------------------------------------
+
+    def test_verifier_fallback_name_none_when_no_fallback_configured(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'agents': {
+                'claude': {'cmd': 'claude'},
+                'codex': {'cmd': 'codex'},
+                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.7'},
+            },
+        }
+        self.assertIsNone(verifier_fallback_name(cfg))
+
+    def test_verifier_fallback_name_none_when_fallback_equals_current_verifier(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'fallbacks': {'verifier': 'minimax'},
+            'agents': {
+                'claude': {'cmd': 'claude'},
+                'codex': {'cmd': 'codex'},
+                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.7'},
+            },
+        }
+        self.assertIsNone(verifier_fallback_name(cfg))
+
+    def test_verifier_fallback_name_none_when_fallback_not_in_agents(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'fallbacks': {'verifier': 'ghost-agent'},
+            'agents': {
+                'claude': {'cmd': 'claude'},
+                'codex': {'cmd': 'codex'},
+                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.7'},
+            },
+        }
+        self.assertIsNone(verifier_fallback_name(cfg))
+
+    def test_verifier_fallback_name_returns_fallback_when_valid(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+            'fallbacks': {'verifier': 'claude'},
+            'agents': {
+                'claude': {'cmd': 'claude'},
+                'codex': {'cmd': 'codex'},
+                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.7'},
+            },
+        }
+        self.assertEqual(verifier_fallback_name(cfg), 'claude')
 
 
 if __name__ == '__main__':

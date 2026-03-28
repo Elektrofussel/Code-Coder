@@ -133,10 +133,14 @@ class ProviderRegistry:
         return False
 
     def load_defaults(self) -> None:
-        """Load default providers."""
+        """Load default providers, updating supported_roles from defaults."""
         for p in DEFAULT_PROVIDERS:
             if p.id not in self._providers:
                 self._providers[p.id] = p
+            else:
+                # Always update supported_roles from defaults so code changes
+                # (e.g. adding boss/verifier to gemini) propagate to existing installs.
+                self._providers[p.id].supported_roles = p.supported_roles
         self._save()
 
     def get_or_create_default(self, provider_id: str) -> Provider:
