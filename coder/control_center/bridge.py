@@ -126,15 +126,23 @@ def sync_cc_to_config() -> dict:
         return cfg
 
     existing_agents = cfg.get("agents", {})
+    # Start with existing roles/fallbacks to preserve manually-set values
+    roles: dict[str, str] = dict(cfg.get("roles", {}))
+    fallbacks: dict[str, str] = dict(cfg.get("fallbacks", {}))
+
+    # Keep non-CC-managed agents only if they have credentials or are
+    # actively used in a role/fallback. This prevents stale auto-discovered
+    # entries (grok, openrouter without keys) from cluttering the config.
+    active_names = set(roles.values()) | set(fallbacks.values())
     agents = {
         name: entry
         for name, entry in existing_agents.items()
-        if not entry.get("_cc_managed")
+        if not entry.get("_cc_managed") and (
+            entry.get("ccCredentialRef")
+            or entry.get("providerKeySource")
+            or name in active_names
+        )
     }
-    # Start with existing roles/fallbacks to preserve manually-set values
-    # Only override keys that CC explicitly assigns
-    roles: dict[str, str] = dict(cfg.get("roles", {}))
-    fallbacks: dict[str, str] = dict(cfg.get("fallbacks", {}))
 
     active_cc_agents = [cc_agent for cc_agent in cc_agents if cc_agent.enabled]
     claude_runtime = _load_claude_runtime_settings()
