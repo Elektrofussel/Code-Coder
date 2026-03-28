@@ -243,27 +243,10 @@ def sync_cc_to_config() -> dict:
     # The bridge only syncs agent metadata (cmd, model, available, oauthReady),
     # never overwrites the user's explicit role assignments.
 
-    # Ensure all AGENT_CATALOG agents that are installed on the system
-    # appear in the config, even if they have no CC agent entry.
-    # This allows kimi, gemini, etc. to be assigned roles without
-    # requiring explicit CC agent registration.
-    for catalog_name, catalog_entry in AGENT_CATALOG.items():
-        if catalog_name in agents:
-            continue
-        cmd = agent_default_cmd(catalog_name)
-        if not _command_available(cmd):
-            continue
-        # Agent CLI is installed but not in CC — add a minimal entry
-        agent_entry = existing_agents.get(catalog_name, {})
-        agent_entry["cmd"] = cmd
-        agent_entry["model"] = agent_default_model(catalog_name)
-        agent_entry.setdefault("available", True)
-        if catalog_entry.auth_kind == "oauth_or_device_code":
-            # For OAuth agents, check if they have cached credentials
-            agent_entry.setdefault("oauthReady", True)
-        else:
-            agent_entry.setdefault("oauthReady", True)
-        agents[catalog_name] = agent_entry
+    # Only agents explicitly set up via CC admin (with _cc_managed flag) or
+    # pre-existing in config are included. We do NOT auto-discover agents
+    # just because their CLI is installed — they must be registered via
+    # CC admin setup first to get proper credentials.
 
     cfg["agents"] = agents
 
