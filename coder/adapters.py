@@ -354,13 +354,26 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
 
 
 def _run_cli_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) -> str:
-    """Run a CLI-based agent (claude, minimax)."""
+    """Run a CLI-based agent (claude, kimi, gemini, minimax)."""
     prefix = build_cmd(agent)
     env = build_env(agent)
-    variants = [
-        prefix + ['-p', prompt],
-        prefix + ['--print', prompt],
-    ]
+    if agent.name == 'kimi':
+        # kimi: --quiet = --print --output-format text --final-message-only
+        # -p is the prompt flag, NOT the print-mode flag
+        variants = [
+            prefix + ['--quiet', '-p', prompt],
+        ]
+    elif agent.name == 'gemini':
+        # gemini: -p/--prompt is already non-interactive (headless) mode
+        variants = [
+            prefix + ['-p', prompt, '--yolo'],
+        ]
+    else:
+        # claude, minimax: -p or --print for non-interactive mode
+        variants = [
+            prefix + ['-p', prompt],
+            prefix + ['--print', prompt],
+        ]
     last_err = None
     for cmd in variants:
         try:
