@@ -529,6 +529,15 @@ def coder_fallback_name(cfg: dict) -> str | None:
     return fallback
 
 
+def verifier_fallback_name(cfg: dict) -> str | None:
+    fallback = cfg.get('fallbacks', {}).get('verifier')
+    if not fallback or fallback == cfg.get('roles', {}).get('verifier'):
+        return None
+    if fallback not in cfg.get('agents', {}):
+        return None
+    return fallback
+
+
 def extract_json(text: str) -> dict | None:
     return shared_extract_json(text)
 
@@ -1110,6 +1119,7 @@ def run_parallel_verifier_queue(
     backlog_threshold: int = 2,
     priority_enabled: bool = False,
     previous_results: list[dict] | None = None,
+    verifier_fallback: AgentSpec | None = None,
 ) -> tuple[str, dict]:
     # Detect and log verifier conflicts
     verifier_conflicts = detect_verifier_conflicts(merged_tasks)
@@ -1147,6 +1157,7 @@ def run_parallel_verifier_queue(
             coder_json,
             open_items,
             warmup_profiles=warmup_profiles,
+            verifier_fallback=verifier_fallback,
         )
         status = str((verifier_json or {}).get('status') or 'blocked').lower()
         queue_rows.append(
@@ -1416,6 +1427,7 @@ def run_verifier_with_retry(
     coder_json: dict | None,
     open_items: list[str],
     warmup_profiles: dict[str, dict] | None = None,
+    verifier_fallback: AgentSpec | None = None,
 ) -> tuple[str, dict | None]:
     protocol_append_only = _is_protocol_append_only_review(project_root, coder_json)
     if protocol_append_only:
@@ -1511,6 +1523,26 @@ def run_verifier_with_retry(
         )
         append_protocol(project_root, 'system', f'verifier-retry-{loop}-{idx}', policy['detail'])
         break
+
+    # Try verifier fallback agent if primary failed and fallback is configured
+    if verifier_fallback is not None:
+        fb_phase = f'verifier-fallback-loop-{loop}'
+        detail = f'Verifier-Fallback auf {verifier_fallback.name}: primary {roles["verifier"]} fehlgeschlagen'
+        append_protocol(project_root, 'system', fb_phase, detail)
+        record_recovery_event(project_root, roles['verifier'], fb_phase, 'fallback', 'recovering', detail=detail, loop=loop)
+        try:
+            fb_prompt = build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=True, warmup_profiles=warmup_profiles)
+            fb_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 75, cap=300)
+            watchdog_begin(project_root, verifier_fallback.name, fb_phase, fb_timeout, detail='Verifier-Fallback gestartet')
+            raw = run_agent(verifier_fallback, fb_prompt, project_root, timeout=fb_timeout)
+            parsed = normalize_stage_payload('verifier', extract_json(raw), loop=loop)
+            validation = validate_stage_payload('verifier', parsed)
+            if parsed and not validation:
+                watchdog_end(project_root, verifier_fallback.name, fb_phase, str(parsed.get('status', 'accepted')).lower())
+                return raw, parsed
+        except Exception as fb_err:
+            watchdog_end(project_root, verifier_fallback.name, fb_phase, 'failed', detail=str(fb_err)[:200])
+
     failure = build_verifier_failure_result(loop, last_error or 'Verifier blieb fehlerhaft.')
     return json.dumps(failure, ensure_ascii=False, indent=2), failure
 
@@ -2086,6 +2118,8 @@ def run(
     # Boss orchestrates the entire flow
     boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
     verifier = agent_from_cfg(cfg, 'verifier')
+    _vf_name = verifier_fallback_name(cfg)
+    verifier_fb = agent_from_name(cfg, _vf_name, role_key='verifier') if _vf_name else None
 
     plan_path = project_root / '.coder' / 'PLAN.md'
     if not plan_path.exists():
@@ -2397,7 +2431,8 @@ def run(
                         warmup_profiles,
                         backlog_threshold=int(parallel_settings.get('verifierBacklogThreshold') or 2),
                         priority_enabled=bool(parallel_settings.get('verifierPriorityEnabled')),
-                        previous_results=None,  # Could be extended to track history across loops
+                        previous_results=None,
+                        verifier_fallback=verifier_fb,
                     )
                 else:
                     verifier_raw, verifier_json = run_verifier_with_retry(
@@ -2411,6 +2446,7 @@ def run(
                         coder_json,
                         open_items,
                         warmup_profiles=warmup_profiles,
+                        verifier_fallback=verifier_fb,
                     )
             else:
                 verifier_raw = str(loop_cached_artifacts.get('verifier_raw') or '')

@@ -1797,22 +1797,28 @@ def run_agents_wizard(
         if verifier_choices:
             roles['verifier'] = choose('Verifier', verifier_choices, defaults.get('verifier', ''))
 
-        # Boss Fallback konfigurieren
-        print("\nBoss-Fallback konfigurieren (Optional):")
-        boss_fallback_choices = [name for name in boss_choices if name != roles.get('boss')]
-        current_boss_fallback = str(fallbacks.get('boss', ''))
-        if not boss_fallback_choices:
-            print("  Kein Fallback verfuegbar (nur ein Agent kann Boss sein)")
-            fallbacks.pop('boss', None)
-        else:
-            boss_fallback_default = current_boss_fallback if current_boss_fallback in boss_fallback_choices else ''
-            new_boss_fallback = choose('Boss-Fallback', boss_fallback_choices, boss_fallback_default)
-            if new_boss_fallback:
-                fallbacks['boss'] = new_boss_fallback
-                print(f"    -> Fallback: {new_boss_fallback}")
+        # Fallbacks konfigurieren (Boss, Coder, Verifier — jeweils optional)
+        print("\nFallbacks konfigurieren (Optional, '-' = kein Fallback):")
+        for role_key, role_label, role_agent_choices in (
+            ('boss', 'Boss', boss_choices),
+            ('coder', 'Coder', coder_choices),
+            ('verifier', 'Verifier', verifier_choices),
+        ):
+            current_role_agent = roles.get(role_key, '')
+            fb_choices = ['-'] + [n for n in role_agent_choices if n != current_role_agent]
+            current_fb = str(fallbacks.get(role_key, ''))
+            if len(fb_choices) <= 1:
+                print(f"  {role_label}-Fallback: kein anderer Agent verfuegbar")
+                fallbacks.pop(role_key, None)
+                continue
+            fb_default = current_fb if current_fb in fb_choices else '-'
+            new_fb = choose(f'{role_label}-Fallback', fb_choices, fb_default)
+            if new_fb and new_fb != '-':
+                fallbacks[role_key] = new_fb
+                print(f"    -> {role_label}-Fallback: {new_fb}")
             else:
-                fallbacks.pop('boss', None)
-                print("    -> kein Fallback")
+                fallbacks.pop(role_key, None)
+                print(f"    -> {role_label}: kein Fallback")
 
         # Model changes per agent
         print("\nModelle ändern (Enter = keine Änderung):")
