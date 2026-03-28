@@ -2820,6 +2820,12 @@ def doctor_exit_code(issues: list[str], warnings: list[str]) -> int:
 
 
 def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> int:
+    # Sync CC → config so doctor sees ALL configured agents (gemini, kimi, etc.)
+    try:
+        from .control_center.bridge import sync_cc_to_config
+        sync_cc_to_config()
+    except Exception:
+        pass
     cfg = load_cfg()
     print('# coder doctor')
     print(f'app.version: {APP_VERSION}')

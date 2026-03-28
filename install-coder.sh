@@ -1417,20 +1417,33 @@ install_or_update_kimi() {
   _run_kimi_oauth_as_user "$TARGET_USER"
 }
 
+_ensure_npm() {
+  # Self-contained: installs nodejs+npm via apt if missing
+  if command -v npm >/dev/null 2>&1; then
+    return 0
+  fi
+  log "npm nicht gefunden – installiere nodejs + npm via apt ..."
+  if command -v apt-get >/dev/null 2>&1; then
+    "${SUDO_CMD[@]}" apt-get install -y nodejs npm 2>/dev/null || true
+  fi
+  if command -v npm >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
 install_or_update_gemini() {
   log "Installing/updating Google Gemini CLI via npm -g ..."
   if [ "$DRY_RUN" -eq 1 ]; then
     log "DRY-RUN: npm install -g @google/gemini-cli"
     return 0
   fi
-  if ! command -v npm >/dev/null 2>&1; then
-    warn "npm nicht gefunden. Gemini CLI übersprungen (benötigt npm)."
-    return 0
-  fi
-  if "${SUDO_CMD[@]}" npm install -g @google/gemini-cli 2>&1; then
+  _ensure_npm || die "npm nicht verfuegbar. Bitte manuell installieren: apt-get install nodejs npm"
+  if "${SUDO_CMD[@]}" npm install -g @google/gemini-cli; then
     log "Google Gemini CLI installed/updated successfully."
+    log "OAuth Login: gemini auth login"
   else
-    warn "Google Gemini CLI install failed. Skipping..."
+    die "Google Gemini CLI install failed."
   fi
 }
 

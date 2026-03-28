@@ -342,7 +342,7 @@ def run_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 600) 
 
     # Dispatch based on execution mode
     if caps.returns_structured:
-        # API-based agents (openrouter, kimi, grok, gemini, etc.)
+        # API-based agents (openrouter, grok, etc.)
         return run_openai_compatible_agent(agent, prompt, timeout)
 
     if agent.name == 'codex':
