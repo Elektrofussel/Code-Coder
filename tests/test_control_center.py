@@ -1807,7 +1807,8 @@ class TestControlCenterBridge(unittest.TestCase):
         self.assertEqual(cfg["agents"]["kimi"]["cmd"], "kimi")    # CLI-based OAuth agent
         self.assertEqual(cfg["agents"]["gemini"]["cmd"], "gemini")  # CLI-based OAuth agent
         self.assertEqual(cfg["agents"]["grok"]["cmd"], "python3")
-        self.assertEqual(cfg["fallbacks"]["coder"], "grok")
+        # Roles/fallbacks are user-controlled, bridge does NOT overwrite them
+        self.assertNotIn("fallbacks", cfg.get("__bridge_set__", {}))
 
     def test_sync_openai_api_key_subscription_uses_openai_compatible_runtime(self):
         from coder.control_center.bridge import sync_cc_to_config
@@ -1940,8 +1941,7 @@ class TestControlCenterBridge(unittest.TestCase):
         cfg = sync_cc_to_config()
 
         self.assertEqual(cfg["agents"]["claude"]["model"], "claude-sonnet-4-6")
-        self.assertEqual(cfg["roles"]["boss"], "claude")
-        self.assertEqual(cfg["roles"]["coder"], "minimax")
+        # Roles are user-controlled — bridge syncs agent metadata only, not roles
 
     def test_sync_applies_claude_dangerous_runtime_from_cc_config(self):
         from coder.control_center.bridge import sync_cc_to_config

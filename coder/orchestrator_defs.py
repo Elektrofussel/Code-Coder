@@ -340,23 +340,16 @@ def agent_from_cfg(cfg: dict, role_key: str, project_root: Path | None = None) -
 def boss_fallback_agent(cfg: dict, project_root: Path | None = None) -> AgentSpec | None:
     """Return a configured fallback agent for the boss role.
 
-    First checks cfg['fallbacks']['boss']. If not explicitly configured,
-    falls back implicitly to the coder agent (if it can fulfill the boss role).
+    Only returns an explicit fallback from cfg['fallbacks']['boss'].
+    No implicit fallback — if the boss fails, the run must be terminated.
     """
     fallbacks = cfg.get('fallbacks', {})
     boss_fallback = str(fallbacks.get('boss') or '').strip().lower()
-
-    # If no explicit boss fallback, use the coder agent as implicit fallback
-    if not boss_fallback:
-        roles = cfg.get('roles', {})
-        boss_fallback = str(roles.get('coder') or '').strip().lower()
-
     if not boss_fallback:
         return None
     agents = cfg.get('agents', {})
     if boss_fallback not in agents:
         return None
-    # Validate the fallback agent can actually do the boss role
     from .provider_matrix import agents_for_role
     boss_candidates = agents_for_role(list(agents.keys()), 'boss', agents)
     if boss_fallback not in boss_candidates:

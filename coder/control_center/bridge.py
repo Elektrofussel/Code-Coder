@@ -238,25 +238,11 @@ def sync_cc_to_config() -> dict:
         agent_entry["_cc_managed"] = True
         agents[agent_name] = agent_entry
 
-    # Sync roles and fallbacks from CC agent role assignments.
-    # CC is the authoritative source for role assignments when configured.
-    for agent_name, cc_agent in canonical_agents.items():
-        agent_role = getattr(cc_agent, 'role', None)
-        if agent_role is None:
-            continue
-        role_value = agent_role.value if hasattr(agent_role, 'value') else str(agent_role)
-        if role_value == 'boss':
-            roles['boss'] = agent_name
-        elif role_value == 'coder':
-            roles['coder'] = agent_name
-        elif role_value == 'verifier':
-            roles['verifier'] = agent_name
-        elif role_value == 'fallback':
-            fallbacks['coder'] = agent_name
+    # Roles and fallbacks are USER-CONTROLLED (set via wizard or CC admin menu).
+    # The bridge only syncs agent metadata (cmd, model, available, oauthReady),
+    # never overwrites the user's explicit role assignments.
 
     cfg["agents"] = agents
-    cfg["roles"] = roles
-    cfg["fallbacks"] = fallbacks
 
     # Sync parallel-coder settings from CC
     try:

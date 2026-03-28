@@ -859,12 +859,26 @@ line 2",
         self.assertEqual(runtime.allowed_tools, '')
         self.assertEqual(runtime.permission_mode, '')
 
-    def test_boss_fallback_agent_prefers_codex_when_claude_is_boss(self) -> None:
+    def test_boss_fallback_agent_none_without_explicit_fallback(self) -> None:
+        """No implicit boss fallback — if boss fails, run must terminate."""
         cfg = {
             'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
             'agents': {
                 'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
                 'codex': {'cmd': 'codex'},
+            },
+        }
+        fallback = boss_fallback_agent(cfg, Path('/tmp/demo'))
+        self.assertIsNone(fallback)
+
+    def test_boss_fallback_agent_returns_explicit_fallback(self) -> None:
+        cfg = {
+            'roles': {'boss': 'claude', 'coder': 'minimax', 'verifier': 'minimax'},
+            'fallbacks': {'boss': 'codex'},
+            'agents': {
+                'claude': {'cmd': 'claude', 'model': 'claude-opus-4-6'},
+                'codex': {'cmd': 'codex'},
+                'minimax': {'cmd': 'claude', 'model': 'MiniMax-M2.7'},
             },
         }
         fallback = boss_fallback_agent(cfg, Path('/tmp/demo'))
