@@ -83,8 +83,39 @@ def _is_agent_process(cmdline: str) -> bool:
         'claude --model',
         '/usr/bin/codex',
         '@openai/codex',
+        'kimi --quiet',
+        'kimi -p',
+        'gemini -p',
+        'gemini --yolo',
     )
     return any(marker in cmdline for marker in markers)
+
+
+def _find_orphan_boss_processes(project_root: Path | None) -> list[int]:
+    """Find boss-agent processes (kimi, gemini, etc.) that are not children of a tracked run_pid."""
+    if not project_root:
+        return []
+    project_str = str(project_root)
+    boss_markers = ('kimi --quiet', 'kimi -p', 'gemini -p', 'gemini --yolo')
+    pids: list[int] = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid <= 1 or pid == os.getpid():
+            continue
+        cmdline = _read_proc_cmdline(pid)
+        if not cmdline:
+            continue
+        # Check if it's a boss agent process
+        is_boss = any(m in cmdline for m in boss_markers)
+        if not is_boss:
+            continue
+        # Check if it's associated with our project
+        cwd = _read_proc_cwd(pid)
+        if cwd == project_str or project_str in cmdline:
+            pids.append(pid)
+    return sorted(set(pids))
 
 
 def _candidate_agent_pids(project_root: Path) -> list[int]:
@@ -217,8 +248,16 @@ def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) ->
         target_pids |= _collect_descendants(run_pid)
     killed = _terminate_pids(target_pids)
     killed += cleanup_orphan_agent_processes(project_root, keep=keep) if project_root.exists() else []
-    if stop_boss and has_tmux():
-        subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
+    if stop_boss:
+        # Always try tmux session kill first
+        if has_tmux():
+            subprocess.run(['tmux', 'kill-session', '-t', BOSS_SESSION], check=False)
+        # If run_pid was 0 (e.g. boss started via 'boss --no-attach'), the boss process
+        # may not have been tracked. Find and kill any orphan boss process directly.
+        if not run_pid or not _pid_alive(run_pid):
+            orphan_boss_pids = _find_orphan_boss_processes(project_root)
+            if orphan_boss_pids:
+                killed.extend(_terminate_pids(set(orphan_boss_pids)))
     roles = state.get('roles') or cfg.get('roles', {})
     finished_at = ts()
     set_state({
