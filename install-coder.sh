@@ -32,6 +32,7 @@ INSTALL_CLAUDE=1
 INSTALL_CODEX=0
 INSTALL_KIMI=0
 INSTALL_GEMINI=0
+NON_INTERACTIVE=0
 INTERACTIVE_MODE="auto"
 INTERACTIVE_ENABLED=0
 INITIAL_ARG_COUNT=0
@@ -1447,7 +1448,14 @@ install_or_update_gemini() {
   _ensure_npm || die "npm nicht verfuegbar. Bitte manuell installieren: apt-get install nodejs npm"
   if "${SUDO_CMD[@]}" npm install -g @google/gemini-cli; then
     log "Google Gemini CLI installed/updated successfully."
-    log "OAuth Login: gemini auth login"
+    # Gemini CLI uses OAuth on first run - no separate login subcommand
+    # If non-interactive, warn that manual OAuth setup is needed
+    if [ "$NON_INTERACTIVE" -eq 1 ]; then
+      warn "Gemini: OAuth login requires interactive browser session."
+      warn "Run 'gemini' as the claude-code user to trigger OAuth, or set GEMINI_API_KEY env var."
+    else
+      log "Gemini OAuth: Run 'gemini' interactively as claude-code user on first use."
+    fi
   else
     die "Google Gemini CLI install failed."
   fi
