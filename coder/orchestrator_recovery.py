@@ -254,7 +254,7 @@ def recommend_runtime_recovery(project_root: Path, cfg: dict | None = None) -> d
     verifier_names = {str(roles.get('verifier') or '')} - {''}
     boss_names = {str(roles.get('boss') or '')} - {''}
     coder_names = {str(roles.get('coder') or ''), str((cfg.get('fallbacks') or {}).get('coder') or '')} - {''}
-    primary_coder_mode = agent_execution_mode(str(roles.get('coder') or ''))
+    primary_coder_mode = agent_execution_mode(next(iter(coder_names), '')) if coder_names else ''
     history = {'events': list(recovery.get('events') or [])}
     last_review_status = str(resume.get('lastReviewStatus') or '').lower()
 
