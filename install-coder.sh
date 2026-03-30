@@ -1397,6 +1397,12 @@ install_or_update_kimi() {
   fi
   log "Kimi Code CLI installed successfully."
 
+  # Make kimi-cli binary accessible by all users (installed in /root/.local/share/uv/tools/ by root)
+  local kimi_uv_dir="$HOME/.local/share/uv/tools/kimi-cli"
+  if [ -d "$kimi_uv_dir" ]; then
+    chmod -R o+rx "$kimi_uv_dir" 2>/dev/null || true
+  fi
+
   # Ensure kimi is accessible via /usr/local/bin/kimi (common PATH location)
   local kimi_source="$HOME/.local/bin/kimi"
   local kimi_link="/usr/local/bin/kimi"

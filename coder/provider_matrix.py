@@ -324,6 +324,8 @@ ROLE_REQUIREMENTS: dict[str, dict[str, bool]] = {
 
 
 def agent_entry(name: str) -> AgentCatalogEntry:
+    if not name:
+        raise KeyError("empty agent name")
     return AGENT_CATALOG[name]
 
 
