@@ -3669,7 +3669,8 @@ def _run_boss_chat_tui() -> str:
                         pass
                 
                 # Check for keypress (non-blocking)
-                dr, _, _ = select.select([sys.stdin], [], [], 0.05)
+                # Use the actual file descriptor for select()
+                dr, _, _ = select.select([sys.stdin.fileno()], [], [], 0.05)
                 
                 if dr:
                     # Read as bytes for UTF-8 handling
@@ -3681,11 +3682,11 @@ def _run_boss_chat_tui() -> str:
                     
                     if ch_ord == 27:  # ESC
                         # Consume escape sequence
-                        dr, _, _ = select.select([sys.stdin], [], [], 0.01)
+                        dr, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
                         if dr:
                             next_ch = sys.stdin.buffer.read(1)
                             if next_ch and next_ch[0] == 91:
-                                dr2, _, _ = select.select([sys.stdin], [], [], 0.01)
+                                dr2, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
                                 if dr2:
                                     sys.stdin.buffer.read(1)
                         _stop_boss_chat_agent()
@@ -3714,7 +3715,7 @@ def _run_boss_chat_tui() -> str:
                         
                         # Try to read more bytes immediately (for paste or UTF-8 continuation)
                         while True:
-                            dr, _, _ = select.select([sys.stdin], [], [], 0.01)
+                            dr, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
                             if not dr:
                                 break
                             more_byte = sys.stdin.buffer.read(1)
