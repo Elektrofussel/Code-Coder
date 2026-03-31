@@ -81,6 +81,11 @@ Empfohlene Lesereihenfolge:
 - Experimentelle OpenAI-kompatible Zusatzprovider: `openrouter`, `kimi`, `grok`, `gemini`
 - Bash-Completion für `coder<TAB><TAB>` plus eingebaute CLI-Kurzerklärungen via `--help`
 
+### Workspace-Management (TUI)
+- **Workspace Cleanup** (`D`): Loescht Coder/, Verifier/, .coder/ Verzeichnisse sowie optional Projekt-Plan.md und Projekt.md
+- **Workspace Backup** (`Y`): Erstellt ein tar.gz Backup des gesamten Workspaces
+- **Workspace Restore** (`T`): Stellt einen Workspace aus einem tar.gz Backup wieder her
+
 ---
 
 ## Was Zuerst Lesen?
@@ -986,6 +991,17 @@ Shortcuts in TUI:
 - `b` = startet nur die Boss-tmux-Session, ohne Coding-Loop
 - `a` = an die laufende Boss-tmux-Session anhängen
 - `x` = stoppt den aktuellen Code-Lauf und beendet die Boss-tmux-Session
+- `D` = **Workspace Cleanup** – loescht Coder/, Verifier/, .coder/ und optional Projekt-Plan.md und Projekt.md
+- `Y` = **Workspace Backup** – erstellt tar.gz Backup des Workspaces
+- `T` = **Workspace Restore** – stellt Workspace aus tar.gz Backup wieder her
+- `t` = Theme wechseln (dark/light)
+- `o` = **Boss-Chat** – interaktives Chat-Interface mit dem Boss-Agent
+- `K` = **Concept-Chat** – interaktiver Konzept-Chat mit dem Boss
+- `O` = **Parallel-Code** – startet Parallelmodus mit Worker-Dialog
+- `C` = Control Center Admin TUI
+- `z` = Agent-Status anzeigen
+- `Z` = Dashboard anzeigen
+- `V` = Version anzeigen
 
 Inhalte der drei Seiten:
 - `Summary`: lesbare Zusammenfassungen von Coder, Verifier und Protokoll

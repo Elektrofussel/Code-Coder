@@ -119,6 +119,7 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `h`: Hilfe-Seite oeffnen
 - `v`: zwischen `human` und `raw` wechseln
 - `:`: Command Palette oeffnen
+- `t`: Theme wechseln (dark/light)
 
 ## Projektsteuerung aus der TUI
 
@@ -137,6 +138,30 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 - `c`: `coder admin --setup` (Config aendern)
 - `u`: `coder update --wizard`
 - `n`: `coder uninstall --wizard`
+
+## Boss-Session und Chat
+
+- `b`: startet nur die Boss-tmux-Session, ohne Coding-Loop
+- `o`: **Boss-Chat** – interaktives Chat-Interface mit dem Boss-Agent
+- `a`: an die laufende Boss-tmux-Session anhängen
+- `x`: stoppt den aktuellen Code-Lauf und beendet die Boss-tmux-Session
+- `K`: **Concept-Chat** – interaktiver Konzept-Chat mit dem Boss
+
+## Workspace-Management
+
+- `D`: **Workspace Cleanup** – Loescht Coder/, Verifier/, .coder/ Verzeichnisse sowie optional Projekt-Plan.md und Projekt.md
+- `Y`: **Workspace Backup** – Erstellt ein tar.gz Backup des gesamten Workspaces
+- `T`: **Workspace Restore** – Stellt einen Workspace aus einem tar.gz Backup wieder her
+
+## Tools und Status
+
+- `d`: `coder doctor` – Systemdiagnose
+- `s`: `coder status` – Projektstatus anzeigen
+- `z`: Agent-Status anzeigen (einzelne Agenten)
+- `Z`: Dashboard anzeigen
+- `V`: Version anzeigen
+- `O`: **Parallel-Code** – startet Parallelmodus mit Worker-Dialog
+- `C`: Control Center Admin TUI (7-seitige Verwaltungsoberflaeche)
 
 Wichtig:
 - `w` startet den kompletten Orchestrierungs-Lauf
