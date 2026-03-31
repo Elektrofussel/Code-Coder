@@ -3272,306 +3272,6 @@ def dashboard(tail: int = 40) -> None:
     for l in tail_lines(pr/'.coder'/'verifier_live.log', tail):
         print(l)
 
-
-def main() -> None:
-    p = build_parser()
-    a = p.parse_args()
-    if a.cmd == 'setup' and a.wizard:
-        from .control_center.setup import run_interactive_setup_wizard
-        run_interactive_setup_wizard(); return
-    if a.cmd == 'init':
-        if a.wizard:
-            from .wizard import run_init_wizard
-            run_init_wizard(); return
-        if not a.project_file:
-            raise SystemExit('Bitte Projektdatei angeben oder coder init --wizard verwenden')
-        init_project(a.project_file, a.no_agents, live=not a.no_live); return
-    if a.cmd == 'uninstall' and a.wizard:
-        from .wizard import run_uninstall_wizard
-        run_uninstall_wizard(); return
-    if a.cmd == 'update' and a.wizard:
-        from .wizard import run_update_wizard
-        run_update_wizard(); return
-    if a.cmd == 'config':
-        if a.export_path and a.import_path:
-            raise SystemExit('Bitte nur --export oder --import gleichzeitig verwenden')
-        if a.export_path:
-            target = export_config_bundle(a.export_path, a.with_secrets)
-            print(f'Config exportiert nach: {target}')
-            if a.with_secrets:
-                print('Secrets wurden mit exportiert (inkl. Control-Center-Secrets und master.key).')
-            return
-        if a.import_path:
-            source, imported_secrets = import_config_bundle(a.import_path, a.with_secrets)
-            print(f'Config importiert aus: {source}')
-            print(
-                'Secrets importiert (inkl. Control-Center-Secrets und master.key).'
-                if imported_secrets else
-                'Secrets unverändert.'
-            )
-            return
-        if a.wizard:
-            from .wizard import run_agents_wizard
-            run_agents_wizard(wizard=True); return
-        raise SystemExit('Bitte `coder config --wizard`, `coder config --export ...` oder `coder config --import ...` verwenden')
-    if a.cmd == 'agents':
-        from .wizard import run_agents_wizard
-        run_agents_wizard(
-            wizard=bool(getattr(a, 'wizard', False)),
-            list_agents=bool(getattr(a, 'list', False)),
-            set_roles=getattr(a, 'set_roles', None) or [],
-            set_models=getattr(a, 'set_models', None) or [],
-            as_json=bool(getattr(a, 'json', False)),
-        ); return
-    if a.cmd == 'run':
-        run(
-            a.project_file or a.project,
-            a.max_loops,
-            a.no_agents,
-            live=not a.no_live,
-            warmup=a.warmup or a.warmup_refresh,
-            warmup_refresh=a.warmup_refresh,
-            parallel=a.parallel,
-            max_parallel=a.max_parallel,
-            workers=a.workers,
-            worker_timeout=getattr(a, 'worker_timeout', 0),
-            dry_run=getattr(a, 'dry_run', False),
-        ); return
-    if a.cmd == 'code':
-        run(
-            a.project_file or a.project,
-            a.max_loops,
-            a.no_agents,
-            live=not a.no_live,
-            warmup=a.warmup or a.warmup_refresh,
-            warmup_refresh=a.warmup_refresh,
-            parallel=a.parallel,
-            max_parallel=a.max_parallel,
-            workers=a.workers,
-            worker_timeout=getattr(a, 'worker_timeout', 0),
-            dry_run=getattr(a, 'dry_run', False),
-        ); return
-    if a.cmd == 'recover':
-        recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return
-    if a.cmd == 'pause':
-        pause_run(a.reason); return
-    if a.cmd == 'resume':
-        resume_run(a.max_loops, a.no_agents, live=not a.no_live); return
-    if a.cmd == 'retry':
-        retry_actor_run(a.actor, a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
-    if a.cmd == 'restart-loop':
-        restart_loop_run(a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
-    if a.cmd == 'boss':
-        cfg = load_cfg(); pr = _configured_project_root(cfg); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
-    if a.cmd == 'concept':
-        cfg = load_cfg()
-        pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
-        concept_chat(pr); return
-    if a.cmd == 'boss-chat':
-        cfg = load_cfg()
-        pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
-        boss_chat(pr); return
-    if a.cmd == 'attach':
-        boss_attach(); return
-    if a.cmd == 'stop':
-        stop(); return
-    if a.cmd == 'status':
-        status(); return
-    if a.cmd == 'version':
-        try:
-            import subprocess as _sp
-            sha = _sp.check_output(['git','rev-parse','--short','HEAD'], cwd=str(Path(__file__).resolve().parents[1]), text=True).strip()
-        except Exception:
-            sha = 'unknown'
-        print(f'coder version: {APP_VERSION} ({sha})')
-        return
-    if a.cmd == 'completion':
-        print(bash_completion_script(), end='')
-        return
-    if a.cmd == 'doctor':
-        raise SystemExit(doctor(a.fix, a.repair, a.dry_run))
-    if a.cmd == 'dashboard':
-        dashboard(a.tail); return
-    if a.cmd == 'agent-status':
-        agent_status(a.agent, a.tail); return
-    if a.cmd == 'benchmark':
-        raise SystemExit(benchmark_main(a))
-    if a.cmd == 'tui':
-        from .tui import run_tui
-        run_tui(a.tail, a.refresh); return
-    if a.cmd == 'logs':
-        logs(a.n); return
-    if a.cmd == 'admin':
-        # Delegate to control
-        a.cmd = 'control'
-        if not hasattr(a, 'setup'): a.setup = False
-        if not hasattr(a, 'status'): a.status = False
-        if not hasattr(a, 'dashboard'): a.dashboard = True
-        if not hasattr(a, 'providers'): a.providers = False
-        if not hasattr(a, 'subscriptions'): a.subscriptions = False
-        if not hasattr(a, 'agents'): a.agents = False
-        if not hasattr(a, 'quota'): a.quota = False
-        if not hasattr(a, 'sync_quota'): a.sync_quota = False
-        if not hasattr(a, 'audit'): a.audit = False
-        if not hasattr(a, 'credentials'): a.credentials = False
-        if not hasattr(a, 'set_credential'): a.set_credential = None
-        if not hasattr(a, 'test_credential'): a.test_credential = None
-        if not hasattr(a, 'set_polling'): a.set_polling = None
-    if a.cmd == 'control':
-        from .control_center import (
-            check_and_run_setup,
-            get_setup_status,
-            run_setup_wizard,
-        )
-        from .control_center.tui import ControlCenterTUI
-        from .control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
-        from .control_center.quota import get_quota_monitor
-        from .control_center.policy import AuditLogger
-
-        # Run setup if requested
-        if a.setup:
-            print("Running Control Center setup...")
-            result = run_setup_wizard(interactive=False)
-            if result["success"]:
-                print("Control Center initialized successfully!")
-                print(f"  Provider: {result['provider'].get('display_name')}")
-                print(f"  Subscription: {result['subscription'].get('name')}")
-                print(f"  Agent: {result['agent'].get('name')}")
-            else:
-                print(f"Setup failed: {result.get('errors', [])}")
-            return
-
-        # Show status
-        if a.status:
-            setup_status = get_setup_status()
-            print(f"Control Center Status:")
-            print(f"  Initialized: {setup_status.get('initialized')}")
-            if setup_status.get('initialized'):
-                print(f"  Providers: {setup_status.get('providers')}")
-                print(f"  Subscriptions: {setup_status.get('subscriptions')}")
-                print(f"  Agents: {setup_status.get('agents')}")
-            return
-
-        # Check if control center is initialized
-        if not get_setup_status().get('initialized'):
-            print("Control Center not initialized. Running setup...")
-            check_and_run_setup()
-
-        # Run TUI or show requested info
-        _extra_flags = [
-            getattr(a, 'sync_quota', False),
-            bool(getattr(a, 'credentials', False)),
-            bool(getattr(a, 'set_credential', None)),
-            bool(getattr(a, 'test_credential', None)),
-            bool(getattr(a, 'set_polling', None)),
-        ]
-        if a.dashboard or (not any([a.providers, a.subscriptions, a.agents, a.quota, a.audit] + _extra_flags)):
-            from .control_center.tui import run_control_center_tui
-            run_control_center_tui()
-        else:
-            tui = ControlCenterTUI()
-            provider_registry = ProviderRegistry()
-            subscription_registry = SubscriptionRegistry()
-            agent_registry = AgentRegistry()
-            quota_monitor = get_quota_monitor()
-            audit_logger = AuditLogger()
-
-            if a.providers:
-                tui.print_providers(provider_registry.list_all())
-            if a.subscriptions:
-                tui.print_subscriptions(subscription_registry.list_all())
-            if a.agents:
-                tui.print_agents(agent_registry.list_all())
-            if a.quota:
-                tui.print_quota_status(quota_monitor.get_all_quotas())
-            if getattr(a, 'sync_quota', False):
-                print("Synchronisiere Quota via Provider-Adapter...")
-                results = quota_monitor.sync_all()
-                if results:
-                    print(f"  {len(results)} Subscriptions synchronisiert.")
-                    tui.print_quota_status(results)
-                else:
-                    print("  Keine Quota-Daten verfügbar (fehlende Credentials?).")
-            if a.audit:
-                tui.print_audit_log(audit_logger.list_events())
-            if getattr(a, 'credentials', False):
-                from .control_center.credentials import get_credential_store
-                store = get_credential_store()
-                creds = store.list_all()
-                if not creds:
-                    print("Keine Credentials gespeichert.")
-                else:
-                    print(f"{'Name':<25} {'Provider':<15} {'Status':<12} {'Wert'}")
-                    print("-" * 70)
-                    for c in creds:
-                        print(f"{c.name:<25} {c.provider_id:<15} {c.status.value:<12} {c.masked_value()}")
-            if getattr(a, 'set_credential', None):
-                import getpass
-                from .control_center.credentials import get_credential_store, CredentialType
-                provider_id = a.set_credential
-                print(f"Credential für Provider '{provider_id}' setzen.")
-                try:
-                    key = getpass.getpass("API-Key / Token: ")
-                except Exception:
-                    key = input("API-Key / Token: ")
-                if key.strip():
-                    store = get_credential_store()
-                    existing = store.get_by_provider(provider_id)
-                    if existing:
-                        store.update_secret(existing[0].id, secret_value=key)
-                        print(f"  Credential für '{provider_id}' aktualisiert.")
-                    else:
-                        subs = subscription_registry.list_by_provider(provider_id)
-                        sub_id = subs[0].id if subs else ""
-                        store.create_secret(
-                            name=f"{provider_id}-key",
-                            secret_value=key,
-                            credential_type=CredentialType.API_KEY,
-                            provider_id=provider_id,
-                            subscription_id=sub_id,
-                        )
-                        print(f"  Credential für '{provider_id}' gespeichert.")
-                else:
-                    print("  Kein Wert eingegeben – abgebrochen.")
-            if getattr(a, 'test_credential', None):
-                from .control_center.credentials import get_credential_store, CredentialStatus
-                provider_id = a.test_credential
-                store = get_credential_store()
-                creds_for_provider = store.get_by_provider(provider_id)
-                if not creds_for_provider:
-                    print(f"  Kein Credential für '{provider_id}' gefunden.")
-                else:
-                    cred = creds_for_provider[0]
-                    cred_status = store.validate_secret(cred.id)
-                    icon = "✓" if cred_status == CredentialStatus.VALID else "✗"
-                    print(f"  {icon} Credential '{cred.name}': {cred_status.value}")
-            if getattr(a, 'set_polling', None):
-                raw = a.set_polling
-                if ':' not in raw:
-                    print("  Fehler: Format muss PROVIDER:SEKUNDEN sein, z.B. anthropic:60")
-                else:
-                    provider_id, sek_str = raw.split(':', 1)
-                    try:
-                        sek = int(sek_str)
-                        if sek < 0:
-                            raise ValueError("negativ")
-                    except ValueError:
-                        print(f"  Fehler: '{sek_str}' ist keine gültige Sekundenanzahl.")
-                    else:
-                        ok = quota_monitor.set_provider_polling_interval(provider_id, sek)
-                        if ok:
-                            label = f"{sek}s" if sek > 0 else "Standard (zurückgesetzt)"
-                            print(f"  ✓ Polling-Intervall für '{provider_id}' gesetzt auf {label}.")
-                        else:
-                            print(f"  ✗ Provider '{provider_id}' nicht gefunden.")
-        return
-    p.print_help()
-
-
-if __name__ == '__main__':
-    main()
-
-
 def boss_chat(project_root: Path | None = None) -> None:
     """Start an interactive boss-chat session as the Copilot.
 
@@ -4297,3 +3997,305 @@ def _stop_boss_chat_agent() -> None:
     if _boss_chat_agent_thread is not None:
         _boss_chat_agent_thread.join(timeout=2.0)
     _boss_chat_agent_thread = None
+
+
+
+def main() -> None:
+    p = build_parser()
+    a = p.parse_args()
+    if a.cmd == 'setup' and a.wizard:
+        from .control_center.setup import run_interactive_setup_wizard
+        run_interactive_setup_wizard(); return
+    if a.cmd == 'init':
+        if a.wizard:
+            from .wizard import run_init_wizard
+            run_init_wizard(); return
+        if not a.project_file:
+            raise SystemExit('Bitte Projektdatei angeben oder coder init --wizard verwenden')
+        init_project(a.project_file, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'uninstall' and a.wizard:
+        from .wizard import run_uninstall_wizard
+        run_uninstall_wizard(); return
+    if a.cmd == 'update' and a.wizard:
+        from .wizard import run_update_wizard
+        run_update_wizard(); return
+    if a.cmd == 'config':
+        if a.export_path and a.import_path:
+            raise SystemExit('Bitte nur --export oder --import gleichzeitig verwenden')
+        if a.export_path:
+            target = export_config_bundle(a.export_path, a.with_secrets)
+            print(f'Config exportiert nach: {target}')
+            if a.with_secrets:
+                print('Secrets wurden mit exportiert (inkl. Control-Center-Secrets und master.key).')
+            return
+        if a.import_path:
+            source, imported_secrets = import_config_bundle(a.import_path, a.with_secrets)
+            print(f'Config importiert aus: {source}')
+            print(
+                'Secrets importiert (inkl. Control-Center-Secrets und master.key).'
+                if imported_secrets else
+                'Secrets unverändert.'
+            )
+            return
+        if a.wizard:
+            from .wizard import run_agents_wizard
+            run_agents_wizard(wizard=True); return
+        raise SystemExit('Bitte `coder config --wizard`, `coder config --export ...` oder `coder config --import ...` verwenden')
+    if a.cmd == 'agents':
+        from .wizard import run_agents_wizard
+        run_agents_wizard(
+            wizard=bool(getattr(a, 'wizard', False)),
+            list_agents=bool(getattr(a, 'list', False)),
+            set_roles=getattr(a, 'set_roles', None) or [],
+            set_models=getattr(a, 'set_models', None) or [],
+            as_json=bool(getattr(a, 'json', False)),
+        ); return
+    if a.cmd == 'run':
+        run(
+            a.project_file or a.project,
+            a.max_loops,
+            a.no_agents,
+            live=not a.no_live,
+            warmup=a.warmup or a.warmup_refresh,
+            warmup_refresh=a.warmup_refresh,
+            parallel=a.parallel,
+            max_parallel=a.max_parallel,
+            workers=a.workers,
+            worker_timeout=getattr(a, 'worker_timeout', 0),
+            dry_run=getattr(a, 'dry_run', False),
+        ); return
+    if a.cmd == 'code':
+        run(
+            a.project_file or a.project,
+            a.max_loops,
+            a.no_agents,
+            live=not a.no_live,
+            warmup=a.warmup or a.warmup_refresh,
+            warmup_refresh=a.warmup_refresh,
+            parallel=a.parallel,
+            max_parallel=a.max_parallel,
+            workers=a.workers,
+            worker_timeout=getattr(a, 'worker_timeout', 0),
+            dry_run=getattr(a, 'dry_run', False),
+        ); return
+    if a.cmd == 'recover':
+        recover_run(a.max_loops, a.no_agents, live=not a.no_live, dry_run=a.dry_run); return
+    if a.cmd == 'pause':
+        pause_run(a.reason); return
+    if a.cmd == 'resume':
+        resume_run(a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'retry':
+        retry_actor_run(a.actor, a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'restart-loop':
+        restart_loop_run(a.loop, a.max_loops, a.no_agents, live=not a.no_live); return
+    if a.cmd == 'boss':
+        cfg = load_cfg(); pr = _configured_project_root(cfg); open_boss_live(cfg, pr, mode='code', attach=not a.no_attach); return
+    if a.cmd == 'concept':
+        cfg = load_cfg()
+        pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
+        concept_chat(pr); return
+    if a.cmd == 'boss-chat':
+        cfg = load_cfg()
+        pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
+        boss_chat(pr); return
+    if a.cmd == 'attach':
+        boss_attach(); return
+    if a.cmd == 'stop':
+        stop(); return
+    if a.cmd == 'status':
+        status(); return
+    if a.cmd == 'version':
+        try:
+            import subprocess as _sp
+            sha = _sp.check_output(['git','rev-parse','--short','HEAD'], cwd=str(Path(__file__).resolve().parents[1]), text=True).strip()
+        except Exception:
+            sha = 'unknown'
+        print(f'coder version: {APP_VERSION} ({sha})')
+        return
+    if a.cmd == 'completion':
+        print(bash_completion_script(), end='')
+        return
+    if a.cmd == 'doctor':
+        raise SystemExit(doctor(a.fix, a.repair, a.dry_run))
+    if a.cmd == 'dashboard':
+        dashboard(a.tail); return
+    if a.cmd == 'agent-status':
+        agent_status(a.agent, a.tail); return
+    if a.cmd == 'benchmark':
+        raise SystemExit(benchmark_main(a))
+    if a.cmd == 'tui':
+        from .tui import run_tui
+        run_tui(a.tail, a.refresh); return
+    if a.cmd == 'logs':
+        logs(a.n); return
+    if a.cmd == 'admin':
+        # Delegate to control
+        a.cmd = 'control'
+        if not hasattr(a, 'setup'): a.setup = False
+        if not hasattr(a, 'status'): a.status = False
+        if not hasattr(a, 'dashboard'): a.dashboard = True
+        if not hasattr(a, 'providers'): a.providers = False
+        if not hasattr(a, 'subscriptions'): a.subscriptions = False
+        if not hasattr(a, 'agents'): a.agents = False
+        if not hasattr(a, 'quota'): a.quota = False
+        if not hasattr(a, 'sync_quota'): a.sync_quota = False
+        if not hasattr(a, 'audit'): a.audit = False
+        if not hasattr(a, 'credentials'): a.credentials = False
+        if not hasattr(a, 'set_credential'): a.set_credential = None
+        if not hasattr(a, 'test_credential'): a.test_credential = None
+        if not hasattr(a, 'set_polling'): a.set_polling = None
+    if a.cmd == 'control':
+        from .control_center import (
+            check_and_run_setup,
+            get_setup_status,
+            run_setup_wizard,
+        )
+        from .control_center.tui import ControlCenterTUI
+        from .control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+        from .control_center.quota import get_quota_monitor
+        from .control_center.policy import AuditLogger
+
+        # Run setup if requested
+        if a.setup:
+            print("Running Control Center setup...")
+            result = run_setup_wizard(interactive=False)
+            if result["success"]:
+                print("Control Center initialized successfully!")
+                print(f"  Provider: {result['provider'].get('display_name')}")
+                print(f"  Subscription: {result['subscription'].get('name')}")
+                print(f"  Agent: {result['agent'].get('name')}")
+            else:
+                print(f"Setup failed: {result.get('errors', [])}")
+            return
+
+        # Show status
+        if a.status:
+            setup_status = get_setup_status()
+            print(f"Control Center Status:")
+            print(f"  Initialized: {setup_status.get('initialized')}")
+            if setup_status.get('initialized'):
+                print(f"  Providers: {setup_status.get('providers')}")
+                print(f"  Subscriptions: {setup_status.get('subscriptions')}")
+                print(f"  Agents: {setup_status.get('agents')}")
+            return
+
+        # Check if control center is initialized
+        if not get_setup_status().get('initialized'):
+            print("Control Center not initialized. Running setup...")
+            check_and_run_setup()
+
+        # Run TUI or show requested info
+        _extra_flags = [
+            getattr(a, 'sync_quota', False),
+            bool(getattr(a, 'credentials', False)),
+            bool(getattr(a, 'set_credential', None)),
+            bool(getattr(a, 'test_credential', None)),
+            bool(getattr(a, 'set_polling', None)),
+        ]
+        if a.dashboard or (not any([a.providers, a.subscriptions, a.agents, a.quota, a.audit] + _extra_flags)):
+            from .control_center.tui import run_control_center_tui
+            run_control_center_tui()
+        else:
+            tui = ControlCenterTUI()
+            provider_registry = ProviderRegistry()
+            subscription_registry = SubscriptionRegistry()
+            agent_registry = AgentRegistry()
+            quota_monitor = get_quota_monitor()
+            audit_logger = AuditLogger()
+
+            if a.providers:
+                tui.print_providers(provider_registry.list_all())
+            if a.subscriptions:
+                tui.print_subscriptions(subscription_registry.list_all())
+            if a.agents:
+                tui.print_agents(agent_registry.list_all())
+            if a.quota:
+                tui.print_quota_status(quota_monitor.get_all_quotas())
+            if getattr(a, 'sync_quota', False):
+                print("Synchronisiere Quota via Provider-Adapter...")
+                results = quota_monitor.sync_all()
+                if results:
+                    print(f"  {len(results)} Subscriptions synchronisiert.")
+                    tui.print_quota_status(results)
+                else:
+                    print("  Keine Quota-Daten verfügbar (fehlende Credentials?).")
+            if a.audit:
+                tui.print_audit_log(audit_logger.list_events())
+            if getattr(a, 'credentials', False):
+                from .control_center.credentials import get_credential_store
+                store = get_credential_store()
+                creds = store.list_all()
+                if not creds:
+                    print("Keine Credentials gespeichert.")
+                else:
+                    print(f"{'Name':<25} {'Provider':<15} {'Status':<12} {'Wert'}")
+                    print("-" * 70)
+                    for c in creds:
+                        print(f"{c.name:<25} {c.provider_id:<15} {c.status.value:<12} {c.masked_value()}")
+            if getattr(a, 'set_credential', None):
+                import getpass
+                from .control_center.credentials import get_credential_store, CredentialType
+                provider_id = a.set_credential
+                print(f"Credential für Provider '{provider_id}' setzen.")
+                try:
+                    key = getpass.getpass("API-Key / Token: ")
+                except Exception:
+                    key = input("API-Key / Token: ")
+                if key.strip():
+                    store = get_credential_store()
+                    existing = store.get_by_provider(provider_id)
+                    if existing:
+                        store.update_secret(existing[0].id, secret_value=key)
+                        print(f"  Credential für '{provider_id}' aktualisiert.")
+                    else:
+                        subs = subscription_registry.list_by_provider(provider_id)
+                        sub_id = subs[0].id if subs else ""
+                        store.create_secret(
+                            name=f"{provider_id}-key",
+                            secret_value=key,
+                            credential_type=CredentialType.API_KEY,
+                            provider_id=provider_id,
+                            subscription_id=sub_id,
+                        )
+                        print(f"  Credential für '{provider_id}' gespeichert.")
+                else:
+                    print("  Kein Wert eingegeben – abgebrochen.")
+            if getattr(a, 'test_credential', None):
+                from .control_center.credentials import get_credential_store, CredentialStatus
+                provider_id = a.test_credential
+                store = get_credential_store()
+                creds_for_provider = store.get_by_provider(provider_id)
+                if not creds_for_provider:
+                    print(f"  Kein Credential für '{provider_id}' gefunden.")
+                else:
+                    cred = creds_for_provider[0]
+                    cred_status = store.validate_secret(cred.id)
+                    icon = "✓" if cred_status == CredentialStatus.VALID else "✗"
+                    print(f"  {icon} Credential '{cred.name}': {cred_status.value}")
+            if getattr(a, 'set_polling', None):
+                raw = a.set_polling
+                if ':' not in raw:
+                    print("  Fehler: Format muss PROVIDER:SEKUNDEN sein, z.B. anthropic:60")
+                else:
+                    provider_id, sek_str = raw.split(':', 1)
+                    try:
+                        sek = int(sek_str)
+                        if sek < 0:
+                            raise ValueError("negativ")
+                    except ValueError:
+                        print(f"  Fehler: '{sek_str}' ist keine gültige Sekundenanzahl.")
+                    else:
+                        ok = quota_monitor.set_provider_polling_interval(provider_id, sek)
+                        if ok:
+                            label = f"{sek}s" if sek > 0 else "Standard (zurückgesetzt)"
+                            print(f"  ✓ Polling-Intervall für '{provider_id}' gesetzt auf {label}.")
+                        else:
+                            print(f"  ✗ Provider '{provider_id}' nicht gefunden.")
+        return
+    p.print_help()
+
+
+if __name__ == '__main__':
+    main()
+
+
