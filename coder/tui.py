@@ -3185,8 +3185,18 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                 elif ch == 'o':
                     # Start boss-chat session first, then open the chat TUI
                     _run_bg(['python3', '-m', 'coder.orchestrator', 'boss-chat'], cwd=_repo_root())
-                    time.sleep(0.5)  # Give tmux session time to start
-                    status_msg, rc = _run_boss_chat_tui(), 0
+                    time.sleep(0.5)  # Give background agent time to start
+                    # Stop Live display and restore terminal for boss-chat TUI
+                    live.stop()
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+                    try:
+                        status_msg, rc = _run_boss_chat_tui(), 0
+                    finally:
+                        tty.setcbreak(fd)  # Put back in cbreak mode
+                        try:
+                            live.start()
+                        except Exception:
+                            pass  # Already running - idempotent
                     last_action='boss chat'; last_rc=0
                     toast_msg = 'Boss chat closed'; toast_ts = time.time()
                 elif ch == 'K':
