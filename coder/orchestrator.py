@@ -3612,8 +3612,34 @@ def boss_chat(project_root: Path | None = None) -> None:
     if not chat_cmds.exists():
         chat_cmds.write_text('', encoding='utf-8')
 
-    # Open the tmux chat session
-    open_boss_chat_session(cfg, project_root, roles, system_prompt, chat_in, chat_out)
+    # Start the background polling agent
+    _start_boss_chat_agent(project_root, cfg, roles)
+
+    print(f"\n{'=' * 60}")
+    print("BOSS-CHAT gestartet (Python Polling Agent)")
+    print(f"Workspace: {project_root}")
+    print("=" * 60)
+    print("Druecke [o] in der TUI um den Chat zu oeffnen.")
+    print("Der Boss ist bereit fuer Fragen und Anweisungen.")
+    print("=" * 60)
+
+    # Keep alive - wait for shutdown signal
+    shutdown_file = coder_dir / 'boss_chat_shutdown'
+    shutdown_file.write_text('', encoding='utf-8')  # Create empty file
+    try:
+        while True:
+            time.sleep(1)
+            if shutdown_file.exists():
+                # Check if shutdown was requested
+                content = shutdown_file.read_text(encoding='utf-8', errors='ignore').strip()
+                if content == 'shutdown':
+                    break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _stop_boss_chat_agent()
+        if shutdown_file.exists():
+            shutdown_file.unlink()
 
 
 def open_boss_chat_session(cfg: dict, project_root: Path, roles: dict, system_prompt: str, chat_in: Path, chat_out: Path) -> None:
@@ -3763,10 +3789,227 @@ def append_boss_chat_history(project_root: Path, role: str, message: str) -> Non
     """Append a message to the persistent chat history."""
     history_file = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
     timestamp = __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    existing = history_file.read_text(encoding='utf-8', errors='ignore') if history_file.exists() else ''
     history_file.write_text(
-        history_file.read_text(encoding='utf-8', errors='ignore') +
-        f"\n[{timestamp}] {role}: {message}\n",
+        existing + f"\n[{timestamp}] {role}: {message}\n",
         encoding='utf-8'
     )
 
 
+def _build_boss_chat_context(project_root: Path, roles: dict) -> str:
+    """Build context for the Boss from recent logs and protocol.
+
+    Returns a string with recent activity summary for the Boss to use as context.
+    """
+    context_parts = []
+
+    # Recent agent logs (last entries from boss, coder, verifier logs)
+    for log_name in ['boss_live.log', 'coder_live.log', 'verifier_live.log']:
+        log_path = project_root / '.coder' / log_name
+        if log_path.exists():
+            content = log_path.read_text(encoding='utf-8', errors='ignore')
+            # Get last 1500 chars to get recent activity
+            if len(content) > 1500:
+                content = '...[letzte eintraege]...\n' + content[-1500:]
+            if content.strip():
+                context_parts.append(f"## {log_name}\n{content.strip()}\n")
+
+    # Recent protocol entries
+    proto_path = project_root / '.coder' / 'Projekt-Plan.md'
+    if proto_path.exists():
+        content = proto_path.read_text(encoding='utf-8', errors='ignore')
+        # Get last 2000 chars
+        if len(content) > 2000:
+            content = '...[letzte eintraege]...\n' + content[-2000:]
+        if content.strip():
+            context_parts.append(f"## Projekt-Plan (letzte eintraege)\n{content.strip()}\n")
+
+    # Chat history (last 20 entries)
+    history_path = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
+    if history_path.exists():
+        content = history_path.read_text(encoding='utf-8', errors='ignore')
+        lines = content.strip().splitlines()
+        if len(lines) > 20:
+            lines = lines[-20:]
+        if lines:
+            context_parts.append(f"## Chat-Verlauf (letzte 20)\n" + '\n'.join(lines) + '\n')
+
+    if not context_parts:
+        return "Keine bisherigen Aktivitaeten. Dies ist ein neues Projekt."
+
+    return '\n---\n'.join(context_parts)
+
+
+def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
+    """Background polling loop for the Boss chat.
+
+    This runs in a background thread and:
+    1. Polls boss_chat_in.md for new user input
+    2. Builds context from logs/protocol
+    3. Runs the Boss agent via run_agent()
+    4. Writes response to boss_chat_out.md
+    5. Writes commands to boss_commands.md
+    """
+    import threading
+    import time as time_module
+
+    chat_in = project_root / '.coder' / BOSS_CHAT_IN_FILE
+    chat_out = project_root / '.coder' / BOSS_CHAT_OUT_FILE
+    chat_cmds = project_root / '.coder' / BOSS_CMDS_FILE
+
+    # Load project plan if exists (only for context, not instructions)
+    plan_path = project_root / 'Projekt-Plan.md'
+    plan = plan_path.read_text(errors='ignore') if plan_path.exists() else None
+
+    # Build system prompt for chat mode
+    system_prompt = build_boss_chat_prompt(project_root, roles, plan)
+
+    # Get boss agent spec
+    boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
+
+    last_input_mtime = 0.0
+    last_input_content = ''
+
+    def parse_commands_from_text(text: str) -> list[dict]:
+        """Parse /run, /parallel, /stop commands from text."""
+        commands = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith('/run ') or line == '/run':
+                parts = line.split()
+                loops = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 3
+                commands.append({'command': '/run', 'args': [str(loops)]})
+            elif line.startswith('/parallel ') or line == '/parallel':
+                parts = line.split()
+                max_p = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 2
+                workers = parts[2] if len(parts) > 2 else ''
+                commands.append({'command': '/parallel', 'args': [str(max_p), workers]})
+            elif line == '/stop':
+                commands.append({'command': '/stop', 'args': []})
+            elif line == '/status':
+                commands.append({'command': '/status', 'args': []})
+        return commands
+
+    while True:
+        try:
+            # Check for new input
+            if chat_in.exists():
+                current_mtime = chat_in.stat().st_mtime
+                if current_mtime != last_input_mtime:
+                    last_input_mtime = current_mtime
+                    new_input = chat_in.read_text(encoding='utf-8', errors='ignore').strip()
+
+                    if new_input and new_input != last_input_content:
+                        last_input_content = new_input
+
+                        # Build context
+                        context = _build_boss_chat_context(project_root, roles)
+
+                        # Build full prompt for Boss
+                        full_prompt = f"""{system_prompt}
+
+## AKTUELLER KONTEXT (Log-Auszuege)
+
+{context}
+
+## USER-NACHRICHT
+
+{new_input}
+
+---
+
+Antworte dem User freundlich und kompetent. Wenn der User ein Kommando wie /run, /parallel, /stop gibt, schreibe das Kommando NACH diese Antwort in das Format:
+CMD: <kommando>
+
+Beispiel:
+Das klingt nach einem guten Plan! Ich starte 3 Loops.
+CMD: /run 3
+"""
+
+                        # Run the Boss agent
+                        try:
+                            response = run_agent(boss, full_prompt, project_root, timeout=120)
+                        except Exception as e:
+                            response = f"Fehler bei der Boss-Ausfuehrung: {e}"
+
+                        # Write response to chat_out (only the conversational part, not commands)
+                        # Strip any CMD: lines from response for chat_out
+                        response_lines = []
+                        cmd_lines = []
+                        in_cmd = False
+                        for line in response.splitlines():
+                            if line.startswith('CMD:'):
+                                in_cmd = True
+                                cmd_lines.append(line[4:].strip())
+                            elif in_cmd:
+                                cmd_lines.append(line.strip())
+                            else:
+                                response_lines.append(line)
+
+                        clean_response = '\n'.join(response_lines).strip()
+                        if clean_response:
+                            chat_out.write_text(clean_response + '\n', encoding='utf-8')
+
+                        # Write commands to boss_commands.md
+                        for cmd_line in cmd_lines:
+                            if cmd_line:
+                                cmd_parts = cmd_line.split()
+                                if cmd_parts:
+                                    cmd = cmd_parts[0].lower()
+                                    args = cmd_parts[1:] if len(cmd_parts) > 1 else []
+                                    if cmd in ('/run', '/parallel', '/stop', '/status', '/ask'):
+                                        # Append to existing or create new
+                                        existing = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
+                                        chat_cmds.write_text(
+                                            existing + f"\n{cmd} {' '.join(args)}" if existing else f"{cmd} {' '.join(args)}",
+                                            encoding='utf-8'
+                                        )
+
+                        # Add to history
+                        append_boss_chat_history(project_root, 'User', new_input)
+                        if clean_response:
+                            append_boss_chat_history(project_root, 'Boss', clean_response[:500])
+
+                        # Clear input file
+                        chat_in.write_text('', encoding='utf-8')
+
+            time_module.sleep(1)  # Poll every second
+
+        except Exception as e:
+            # Log error but continue polling
+            append_agent_log(project_root, 'boss_live.log', 'CHAT_POLL_ERROR', str(e))
+            time_module.sleep(5)
+
+
+# Global flag to control the chat agent thread
+_boss_chat_agent_running = False
+_boss_chat_agent_thread = None
+
+
+def _start_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
+    """Start the background Boss chat polling agent."""
+    global _boss_chat_agent_running, _boss_chat_agent_thread
+    import threading
+
+    if _boss_chat_agent_running:
+        return  # Already running
+
+    _boss_chat_agent_running = True
+
+    def run():
+        try:
+            _run_boss_chat_agent(project_root, cfg, roles)
+        finally:
+            global _boss_chat_agent_running
+            _boss_chat_agent_running = False
+
+    _boss_chat_agent_thread = threading.Thread(target=run, daemon=True)
+    _boss_chat_agent_thread.start()
+
+
+def _stop_boss_chat_agent() -> None:
+    """Stop the background Boss chat polling agent."""
+    global _boss_chat_agent_running, _boss_chat_agent_thread
+    _boss_chat_agent_running = False
+    if _boss_chat_agent_thread:
+        _boss_chat_agent_thread = None

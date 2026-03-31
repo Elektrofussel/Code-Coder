@@ -3346,16 +3346,6 @@ def _run_boss_chat_tui() -> str:
     def render_input_line(buf: str) -> list[Text]:
         return [Text('  > ' + buf, style='bold cyan')]
 
-    # Check if tmux session is running
-    tmux_check = subprocess.run(
-        ['tmux', 'has-session', '-t', BOSS_CHAT_SESSION],
-        capture_output=True
-    )
-    if tmux_check.returncode != 0:
-        console.print(f'[red]Boss-Chat tmux session not running.[/red]')
-        console.print(f'[yellow]Press [B] in the TUI to start a new chat session first.[/yellow]')
-        return 'No boss-chat session'
-
     # Set terminal to raw mode for character-by-character input
     old_settings = termios.tcgetattr(sys.stdin)
 
@@ -3363,7 +3353,7 @@ def _run_boss_chat_tui() -> str:
         tty.setcbreak(sys.stdin.fileno())
 
         buf = ''
-        last_out_size = 0
+        last_out_mtime = 0.0
 
         # Initial render
         console.clear()
@@ -3373,21 +3363,25 @@ def _run_boss_chat_tui() -> str:
             console.print(line, end='')
 
         while True:
-            # Check if boss has new output
+            # Check if boss has new output (mtime-based detection)
             if chat_out_file.exists():
-                new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
-                if new_out and len(new_out) != last_out_size:
-                    last_out_size = len(new_out)
-                    # Add to history
-                    for line in new_out.splitlines():
-                        append_boss_chat_history(project_root, 'Boss', line)
-                        history_lines.append(f'Boss: {line}')
-                    console.clear()
-                    for line in render_chat():
-                        console.print(line)
-                    for line in render_input_line(buf):
-                        console.print(line, end='')
-                    console.print()
+                current_mtime = chat_out_file.stat().st_mtime
+                if current_mtime != last_out_mtime:
+                    last_out_mtime = current_mtime
+                    new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
+                    if new_out:
+                        # Add to history
+                        for line in new_out.splitlines():
+                            append_boss_chat_history(project_root, 'Boss', line)
+                            history_lines.append(f'Boss: {line}')
+                        console.clear()
+                        for line in render_chat():
+                            console.print(line)
+                        for line in render_input_line(buf):
+                            console.print(line, end='')
+                        console.print()
+                        # Clear the output file after reading
+                        chat_out_file.write_text('', encoding='utf-8')
 
             # Check for keypress (non-blocking)
             dr, _, _ = select.select([sys.stdin], [], [], 0.1)
