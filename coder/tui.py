@@ -3402,7 +3402,7 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> None:
         import subprocess
         from datetime import datetime
 
-        workspace = _repo_root()
+        workspace = _current_project_root()
         timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
         backup_name = f'workspace_{timestamp}.tar.gz'
         full_path = bp / backup_name
@@ -3461,7 +3461,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
         import subprocess
         from datetime import datetime
 
-        workspace = _repo_root()
+        workspace = _current_project_root()
         restore_dir = workspace.parent
 
         result = subprocess.run(
