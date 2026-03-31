@@ -3195,7 +3195,8 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     toast_msg = 'Boss session start requested'; toast_ts = time.time()
                 elif ch == 'o':
                     # Start boss-chat session first, then open the chat TUI
-                    _run_bg(['python3', '-m', 'coder.orchestrator', 'boss-chat'], cwd=_repo_root())
+                    boss_pr = _configured_project_root(load_cfg(), state=get_state())
+                    _run_bg(['python3', '-m', 'coder.orchestrator', 'boss-chat', '--project-root', str(boss_pr)], cwd=_repo_root())
                     time.sleep(0.5)  # Give background agent time to start
                     # Stop Live display and restore terminal for boss-chat TUI
                     live.stop()
