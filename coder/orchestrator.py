@@ -1453,10 +1453,10 @@ def run_verifier_with_retry(
     last_raw = ''
     last_json: dict | None = None
     last_error = ''
-    base_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 75, cap=300)
+    base_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 180, cap=600)
     if protocol_append_only:
-        base_timeout = min(base_timeout, 75)
-    retry_timeout = max(45, min(180, int(base_timeout * 0.75)))
+        base_timeout = min(base_timeout, 120)
+    retry_timeout = max(90, min(300, int(base_timeout * 0.75)))
     for idx, prompt in enumerate(prompts, start=1):
         timeout = base_timeout if idx == 1 else retry_timeout
         phase = f'verifier-loop-{loop}-attempt-{idx}'
@@ -1532,7 +1532,7 @@ def run_verifier_with_retry(
         record_recovery_event(project_root, roles['verifier'], fb_phase, 'fallback', 'recovering', detail=detail, loop=loop)
         try:
             fb_prompt = build_verifier_prompt(plan, loop, roles, project_root, dispatch_json, coder_raw, coder_json, open_items, compact=True, warmup_profiles=warmup_profiles)
-            fb_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 75, cap=300)
+            fb_timeout = warmup_timeout_hint(warmup_profiles, 'verifier', 180, cap=600)
             watchdog_begin(project_root, verifier_fallback.name, fb_phase, fb_timeout, detail='Verifier-Fallback gestartet')
             raw = run_agent(verifier_fallback, fb_prompt, project_root, timeout=fb_timeout)
             parsed = normalize_stage_payload('verifier', extract_json(raw), loop=loop)
