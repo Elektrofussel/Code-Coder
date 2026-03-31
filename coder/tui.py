@@ -1600,6 +1600,19 @@ def _yes(prompt: str, default: bool = True) -> bool:
     return value in ('y', 'yes', 'j', 'ja')
 
 
+def _yes_live(live: Any, fd: int, old: list[Any], prompt: str, default: bool = True) -> bool:
+    """Yes/No prompt that properly pauses the Rich Live display first."""
+    _pause_live(live, fd, old)
+    try:
+        suffix = 'Y/n' if default else 'y/N'
+        value = input(f'{prompt} [{suffix}]: ').strip().lower()
+        if not value:
+            return default
+        return value in ('y', 'yes', 'j', 'ja')
+    finally:
+        _resume_live(live, fd)
+
+
 # Code-Coder files/directories that should be ignored by git
 CODER_GITIGNORE_ENTRIES = [
     '# Code-Coder specific files',
@@ -3322,12 +3335,12 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
         print('=' * 60)
 
         # First confirmation - Coder working files
-        if not _yes('Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
+        if not _yes_live(live, fd, old, 'Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
             print('Abgebrochen.')
             return
 
         # Second confirmation - Projekt files
-        delete_projekt = _yes('Auch Projekt-Plan.md und Projekt.md loeschen?')
+        delete_projekt = _yes_live(live, fd, old, 'Auch Projekt-Plan.md und Projekt.md loeschen?')
 
         print('\nWARNUNG: Diese Operation kann NICHT rueckgaengig gemacht werden!')
         print('Die folgenden Verzeichnisse/Dateien werden geloescht:')
@@ -3338,7 +3351,7 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
             print('  - Projekt-Plan.md')
             print('  - Projekt.md')
 
-        if not _yes('Wirklich fortfahren?', default=False):
+        if not _yes_live(live, fd, old, 'Wirklich fortfahren?', default=False):
             print('Abgebrochen.')
             return
 
@@ -3404,7 +3417,7 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> None:
 
         # Confirm
         print(f'\nBackup wird erstellt unter: {backup_path}/workspace_*.tar.gz')
-        if not _yes('Backup erstellen?'):
+        if not _yes_live(live, fd, old, 'Backup erstellen?'):
             print('Abgebrochen.')
             return
 
@@ -3463,7 +3476,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
 
         # Confirm restore
         print(f'\nBackup: {backup_file}')
-        if not _yes('Wiederherstellen?'):
+        if not _yes_live(live, fd, old, 'Wiederherstellen?'):
             print('Abgebrochen.')
             return
 
@@ -3484,7 +3497,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
             print(f'\nBackup erfolgreich wiederhergestellt: {restore_dir / workspace.name}')
 
             # Ask if should activate as new workspace
-            if _yes('Als aktuellen Workspace aktivieren?'):
+            if _yes_live(live, fd, old, 'Als aktuellen Workspace aktivieren?'):
                 print(f'Workspace aktiviert: {restore_dir / workspace.name}')
             else:
                 print('Workspace wurde wiederhergestellt aber nicht aktiviert.')
