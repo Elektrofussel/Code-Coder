@@ -3917,6 +3917,7 @@ Deine Antwort:"""
                             chat_state['phase'] = 'planning'
 
                         # Write commands to boss_commands.md (only if user confirmed)
+                        user_input_lower = new_input.lower()
                         for cmd_line in cmd_lines:
                             if cmd_line:
                                 cmd_parts = cmd_line.split()
@@ -3925,7 +3926,7 @@ Deine Antwort:"""
                                     args = cmd_parts[1:] if len(cmd_parts) > 1 else []
                                     if cmd in ('/run', '/parallel', '/stop', '/status'):
                                         # Only execute if phase is 'ready' or user explicitly confirmed
-                                        if chat_state['phase'] in ['ready', 'executing'] or 'ja' in input_lower or 'start' in input_lower:
+                                        if chat_state['phase'] in ['ready', 'executing'] or 'ja' in user_input_lower or 'start' in user_input_lower:
                                             existing = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
                                             chat_cmds.write_text(
                                                 existing + f"\n{cmd} {' '.join(args)}" if existing else f"{cmd} {' '.join(args)}",
