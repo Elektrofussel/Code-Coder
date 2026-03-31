@@ -3993,17 +3993,19 @@ CMD: /run 3
 # Global flag to control the chat agent thread
 _boss_chat_agent_running = False
 _boss_chat_agent_thread = None
+_boss_chat_agent_project_root = None  # Store project_root for shutdown
 
 
 def _start_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
     """Start the background Boss chat polling agent."""
-    global _boss_chat_agent_running, _boss_chat_agent_thread
+    global _boss_chat_agent_running, _boss_chat_agent_thread, _boss_chat_agent_project_root
     import threading
 
     if _boss_chat_agent_running:
         return  # Already running
 
     _boss_chat_agent_running = True
+    _boss_chat_agent_project_root = project_root  # Store for shutdown
 
     def run():
         try:
@@ -4018,16 +4020,15 @@ def _start_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
 
 def _stop_boss_chat_agent() -> None:
     """Stop the background Boss chat polling agent."""
-    global _boss_chat_agent_running, _boss_chat_agent_thread
+    global _boss_chat_agent_running, _boss_chat_agent_thread, _boss_chat_agent_project_root
     _boss_chat_agent_running = False
     # Write shutdown signal so boss_chat() loop can exit
-    try:
-        cfg = load_cfg()
-        project_root = _configured_project_root(cfg)
-        shutdown_file = project_root / '.coder' / 'boss_chat_shutdown'
-        if shutdown_file.exists():
-            shutdown_file.write_text('shutdown', encoding='utf-8')
-    except Exception:
-        pass
-    if _boss_chat_agent_thread:
-        _boss_chat_agent_thread = None
+    # Use stored project_root to ensure we write to the same location
+    if _boss_chat_agent_project_root:
+        try:
+            shutdown_file = _boss_chat_agent_project_root / '.coder' / 'boss_chat_shutdown'
+            if shutdown_file.exists():
+                shutdown_file.write_text('shutdown', encoding='utf-8')
+        except Exception:
+            pass
+    _boss_chat_agent_thread = None
