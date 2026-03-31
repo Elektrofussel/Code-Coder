@@ -2273,8 +2273,8 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt = Text()
     txt.append('Tastenbelegungen\n', style='bold cyan')
     if compact:
-        txt.append('[w] code  [O] parallel  [W] warmup  [b] boss  [o] chat  [a] attach  [x] stop\n')
-        txt.append('[G] git   [g] setup   [d] doctor  [C] CC-Admin (Agents via CC [a])\n')
+        txt.append('[w] code  [O] parallel  [W] warmup  [b] boss  [o] boss-chat  [a] attach  [x] stop\n')
+        txt.append('[D] cleanup  [Y] backup  [T] restore  [G] git   [g] setup   [d] doctor  [C] CC-Admin\n')
         txt.append('[p/Tab] Seite  [h] Hilfe  [q] Beenden  [:] Palette\n', style='dim')
         return Panel(txt, title='Tastenbelegungen', border_style='bright_blue')
     txt.append('Run\n', style='bold')
