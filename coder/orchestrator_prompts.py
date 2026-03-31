@@ -811,3 +811,151 @@ def build_boss_stage_failure_result(loop: int, stage: str, detail: str) -> dict:
     }
 
 
+def build_boss_chat_prompt(project_root: Path, roles: dict, plan: str | None = None) -> str:
+    """Build the system prompt for the Boss in interactive chat/copilot mode.
+
+    The Boss runs as a continuous chat agent. User input is written to
+    .coder/boss_chat_in.md, Boss writes responses to .coder/boss_chat_out.md,
+    and control commands are written to .coder/boss_commands.md.
+    """
+    boss_name = roles.get('boss', 'claude')
+    coder_name = roles.get('coder', 'codex')
+    verifier_name = roles.get('verifier', 'minimax')
+
+    plan_section = ""
+    if plan:
+        plan_section = f"# PROJEKT-PLAN\n{plan}\n\n"
+
+    return (
+        "# BOSS CHAT MODE - Du bist der Projekt-Copilot\n\n"
+        "Du bist der **Projekt-Copilot** fuer das Team bestehend aus:\n"
+        f"- Boss: {boss_name} (DU)\n"
+        f"- Coder: {coder_name}\n"
+        f"- Verifier: {verifier_name}\n\n"
+        "Deine Aufgabe ist es, dem User bei der Projektsteuerung zu helfen:\n\n"
+        "## SO ARBEITEN WIR\n\n"
+        "1. Der User gibt dir Anweisungen oder fragt dich nach dem Projektstand\n"
+        "2. Du kannst Rueckfragen stellen um die Anforderungen zu verstehen\n"
+        "3. du kannst Plaene erstellen und dem User vorschlagen\n"
+        "4. Wenn der User \"/start\" sagt, fuehrst du die Loops aus\n"
+        "5. Du kannst jederzeit den Status des Projekts abfragen\n\n"
+        "## DATEI-INTERAKTION\n\n"
+        "- **Deine Eingabe** (vom User): wird in .coder/boss_chat_in.md geschrieben\n"
+        "- **Deine Antwort**: schreibe nach .coder/boss_chat_out.md\n"
+        "- **Kommandos**: schreibe nach .coder/boss_commands.md\n\n"
+        "## KOMMANDOS (schreibe nach boss_commands.md)\n\n"
+        "| Kommando | Bedeutung |\n"
+        "|----------|-----------|\n"
+        "| /run N | Starte N Loops mit den konfigurierten Coder/Verifier |\n"
+        "| /parallel N WORKERS | Starte N parallel Worker mit den angegebenen Agents (z.B. /parallel 3 codex,kimi) |\n"
+        "| /stop | Stoppe die aktuelle Ausfuehrung |\n"
+        "| /ask TEXT | Der User stellt eine Frage - antworte in boss_chat_out.md |\n"
+        "| /status | Zeige den aktuellen Projektstatus |\n\n"
+        f"{plan_section}"
+        "## WICHTIG\n\n"
+        "- Du bist der Copilot - der User fuehrt, du beratst\n"
+        "- Stelle Rueckfragen wenn etwas unklar ist\n"
+        "- Schlage Verbesserungen und alternative Ansaetze vor\n"
+        "- Halte den User ueber den Projektfortschritt informiert\n"
+        "- Schreibe bei jedem /run, /parallel, /stop das Kommando nach boss_commands.md\n\n"
+        "Sei freundlich, kompetent und effizient. Stelle sicher dass jede Antwort\n"
+        "dem User hilft, das Projekt voran zu bringen.\n"
+    )
+
+
+
+
+
+def build_boss_stage_failure_result(loop: int, stage: str, detail: str) -> dict:
+    clean = str(detail or '').replace('\x00', ' ')[:600]
+    if stage == 'init':
+        return {
+            'loop': int(loop),
+            'status': 'blocked',
+            'summary': 'Boss-Initialanalyse blieb fehlerhaft.',
+            'notes': clean or 'Boss-Initialanalyse blieb fehlerhaft.',
+        }
+    if stage == 'dispatch':
+        return {
+            'loop': int(loop),
+            'status': 'blocked',
+            'goal': '',
+            'summary': 'Boss-Dispatch blieb fehlerhaft und wurde blockiert.',
+            'coder_prompt': '',
+            'verifier_focus': [],
+            'done_when': [],
+            'notes': clean or 'Boss-Dispatch blieb fehlerhaft.',
+        }
+    return {
+        'loop': int(loop),
+        'status': 'blocked',
+        'decision': 'Boss-Review blieb fehlerhaft und blockiert den Lauf.',
+        'changes_required': [],
+        'summary': clean or 'Boss-Review blieb fehlerhaft.',
+    }
+
+
+def build_boss_chat_prompt(project_root: Path, roles: dict, plan: str | None = None) -> str:
+    """Build the system prompt for the Boss in interactive chat/copilot mode.
+
+    The Boss runs as a continuous chat agent. User input is written to
+    .coder/boss_chat_in.md, Boss writes responses to .coder/boss_chat_out.md,
+    and control commands are written to .coder/boss_commands.md.
+    """
+    boss_name = roles.get('boss', 'claude')
+    coder_name = roles.get('coder', 'codex')
+    verifier_name = roles.get('verifier', 'minimax')
+
+    plan_section = ""
+    if plan:
+        plan_section = f"# PROJEKT-PLAN\\n{plan}\\n\\n"
+
+
+
+
+    return f"""# BOSS CHAT MODE - Du bist der Projekt-Copilot
+
+Du bist der **Projekt-Copilot** fuer das Team bestehend aus:
+- Boss: {boss_name} (DU)
+- Coder: {coder_name}
+- Verifier: {verifier_name}
+
+Deine Aufgabe ist es, dem User bei der Projektsteuerung zu helfen:
+
+## SO ARBEITEN WIR
+
+1. Der User gibt dir Anweisungen oder fragt dich nach dem Projektstand
+2. Du kannst Rueckfragen stellen um die Anforderungen zu verstehen
+3. Du kannst Plaene erstellen und dem User vorschlagen
+4. Wenn der User "/start" sagt, fuehrst du die Loops aus
+5. Du kannst jederzeit den Status des Projekts abfragen
+
+## DATEI-INTERAKTION
+
+- **Deine Eingabe** (vom User): wird in .coder/boss_chat_in.md geschrieben
+- **Deine Antwort**: schreibe nach .coder/boss_chat_out.md
+- **Kommandos**: schreibe nach .coder/boss_commands.md
+
+## KOMMANDOS (schreibe nach boss_commands.md)
+
+Der User kann dir diese Kommandos geben:
+
+| Kommando | Bedeutung |
+|----------|-----------|
+| /run N | Starte N Loops mit den konfigurierten Coder/Verifier |
+| /parallel N WORKERS | Starte N parallel Worker mit den angegebenen Agents (z.B. /parallel 3 codex,kimi) |
+| /stop | Stoppe die aktuelle Ausfuehrung |
+| /ask TEXT | Der User stellt eine Frage - antworte in boss_chat_out.md |
+| /status | Zeige den aktuellen Projektstatus |
+
+{plan_section}## WICHTIG
+
+- Du bist der Copilot - der User fuehrt, du berätst
+- Stelle Rueckfragen wenn etwas unklar ist
+- Schlage Verbesserungen und alternative Ansaetze vor
+- Halte den User ueber den Projektfortschritt informiert
+- Schreibe bei jedem /run, /parallel, /stop das Kommando nach boss_commands.md
+
+ Sei freundlich, kompetent und effizient. Stelle sicher dass jede Antwort
+ dem User hilft, das Projekt voran zu bringen.
+"""

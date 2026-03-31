@@ -137,6 +137,11 @@ from .orchestrator_defs import (  # noqa: E402
     default_claude_allowed_tools,
     error_log_path,
     fallback_plan,
+    BOSS_CHAT_SESSION,
+    BOSS_CMDS_FILE,
+    BOSS_CHAT_IN_FILE,
+    BOSS_CHAT_OUT_FILE,
+    BOSS_CHAT_HISTORY_FILE,
     has_tmux,
     log,
     mark_combination_verified,
@@ -258,6 +263,7 @@ from .orchestrator_prompts import (  # noqa: E402
     build_coder_failure_result,
     build_verifier_failure_result,
     build_verifier_prompt,
+    build_boss_chat_prompt,
     ensure_boss_system_prompt,
 )
 
@@ -2589,6 +2595,20 @@ def run(
                 break
             loop_resume_stage_map.pop(i, None)
             loop_cached_artifacts_map.pop(i, None)
+
+            # Check for boss commands from the chat interface
+            boss_cmd = _read_boss_commands(project_root)
+            if boss_cmd:
+                cmd_name = boss_cmd.get('command', '')
+                if cmd_name == '/stop':
+                    append_protocol(project_root, 'system', 'boss-command-stop', 'Stop-Kommando vom Boss-Chat empfangen')
+                    break
+                # For other commands (/run, /parallel), acknowledge they were received
+                if cmd_name in ('/run', '/parallel', '/ask', '/status'):
+                    chat_out = project_root / '.coder' / BOSS_CHAT_OUT_FILE
+                    response = _apply_boss_command(boss_cmd, cfg, project_root)
+                    chat_out.write_text(response + '\n', encoding='utf-8')
+
             i += 1
 
     finished_at = ts()
@@ -3344,6 +3364,10 @@ def main() -> None:
         cfg = load_cfg()
         pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
         concept_chat(pr); return
+    if a.cmd == 'boss-chat':
+        cfg = load_cfg()
+        pr = _configured_project_root(cfg, explicit=a.project_root) if cfg else _configured_project_root({}, explicit=a.project_root or _default_workspace_dir())
+        boss_chat(pr); return
     if a.cmd == 'attach':
         boss_attach(); return
     if a.cmd == 'stop':
@@ -3543,3 +3567,206 @@ def main() -> None:
 
 if __name__ == '__main__':
     main()
+
+
+def boss_chat(project_root: Path | None = None) -> None:
+    """Start an interactive boss-chat session as the Copilot.
+
+    The boss runs in a dedicated tmux session (coder-boss-chat) and communicates
+    via chat files:
+    - .coder/boss_chat_in.md  : user input (read by boss)
+    - .coder/boss_chat_out.md : boss output (read by TUI)
+    - .coder/boss_commands.md : control commands (read by run loop)
+
+    The TUI (run_boss_chat_tui) provides the chat interface.
+    """
+    cfg = load_cfg()
+    if not cfg:
+        raise SystemExit('Bitte zuerst: coder setup --wizard')
+
+    if project_root is None:
+        project_root = _configured_project_root(cfg)
+
+    # Create .coder directory and chat files
+    coder_dir = project_root / '.coder'
+    coder_dir.mkdir(parents=True, exist_ok=True)
+
+    roles = cfg.get('roles', {})
+
+    # Load project plan if exists
+    plan_path = project_root / 'Projekt-Plan.md'
+    plan = plan_path.read_text(errors='ignore') if plan_path.exists() else None
+
+    # Build the chat-mode system prompt
+    system_prompt = build_boss_chat_prompt(project_root, roles, plan)
+
+    # Write initial empty input file
+    chat_in = coder_dir / BOSS_CHAT_IN_FILE
+    chat_out = coder_dir / BOSS_CHAT_OUT_FILE
+    chat_cmds = coder_dir / BOSS_CMDS_FILE
+
+    if not chat_in.exists():
+        chat_in.write_text('', encoding='utf-8')
+    if not chat_out.exists():
+        chat_out.write_text('', encoding='utf-8')
+    if not chat_cmds.exists():
+        chat_cmds.write_text('', encoding='utf-8')
+
+    # Open the tmux chat session
+    open_boss_chat_session(cfg, project_root, roles, system_prompt, chat_in, chat_out)
+
+
+def open_boss_chat_session(cfg: dict, project_root: Path, roles: dict, system_prompt: str, chat_in: Path, chat_out: Path) -> None:
+    """Open a tmux session with the boss agent in chat mode.
+
+    The boss reads from chat_in and writes responses to chat_out.
+    """
+    if not has_tmux():
+        print('tmux nicht gefunden - Boss-Chat nicht verfuegbar.')
+        return
+
+    boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
+
+    # Write the LIVE_CHAT_INSTRUCTION that tells the boss how to operate
+    live_chat_instr = f"""# BOSS CHAT MODE
+
+{system_prompt}
+
+## PERSISTENT STATE
+
+After each user message:
+1. Read {chat_in.name} to see user input
+2. Write your response to {chat_out.name}
+3. If user sent a command (/run, /parallel, /stop), ALSO write it to boss_commands.md
+
+Start now by greeting the user and asking what they want to work on today!
+"""
+
+    # Create a workspace directory for the chat
+    chat_workspace = project_root / '.coder' / 'chat_workspace'
+    chat_workspace.mkdir(parents=True, exist_ok=True)
+    (chat_workspace / 'Coder').mkdir(parents=True, exist_ok=True)
+    (chat_workspace / 'Verifier').mkdir(parents=True, exist_ok=True)
+
+    # Write the live instruction
+    instr_path = chat_workspace / 'Coder' / 'LIVE_CHAT_INSTRUCTION.md'
+    instr_path.write_text(live_chat_instr, encoding='utf-8')
+
+    # Build boss command
+    cmd = build_cmd(boss)
+
+    # Build the tmux command - boss runs with the chat instruction
+    tmux_cmd = ' '.join([subprocess.list2cmdline([c]) if ' ' in c else c for c in cmd])
+
+    # Kill any existing chat session first
+    subprocess.run(['tmux', 'kill-session', '-t', BOSS_CHAT_SESSION], check=False)
+
+    # Create new detached session
+    subprocess.run(
+        ['tmux', 'new-session', '-d', '-A', '-s', BOSS_CHAT_SESSION, '-c', str(project_root), tmux_cmd],
+        check=False
+    )
+
+    print(f"\n{'=' * 60}")
+    print("BOSS-CHAT gestartet (Session: {BOSS_CHAT_SESSION})")
+    print(f"Workspace: {project_root}")
+    print("=" * 60)
+    print("Druecke [B] in der TUI um den Chat zu oeffnen.")
+    print("Der Boss ist bereit fuer Fragen und Anweisungen.")
+    print("=" * 60)
+
+
+def _read_boss_commands(project_root: Path) -> dict | None:
+    """Read pending boss commands from .coder/boss_commands.md.
+
+    Returns None if no command, otherwise dict with keys:
+    - command: 'run', 'parallel', 'stop', 'ask', 'status'
+    - args: remaining arguments
+    """
+    cmds_path = project_root / '.coder' / BOSS_CMDS_FILE
+    if not cmds_path.exists():
+        return None
+
+    content = cmds_path.read_text(encoding='utf-8', errors='ignore').strip()
+    if not content:
+        return None
+
+    # Parse the first line as the command
+    lines = content.splitlines()
+    if not lines:
+        return None
+
+    first_line = lines[0].strip()
+    if not first_line:
+        return None
+
+    # Clear the file after reading
+    cmds_path.write_text('', encoding='utf-8')
+
+    # Parse command
+    parts = first_line.split()
+    if not parts:
+        return None
+
+    cmd = parts[0].lower()
+    args = parts[1:] if len(parts) > 1 else []
+
+    return {'command': cmd, 'args': args, 'raw': first_line}
+
+
+def _apply_boss_command(cmd: dict, cfg: dict, project_root: Path) -> str:
+    """Apply a boss command and return a status message."""
+    command = cmd.get('command', '')
+    args = cmd.get('args', [])
+
+    if command == '/stop':
+        from .orchestrator_process import stop_active_run
+        result = stop_active_run(project_root, stop_boss=True)
+        return f"Stop signaled. PIDs killed: {result.get('killedPids', [])}"
+
+    if command == '/run':
+        loops = int(args[0]) if args and args[0].isdigit() else 3
+        return f"/run {loops} - starting run loop..."
+
+    if command == '/parallel':
+        max_p = int(args[0]) if args and args[0].isdigit() else 2
+        workers = args[1] if len(args) > 1 else ''
+        return f"/parallel {max_p} workers={workers} - starting parallel run..."
+
+    if command == '/ask':
+        question = ' '.join(args)
+        return f"Boss fragt: {question}"
+
+    if command == '/status':
+        state = get_state()
+        status = state.get('status', 'unknown')
+        return f"Status: {status}"
+
+    return f"Unbekanntes Kommando: {command}"
+
+
+def write_boss_chat_in(project_root: Path, user_input: str) -> None:
+    """Write user input to the chat input file for the boss to read."""
+    chat_in = project_root / '.coder' / BOSS_CHAT_IN_FILE
+    chat_in.write_text(user_input, encoding='utf-8')
+
+
+def read_boss_chat_out(project_root: Path) -> str:
+    """Read the latest boss output from the chat out file."""
+    chat_out = project_root / '.coder' / BOSS_CHAT_OUT_FILE
+    if not chat_out.exists():
+        return ''
+    return chat_out.read_text(encoding='utf-8', errors='ignore')
+
+
+def append_boss_chat_history(project_root: Path, role: str, message: str) -> None:
+    """Append a message to the persistent chat history."""
+    history_file = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
+    timestamp = __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    history_file.write_text(
+        history_file.read_text(encoding='utf-8', errors='ignore') +
+        f"\n[{timestamp}] {role}: {message}\n",
+        encoding='utf-8'
+    )
+
+

@@ -16,7 +16,7 @@ from datetime import datetime
 from .benchmark import benchmark_status_for_doctor
 from .config import get_state, load_cfg, save_cfg
 from .adapters import build_cmd, build_env, AgentSpec
-from .orchestrator_defs import agent_from_cfg, BOSS_SESSION
+from .orchestrator_defs import agent_from_cfg, BOSS_SESSION, BOSS_CHAT_SESSION, BOSS_CHAT_IN_FILE, BOSS_CHAT_OUT_FILE, BOSS_CHAT_HISTORY_FILE
 from .terminal_ui.artifacts import (
     _artifact_lines as _artifact_lines_impl,
     _changed_file_lines as _changed_file_lines_impl,
@@ -2273,7 +2273,7 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt = Text()
     txt.append('Tastenbelegungen\n', style='bold cyan')
     if compact:
-        txt.append('[w] code  [O] parallel  [W] warmup  [b] boss  [a] attach  [x] stop\n')
+        txt.append('[w] code  [O] parallel  [W] warmup  [b] boss  [o] chat  [a] attach  [x] stop\n')
         txt.append('[G] git   [g] setup   [d] doctor  [C] CC-Admin (Agents via CC [a])\n')
         txt.append('[p/Tab] Seite  [h] Hilfe  [q] Beenden  [:] Palette\n', style='dim')
         return Panel(txt, title='Tastenbelegungen', border_style='bright_blue')
@@ -2281,7 +2281,7 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('[w] code run  [O] parallel  [W] warmup  [R] warmup-refresh\n')
     txt.append('[B] bench quick  [F] bench full\n')
     txt.append('Boss\n', style='bold')
-    txt.append('[b] boss start  [a] attach  [x] stop\n')
+    txt.append('[b] boss start  [o] boss-chat  [a] attach  [x] stop\n')
     txt.append('[P] pause  [E] auto-recover  [e] resume\n')
     txt.append('[y] retry actor  [l] restart loop\n')
     txt.append('Tools\n', style='bold')
@@ -3180,6 +3180,13 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     status_msg, rc = _run_bg(boss_cmd, cwd=_repo_root())
                     last_action='boss start'; last_rc=0 if rc is None else rc
                     toast_msg = 'Boss session start requested'; toast_ts = time.time()
+                elif ch == 'o':
+                    # Start boss-chat session first, then open the chat TUI
+                    _run_bg(['python3', '-m', 'coder.orchestrator', 'boss-chat'], cwd=_repo_root())
+                    time.sleep(0.5)  # Give tmux session time to start
+                    status_msg, rc = _run_boss_chat_tui(), 0
+                    last_action='boss chat'; last_rc=0
+                    toast_msg = 'Boss chat closed'; toast_ts = time.time()
                 elif ch == 'K':
                     status_msg, rc = _run_bg(['python3', '-m', 'coder.orchestrator', 'concept'], cwd=_repo_root())
                     last_action='concept chat'; last_rc=0 if rc is None else rc
@@ -3278,3 +3285,147 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
         )
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _run_boss_chat_tui() -> str:
+    """Run the boss chat TUI - a full-screen chat interface with the Boss.
+
+    This is launched when the user presses [B] in the main TUI.
+    Press [ESC] to return to the main TUI.
+    """
+    from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command
+    from rich.console import Console
+    from rich.layout import Layout
+    from rich.panel import Panel
+    from rich.text import Text
+    from rich.prompt import Prompt
+    from rich.live import Live
+    import sys
+
+    cfg = load_cfg()
+    if not cfg:
+        return 'No config - run coder setup first'
+    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+
+    history_file = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
+    chat_out_file = project_root / '.coder' / BOSS_CHAT_OUT_FILE
+    chat_in_file = project_root / '.coder' / BOSS_CHAT_IN_FILE
+
+    console = Console()
+
+    # Load existing history
+    history_lines = []
+    if history_file.exists():
+        history_lines = history_file.read_text(encoding='utf-8', errors='ignore').strip().splitlines()
+
+    def render_chat():
+        """Render the chat display."""
+        lines = []
+
+        # Header
+        lines.append(Text('  BOSS CHAT  ', style='bold white on blue'))
+        lines.append(Text('  ' + '=' * 50, style='dim'))
+
+        # History
+        for hl in history_lines[-50:]:  # Last 50 lines
+            lines.append(Text('  ' + hl, style='dim'))
+
+        # New messages from boss
+        if chat_out_file.exists():
+            new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
+            if new_out:
+                for line in new_out.splitlines():
+                    lines.append(Text('  [Boss] ' + line, style='green'))
+                # Clear after reading
+                chat_out_file.write_text('', encoding='utf-8')
+
+        lines.append(Text('  ' + '-' * 50, style='dim'))
+        lines.append(Text('  [ESC] Zurueck zur TUI  |  [Enter] Nachricht senden', style='bold yellow'))
+        return lines
+
+    def render_input_line(buf: str) -> list[Text]:
+        return [Text('  > ' + buf, style='bold cyan')]
+
+    # Check if tmux session is running
+    tmux_check = subprocess.run(
+        ['tmux', 'has-session', '-t', BOSS_CHAT_SESSION],
+        capture_output=True
+    )
+    if tmux_check.returncode != 0:
+        console.print(f'[red]Boss-Chat tmux session not running.[/red]')
+        console.print(f'[yellow]Press [B] in the TUI to start a new chat session first.[/yellow]')
+        return 'No boss-chat session'
+
+    # Set terminal to raw mode for character-by-character input
+    old_settings = termios.tcgetattr(sys.stdin)
+
+    try:
+        tty.setcbreak(sys.stdin.fileno())
+
+        buf = ''
+        last_out_size = 0
+
+        # Initial render
+        console.clear()
+        for line in render_chat():
+            console.print(line)
+        for line in render_input_line(buf):
+            console.print(line, end='')
+
+        while True:
+            # Check if boss has new output
+            if chat_out_file.exists():
+                new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
+                if new_out and len(new_out) != last_out_size:
+                    last_out_size = len(new_out)
+                    # Add to history
+                    for line in new_out.splitlines():
+                        append_boss_chat_history(project_root, 'Boss', line)
+                        history_lines.append(f'Boss: {line}')
+                    console.clear()
+                    for line in render_chat():
+                        console.print(line)
+                    for line in render_input_line(buf):
+                        console.print(line, end='')
+                    console.print()
+
+            # Check for keypress (non-blocking)
+            dr, _, _ = select.select([sys.stdin], [], [], 0.1)
+            if not dr:
+                continue
+
+            ch = sys.stdin.read(1)
+
+            if ord(ch) == 27:  # ESC
+                break
+            elif ord(ch) == 13:  # Enter
+                if buf.strip():
+                    # Send to boss
+                    append_boss_chat_history(project_root, 'User', buf)
+                    history_lines.append(f'User: {buf}')
+                    write_boss_chat_in(project_root, buf)
+                    buf = ''
+                console.print()
+                for line in render_chat():
+                    console.print(line)
+                for line in render_input_line(buf):
+                    console.print(line, end='')
+            elif ord(ch) == 127 or ord(ch) == 8:  # Backspace
+                buf = buf[:-1]
+                # Re-render current state
+                console.clear()
+                for line in render_chat():
+                    console.print(line)
+                for line in render_input_line(buf):
+                    console.print(line, end='')
+            else:
+                buf += ch
+                for line in render_input_line(buf):
+                    console.print(line, end='')
+
+    finally:
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
+
+    return 'boss chat closed'
+
+

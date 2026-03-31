@@ -26,6 +26,11 @@ from .defaults import (
 # Module-level constants
 # ---------------------------------------------------------------------------
 BOSS_SESSION = 'coder-boss'
+BOSS_CHAT_SESSION = 'coder-boss-chat'
+BOSS_CMDS_FILE = 'boss_commands.md'
+BOSS_CHAT_IN_FILE = 'boss_chat_in.md'
+BOSS_CHAT_OUT_FILE = 'boss_chat_out.md'
+BOSS_CHAT_HISTORY_FILE = 'boss_chat_history.md'
 CODER_HOME = Path.home() / '.coder'
 SECRETS_FILE = CODER_HOME / 'secrets.env'
 WATCHDOG_FILE = 'agent_watchdog.json'

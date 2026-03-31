@@ -286,6 +286,15 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawTextHelpFormatter,
     )
     s_concept.add_argument('--project-root', default=None, help='Optionaler Pfad zum Projekt-Workspace.')
+
+    s_boss_chat = sub.add_parser(
+        'boss-chat',
+        help='Interaktiver Live-Chat mit dem Boss-Agent als Copilot.',
+        description='Interaktiver Chat mit dem Boss-Agent. Der Boss bleibt waehrend der Ausfuehrung verfuegbar. Direktiven: /run N, /parallel N W, /stop, /ask TEXT',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_boss_chat.add_argument('--project-root', default=None, help='Optionaler Pfad zum Projekt-Workspace.')
+
     sub.add_parser('status', help='Zeigt den gespeicherten Session- und Projektstatus an.', description='Zeigt den gespeicherten Session- und Projektstatus an.')
     sub.add_parser('version', help='Zeigt den aktuell installierten Commit an.', description='Zeigt den aktuell installierten Commit an.')
 
