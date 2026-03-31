@@ -3501,9 +3501,10 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
 
 
 def _run_boss_chat_tui() -> str:
-    """Run the boss chat TUI - a simple, reliable chat interface with the Boss.
+    """Run the boss chat TUI - a robust, non-flashing chat interface.
     
-    Press [ENTER] to type a message, [ESC] to return to the main TUI.
+    Uses standard input() for reliable text entry.
+    Type 'exit' or press Ctrl+C to return to main TUI.
     """
     from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command, _stop_boss_chat_agent
     from rich.console import Console
@@ -3511,10 +3512,8 @@ def _run_boss_chat_tui() -> str:
     from rich.panel import Panel
     import shutil
     import time as time_module
-    import select
-    import sys
-    import termios
-    import tty
+    import threading
+    import queue
 
     cfg = load_cfg()
     if not cfg:
@@ -3534,7 +3533,7 @@ def _run_boss_chat_tui() -> str:
 
     console = Console()
     
-    # Get terminal size for proper wrapping
+    # Get terminal size
     term_width = shutil.get_terminal_size().columns
     content_width = min(term_width - 4, 100)
 
@@ -3563,10 +3562,8 @@ def _run_boss_chat_tui() -> str:
     }
 
     def format_message(text: str, prefix: str, style: str, width: int) -> list[Text]:
-        """Format a message with proper wrapping."""
         lines = []
         prefix_len = len(prefix)
-        
         words = text.split()
         current_line = prefix
         
@@ -3582,8 +3579,7 @@ def _run_boss_chat_tui() -> str:
         
         return lines if lines else [Text(prefix, style=style)]
 
-    def display_chat(phase: str, show_prompt: bool = True):
-        """Display the chat."""
+    def build_display(phase: str) -> Panel:
         lines = []
         
         # Header
@@ -3591,9 +3587,8 @@ def _run_boss_chat_tui() -> str:
         lines.append(Text(header_text, style='bold white on blue'))
         lines.append(Text('─' * (content_width - 4), style='dim blue'))
         
-        # History (last 25 lines)
-        display_history = history_lines[-25:]
-        for hl in display_history:
+        # History
+        for hl in history_lines[-30:]:
             if hl.startswith('User:'):
                 content = hl[5:].strip()
                 lines.extend(format_message(content, 'You: ', 'bold cyan', content_width - 4))
@@ -3603,43 +3598,53 @@ def _run_boss_chat_tui() -> str:
             else:
                 lines.append(Text(hl, style='dim'))
         
-        # Separator
         lines.append(Text('─' * (content_width - 4), style='dim blue'))
         
-        # Hint based on phase
+        # Hint
         if phase in ['initial', 'requirements']:
-            hint = '💡 Beschreibe dein Projekt oder beantworte die Rückfragen des Boss'
-        elif phase == 'structure':
-            hint = '💡 Diskutiere die vorgeschlagene Struktur oder schlage Änderungen vor'
-        elif phase == 'planning':
-            hint = '💡 Bespreche die Arbeitspakete und ihre Reihenfolge'
+            hint = '💡 Tippe deine Nachricht ein und drücke Enter'
         elif phase == 'ready':
             hint = '💡 Tippe "ja" oder "start" um die Umsetzung zu beginnen'
         else:
-            hint = '💡 Stelle Fragen zum Projekt oder gib Anweisungen'
+            hint = '💡 Tippe "exit" oder drücke Ctrl+C zum Beenden'
         lines.append(Text(hint, style='dim italic'))
+        lines.append(Text('─────────────────────────────────────────', style='dim'))
         
-        if show_prompt:
-            lines.append(Text('[ENTER] Neue Nachricht  |  [ESC] Zurück', style='bold yellow'))
-        
-        content_text = Text('\n').join(lines)
-        console.print(Panel(content_text, title='Boss Chat', border_style='bright_blue'))
+        return Panel(Text('\n').join(lines), title='Boss Chat', border_style='bright_blue')
 
-    # Save terminal settings
-    old_settings = termios.tcgetattr(sys.stdin)
+    # Thread-safe communication
+    input_queue = queue.Queue()
+    display_event = threading.Event()
+    
+    def input_thread():
+        """Separate thread for input - uses standard input() which is reliable."""
+        while not display_event.is_set():
+            try:
+                # Standard input() - works reliably for all text including UTF-8
+                user_input = input('> ')
+                input_queue.put(('msg', user_input))
+            except (EOFError, KeyboardInterrupt):
+                input_queue.put(('exit', None))
+                break
+            except Exception as e:
+                input_queue.put(('error', str(e)))
+    
+    # Start input thread
+    input_worker = threading.Thread(target=input_thread, daemon=True)
+    input_worker.start()
+    
+    # Initial display
+    console.clear()
+    console.print(build_display(load_chat_phase()))
+    
+    last_out_mtime = 0.0
     
     try:
-        # Initial display
-        console.clear()
-        phase = load_chat_phase()
-        display_chat(phase)
-        
-        last_out_mtime = 0.0
-        last_input_sent = time_module.time()
-        waiting_for_response = False
-        
         while True:
-            # Check for new boss output
+            # Check for new boss messages
+            phase = load_chat_phase()
+            needs_redraw = False
+            
             if chat_out_file.exists():
                 try:
                     current_mtime = chat_out_file.stat().st_mtime
@@ -3647,72 +3652,44 @@ def _run_boss_chat_tui() -> str:
                         last_out_mtime = current_mtime
                         new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
                         if new_out:
-                            waiting_for_response = False
                             for line in new_out.splitlines():
                                 if line.strip():
                                     append_boss_chat_history(project_root, 'Boss', line)
                                     history_lines.append(f'Boss: {line}')
                             chat_out_file.write_text('', encoding='utf-8')
-                            # Redraw with new messages
-                            console.clear()
-                            phase = load_chat_phase()
-                            display_chat(phase)
+                            needs_redraw = True
                 except Exception:
                     pass
             
-            # Wait for a keypress (cbreak mode for single character)
-            tty.setcbreak(sys.stdin.fileno())
-            
+            # Check for user input
             try:
-                dr, _, _ = select.select([sys.stdin], [], [], 0.5)
+                msg_type, msg_data = input_queue.get(timeout=0.2)
                 
-                if dr:
-                    char = sys.stdin.read(1)
-                    if not char:
-                        continue
-                    
-                    char_code = ord(char)
-                    
-                    # ESC key - exit
-                    if char_code == 27:
+                if msg_type == 'exit':
+                    _stop_boss_chat_agent()
+                    break
+                elif msg_type == 'error':
+                    console.print(f'[red]Error: {msg_data}[/red]')
+                elif msg_type == 'msg':
+                    if msg_data.strip().lower() in ('exit', 'quit', 'q'):
                         _stop_boss_chat_agent()
                         break
-                    
-                    # ENTER key - get input
-                    elif char_code == 13 or char_code == 10:
-                        # Restore normal terminal for input
-                        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
-                        
-                        try:
-                            console.print('\n[cyan bold]> [/cyan bold]', end='')
-                            user_input = input()
-                            
-                            if user_input.strip():
-                                append_boss_chat_history(project_root, 'User', user_input)
-                                history_lines.append(f'User: {user_input}')
-                                write_boss_chat_in(project_root, user_input)
-                                last_input_sent = time_module.time()
-                                waiting_for_response = True
-                                
-                                # Redraw to show user message
-                                console.clear()
-                                phase = load_chat_phase()
-                                display_chat(phase)
-                        except (KeyboardInterrupt, EOFError):
-                            _stop_boss_chat_agent()
-                            break
-                    
-                    # Ctrl+C - exit
-                    elif char_code == 3:
-                        _stop_boss_chat_agent()
-                        break
-                        
-            except (KeyboardInterrupt, EOFError):
-                _stop_boss_chat_agent()
-                break
+                    if msg_data.strip():
+                        append_boss_chat_history(project_root, 'User', msg_data)
+                        history_lines.append(f'User: {msg_data}')
+                        write_boss_chat_in(project_root, msg_data)
+                        needs_redraw = True
+            except queue.Empty:
+                pass
+            
+            # Redraw only when needed (new messages)
+            if needs_redraw:
+                console.clear()
+                console.print(build_display(load_chat_phase()))
                 
+    except KeyboardInterrupt:
+        _stop_boss_chat_agent()
     finally:
-        # Always restore terminal settings
-        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
+        display_event.set()
     
     return 'boss chat closed'
