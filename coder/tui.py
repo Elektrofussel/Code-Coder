@@ -3386,7 +3386,7 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
                     print(f'  Fehler beim Loeschen von {dir_path}: {e}')
 
         if delete_projekt:
-            project_root = _repo_root()
+            project_root = _current_project_root()
             for file_name in ['Projekt-Plan.md', 'Projekt.md']:
                 file_path = project_root / file_name
                 if file_path.exists():
