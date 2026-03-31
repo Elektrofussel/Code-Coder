@@ -3340,12 +3340,13 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> str:
 
         import shutil
 
-        home = Path.home()
+        project_root = _current_project_root()
         deleted = []
         errors = []
 
-        for dir_name in ['.coder', 'Coder', 'Verifier']:
-            dir_path = home / dir_name
+        # Project-specific dirs live inside project_root
+        for dir_name in ['Coder', 'Verifier', '.coder']:
+            dir_path = project_root / dir_name
             if dir_path.exists():
                 try:
                     shutil.rmtree(dir_path)
@@ -3353,8 +3354,16 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> str:
                 except Exception as e:
                     errors.append(f'{dir_path}: {e}')
 
+        # Global config dir in home
+        global_coder = Path.home() / '.coder'
+        if global_coder.exists() and global_coder != project_root / '.coder':
+            try:
+                shutil.rmtree(global_coder)
+                deleted.append(str(global_coder))
+            except Exception as e:
+                errors.append(f'{global_coder}: {e}')
+
         if delete_projekt:
-            project_root = _current_project_root()
             for file_name in ['Projekt-Plan.md', 'Projekt.md']:
                 file_path = project_root / file_name
                 if file_path.exists():
@@ -3442,8 +3451,23 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
 
         import subprocess
 
-        workspace = _current_project_root()
-        restore_dir = workspace.parent
+        restore_dir = _current_project_root().parent
+
+        # Determine what top-level directory the tar contains
+        probe = subprocess.run(
+            ['tar', 'tzf', str(backup_file)],
+            capture_output=True, text=True
+        )
+        workspace_name = ''
+        if probe.returncode == 0:
+            first_entry = probe.stdout.splitlines()[0] if probe.stdout.strip() else ''
+            workspace_name = first_entry.split('/')[0]
+
+        if not workspace_name:
+            return 'Restore fehlgeschlagen: Backup-Inhalt konnte nicht ermittelt werden'
+
+        restored_path = restore_dir / workspace_name
+        print(f'Restore nach: {restored_path}')
 
         print('Restore laeuft...')
         result = subprocess.run(
@@ -3455,8 +3479,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
         if result.returncode != 0:
             return f'Restore fehlgeschlagen: {result.stderr.strip()[:120]}'
 
-        restored_path = restore_dir / workspace.name
-        if _yes_live(live, fd, old, 'Als aktuellen Workspace aktivieren?'):
+        if _yes_live(live, fd, old, f'Workspace aktivieren? ({restored_path})'):
             cfg = load_cfg()
             cfg['lastProjectRoot'] = str(restored_path)
             save_cfg(cfg)
