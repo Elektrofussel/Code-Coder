@@ -2401,7 +2401,9 @@ def _prompt_parallel_run(live: Any, fd: int, old: list[Any]) -> tuple[bool, int,
         _resume_live(live, fd)
         raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
         dry_run = raw_dry in ('y', 'yes', 'j', 'ja', '1', 'true')
-        return True, 0, '', dry_run
+        # Use configured max (not 0) so parallel_runtime_settings applies maxWorkers from config.
+        # Use configured workers (not '') so the worker pool is not empty.
+        return True, max_limit, default_workers, dry_run
 
     # Static mode or parallel not yet configured - ask everything
     raw = _prompt_line(live, fd, old, 'Parallelmodus [y/n]', 'y' if default_enabled else 'n').strip().lower()
