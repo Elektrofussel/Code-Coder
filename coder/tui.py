@@ -3627,6 +3627,9 @@ def _run_boss_chat_tui() -> str:
             ch = sys.stdin.read(1)
 
             if ord(ch) == 27:  # ESC
+                # Signal boss_chat subprocess to shut down
+                from .orchestrator import _stop_boss_chat_agent
+                _stop_boss_chat_agent()
                 break
             elif ord(ch) == 13:  # Enter
                 if buf.strip():
