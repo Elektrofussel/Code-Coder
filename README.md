@@ -995,7 +995,7 @@ Shortcuts in TUI:
 - `Y` = **Workspace Backup** – erstellt tar.gz Backup des Workspaces
 - `T` = **Workspace Restore** – stellt Workspace aus tar.gz Backup wieder her
 - `t` = Theme wechseln (dark/light)
-- `o` = **Boss-Chat** – interaktives Chat-Interface mit dem Boss-Agent
+- `o` = **Boss-Chat** – interaktiver Projekt-Dialog mit dem Boss (Rückfragen, Planung, Umsetzung)
 - `K` = **Concept-Chat** – interaktiver Konzept-Chat mit dem Boss
 - `O` = **Parallel-Code** – startet Parallelmodus mit Worker-Dialog
 - `C` = Control Center Admin TUI
@@ -1013,6 +1013,27 @@ Im Agent-Panel zeigt eine Ampel pro eingerichtetem Agent:
 - gruen = arbeitet aktiv
 - gelb = wartet, pausiert oder ist in Recovery
 - rot = aktuell ungenutzt oder defekt/offline
+
+### Boss-Chat (Taste `o`)
+
+Der Boss-Chat ist ein interaktiver Dialog-Modus für die projektbasierte Zusammenarbeit mit dem Boss-Agent:
+
+**Ohne Projekt.md:**
+- Der Boss stellt dir systematisch Rückfragen (Technologie, Features, Constraints)
+- Er schlägt eine Projektstruktur und Arbeitspakete vor
+- Nach deiner Zustimmung startet die automatische Umsetzung
+
+**Mit Projekt.md:**
+- Der Boss analysiert deinen Plan und macht Verbesserungsvorschläge
+- Er klärt Unklarheiten vor der Umsetzung
+- Du kannst Anpassungen vornehmen, bevor der Code-Run startet
+
+**Während der Entwicklung:**
+- Stelle Fragen zum aktuellen Stand
+- Gib Anweisungen für Änderungen
+- Der Boss koordiniert die Coder- und Verifier-Agents
+
+Beispiel: Starte `coder tui`, drücke `o`, und sag: "Ich will eine Flask-App für Todo-Listen". Der Boss wird Rückfragen stellen und dann mit der Umsetzung beginnen.
 
 Run-Artefakte:
 - jeder neue `coder code`-Lauf schreibt in einen eigenen Run unter `.coder/runs/<runId>/`

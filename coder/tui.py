@@ -1068,11 +1068,19 @@ def _help_panel(compact: bool = False) -> Panel:
     txt.append('- Seite 2: / Suche setzen, m naechster Treffer, M vorheriger Treffer\n')
     txt.append('- g CC-setup  i init  c config  u update  n uninstall\n')
     txt.append('- w code-run  O parallel-run  W warmup-run  R warmup-refresh  B benchmark quick  F benchmark full\n')
+    txt.append('- o boss-chat (interaktiver Planungs-Dialog mit dem Boss)\n')
     txt.append('- K concept-chat  P pause  E auto-recover  e resume\n')
     txt.append('- y retry actor  l restart loop  a attach  b boss-start  x stop\n')
     txt.append('- d doctor  s status  G git menu  z agent-status  Z dashboard  V version  C Control-Center\n')
     txt.append('- Agents-Verwaltung: [C] → Control Center Admin → [a]\n')
     txt.append('- : palette, z.B. `code 2 parallel max-parallel=2 workers=codex,zai`, `benchmark full`, `pause Bitte warten`, `recover 1`, `resume 1`, `retry verifier 2`, `restart-loop 2`, `git branch`, `git history`, `page review`\n\n', style='dim')
+    txt.append('Boss-Chat [o] (interaktive Projektplanung)\n', style='bold')
+    txt.append('- Startet einen interaktiven Dialog mit dem Boss-Agent\n')
+    txt.append('- OHNE Projekt.md: Der Boss stellt Rückfragen, um Anforderungen zu klären\n')
+    txt.append('- MIT Projekt.md: Der Boss analysiert den Plan und schlägt Verbesserungen vor\n')
+    txt.append('- Der Boss erstellt Struktur-Vorschläge und Arbeitspakete\n')
+    txt.append('- Nach deiner Zustimmung startet der Boss automatisch die Umsetzung\n')
+    txt.append('- Während der Umsetzung kannst du Fragen stellen oder Anweisungen geben\n\n', style='dim')
     txt.append('Git / Gitea\n', style='bold')
     txt.append('- [G] oeffnet das Git-Menue fuer Repo-URL, Token, Pull, Commit, Push, Branch, History und Clone+Workspace\n')
     txt.append('- der Token wird lokal in ~/.coder/secrets.env gespeichert (chmod 600)\n', style='dim')
@@ -2292,7 +2300,7 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('[w] code run  [O] parallel  [W] warmup  [R] warmup-refresh\n')
     txt.append('[B] bench quick  [F] bench full\n')
     txt.append('Boss\n', style='bold')
-    txt.append('[b] boss start  [o] boss-chat  [a] attach  [x] stop\n')
+    txt.append('[b] boss start  [o] boss-chat (interaktiv)  [a] attach  [x] stop\n')
     txt.append('[P] pause  [E] auto-recover  [e] resume\n')
     txt.append('[y] retry actor  [l] restart loop\n')
     txt.append('Tools\n', style='bold')
@@ -3504,6 +3512,7 @@ def _run_boss_chat_tui() -> str:
     from rich.text import Text
     from rich.prompt import Prompt
     from rich.live import Live
+    from rich.align import Align
     import sys
 
     cfg = load_cfg()
@@ -3523,6 +3532,7 @@ def _run_boss_chat_tui() -> str:
     history_file = coder_dir / BOSS_CHAT_HISTORY_FILE
     chat_out_file = coder_dir / BOSS_CHAT_OUT_FILE
     chat_in_file = coder_dir / BOSS_CHAT_IN_FILE
+    state_file = coder_dir / 'boss_chat_state.json'
 
     console = Console()
 
@@ -3531,42 +3541,107 @@ def _run_boss_chat_tui() -> str:
     if history_file.exists():
         history_lines = history_file.read_text(encoding='utf-8', errors='ignore').strip().splitlines()
 
+    # Load chat state to display current phase
+    def load_chat_phase() -> str:
+        if state_file.exists():
+            try:
+                import json
+                state = json.loads(state_file.read_text(encoding='utf-8'))
+                return state.get('phase', 'initial')
+            except Exception:
+                pass
+        return 'initial'
+
+    # Phase display names
+    phase_names = {
+        'initial': 'Projekt-Start',
+        'requirements': 'Anforderungen sammeln',
+        'structure': 'Struktur planen',
+        'planning': 'Arbeitspakete definieren',
+        'ready': 'Bereit zum Start',
+        'executing': 'Umsetzung läuft'
+    }
+
     def render_chat():
-        """Render the chat display."""
+        """Render the chat display with improved layout."""
         lines = []
+        phase = load_chat_phase()
 
-        # Header
-        lines.append(Text('  BOSS CHAT  ', style='bold white on blue'))
-        lines.append(Text('  ' + '=' * 50, style='dim'))
+        # Header with phase info
+        header_text = f'  BOSS CHAT  |  Phase: {phase_names.get(phase, phase)}  |  Workspace: {project_root.name}  '
+        lines.append(Text(header_text, style='bold white on blue'))
+        lines.append(Text('  ' + '─' * 60, style='dim blue'))
 
-        # History
-        for hl in history_lines[-50:]:  # Last 50 lines
-            lines.append(Text('  ' + hl, style='dim'))
+        # Chat history
+        displayed_lines = 0
+        for hl in history_lines[-40:]:  # Last 40 lines
+            if hl.startswith('User:'):
+                # User message - right aligned in cyan
+                content = hl[5:].strip()
+                lines.append(Text(f'  You: {content}', style='bold cyan'))
+            elif hl.startswith('Boss:'):
+                # Boss message - left aligned in green, with word wrapping simulation
+                content = hl[5:].strip()
+                # Simple word wrapping at ~70 chars
+                words = content.split()
+                current_line = '  Boss: '
+                for word in words:
+                    if len(current_line) + len(word) + 1 > 75:
+                        lines.append(Text(current_line, style='green'))
+                        current_line = '        ' + word + ' '
+                    else:
+                        current_line += word + ' '
+                if current_line.strip():
+                    lines.append(Text(current_line, style='green'))
+            else:
+                # Other entries in dim
+                lines.append(Text('  ' + hl, style='dim'))
+            displayed_lines += 1
 
-        # New messages from boss
+        # New messages from boss (not yet in history)
         if chat_out_file.exists():
             new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
             if new_out:
                 for line in new_out.splitlines():
-                    lines.append(Text('  [Boss] ' + line, style='green'))
+                    if line.strip():
+                        lines.append(Text(f'  Boss: {line}', style='bold green'))
                 # Clear after reading
                 chat_out_file.write_text('', encoding='utf-8')
 
-        lines.append(Text('  ' + '-' * 50, style='dim'))
-        lines.append(Text('  [ESC] Zurueck zur TUI  |  [Enter] Nachricht senden', style='bold yellow'))
+        # Separator before input area
+        lines.append(Text('  ' + '─' * 60, style='dim blue'))
+
+        # Help text based on phase
+        if phase in ['initial', 'requirements']:
+            hint = 'Beschreibe dein Projekt oder beantworte die Rückfragen des Boss'
+        elif phase == 'structure':
+            hint = 'Diskutiere die vorgeschlagene Struktur oder schlage Änderungen vor'
+        elif phase == 'planning':
+            hint = 'Bespreche die Arbeitspakete und ihre Reihenfolge'
+        elif phase == 'ready':
+            hint = 'Tippe "ja" oder "start" um die Umsetzung zu beginnen'
+        else:
+            hint = 'Stelle Fragen zum Projekt oder gib Anweisungen'
+
+        lines.append(Text(f'  💡 {hint}', style='dim italic'))
+        lines.append(Text('  [ESC] Zurück  |  [Enter] Senden', style='bold yellow'))
         return lines
 
     def render_input_line(buf: str) -> list[Text]:
-        return [Text('  > ' + buf, style='bold cyan')]
+        return [Text('  > ' + buf + '▌', style='bold cyan')]
 
     # Set terminal to raw mode for character-by-character input
     old_settings = termios.tcgetattr(sys.stdin)
+
+    # Track if we need to show "typing" indicator
+    waiting_for_response = False
 
     try:
         tty.setcbreak(sys.stdin.fileno())
 
         buf = ''
         last_out_mtime = 0.0
+        last_input_sent = time.time()
 
         # Initial render
         console.clear()
@@ -3578,23 +3653,33 @@ def _run_boss_chat_tui() -> str:
         while True:
             # Check if boss has new output (mtime-based detection)
             if chat_out_file.exists():
-                current_mtime = chat_out_file.stat().st_mtime
-                if current_mtime != last_out_mtime:
-                    last_out_mtime = current_mtime
-                    new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
-                    if new_out:
-                        # Add to history
-                        for line in new_out.splitlines():
-                            append_boss_chat_history(project_root, 'Boss', line)
-                            history_lines.append(f'Boss: {line}')
-                        console.clear()
-                        for line in render_chat():
-                            console.print(line)
-                        for line in render_input_line(buf):
-                            console.print(line, end='')
-                        console.print()
-                        # Clear the output file after reading
-                        chat_out_file.write_text('', encoding='utf-8')
+                try:
+                    current_mtime = chat_out_file.stat().st_mtime
+                    if current_mtime != last_out_mtime:
+                        last_out_mtime = current_mtime
+                        new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
+                        if new_out:
+                            waiting_for_response = False
+                            # Add to history
+                            for line in new_out.splitlines():
+                                if line.strip():
+                                    append_boss_chat_history(project_root, 'Boss', line)
+                                    history_lines.append(f'Boss: {line}')
+                            console.clear()
+                            for line in render_chat():
+                                console.print(line)
+                            for line in render_input_line(buf):
+                                console.print(line, end='')
+                            console.print()
+                            # Clear the output file after reading
+                            chat_out_file.write_text('', encoding='utf-8')
+                except Exception:
+                    pass
+
+            # Show typing indicator if waiting
+            if waiting_for_response and time.time() - last_input_sent > 2:
+                # Could show typing indicator here
+                pass
 
             # Check for keypress (non-blocking)
             dr, _, _ = select.select([sys.stdin], [], [], 0.1)
@@ -3604,27 +3689,24 @@ def _run_boss_chat_tui() -> str:
             ch = sys.stdin.read(1)
 
             if ord(ch) == 27:  # ESC
-                # Consume remaining ANSI escape sequence if present (e.g., [91 for CSI)
+                # Consume remaining ANSI escape sequence if present
                 dr, _, _ = select.select([sys.stdin], [], [], 0.01)
                 if dr:
                     next_ch = sys.stdin.read(1)
-                    # If it's a CSI sequence (starts with [), consume more
                     if ord(next_ch) == 91:
-                        # Consume the final byte of CSI sequence
                         dr2, _, _ = select.select([sys.stdin], [], [], 0.01)
                         if dr2:
                             sys.stdin.read(1)
-                # Signal boss_chat subprocess to shut down properly
                 _stop_boss_chat_agent()
                 break
             elif ord(ch) == 13:  # Enter
                 if buf.strip():
-                    # Send to boss
                     append_boss_chat_history(project_root, 'User', buf)
                     history_lines.append(f'User: {buf}')
                     write_boss_chat_in(project_root, buf)
+                    last_input_sent = time.time()
+                    waiting_for_response = True
                     buf = ''
-                # Move to a clean line and clear old input display
                 sys.stdout.write('\n\x1b[K')
                 sys.stdout.flush()
                 for line in render_chat():
@@ -3634,15 +3716,16 @@ def _run_boss_chat_tui() -> str:
                 sys.stdout.flush()
             elif ord(ch) == 127 or ord(ch) == 8:  # Backspace
                 buf = buf[:-1]
-                # Re-render current state
                 console.clear()
                 for line in render_chat():
                     console.print(line)
                 for line in render_input_line(buf):
                     console.print(line, end='')
+            elif ord(ch) == 3:  # Ctrl+C
+                _stop_boss_chat_agent()
+                break
             else:
                 buf += ch
-                # Clear current line and return to start before printing new input
                 sys.stdout.write('\r\x1b[K')
                 sys.stdout.flush()
                 for line in render_input_line(buf):

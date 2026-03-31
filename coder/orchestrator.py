@@ -3596,17 +3596,31 @@ def boss_chat(project_root: Path | None = None) -> None:
 
     roles = cfg.get('roles', {})
 
-    # Load project plan if exists
+    # Check for existing Projekt.md or Projekt-Plan.md
+    projekt_md_path = project_root / 'Projekt.md'
     plan_path = project_root / 'Projekt-Plan.md'
-    plan = plan_path.read_text(errors='ignore') if plan_path.exists() else None
+    has_projekt_md = projekt_md_path.exists()
+    has_plan = plan_path.exists()
 
-    # Build the chat-mode system prompt
-    system_prompt = build_boss_chat_prompt(project_root, roles, plan)
+    # Initialize chat state
+    state_file = coder_dir / 'boss_chat_state.json'
+    chat_state = {
+        'phase': 'initial',
+        'collected_requirements': {},
+        'proposed_structure': None,
+        'work_packages': [],
+        'user_confirmed': False,
+        'message_count': 0,
+        'has_projekt_md': has_projekt_md,
+        'has_plan': has_plan
+    }
+    state_file.write_text(json.dumps(chat_state, indent=2, ensure_ascii=False), encoding='utf-8')
 
     # Write initial empty input file
     chat_in = coder_dir / BOSS_CHAT_IN_FILE
     chat_out = coder_dir / BOSS_CHAT_OUT_FILE
     chat_cmds = coder_dir / BOSS_CMDS_FILE
+    chat_history = coder_dir / BOSS_CHAT_HISTORY_FILE
 
     if not chat_in.exists():
         chat_in.write_text('', encoding='utf-8')
@@ -3615,6 +3629,81 @@ def boss_chat(project_root: Path | None = None) -> None:
     if not chat_cmds.exists():
         chat_cmds.write_text('', encoding='utf-8')
 
+    # Generate initial greeting message
+    if has_projekt_md:
+        initial_message = """Hallo! Ich bin dein Projekt-Copilot.
+
+Ich sehe, du hast bereits eine Projekt.md Datei. Das ist super!
+
+Ich werde:
+1. Deine Projekt.md analysieren
+2. Dir gezielte Rückfragen stellen, falls etwas unklar ist
+3. Eine konkrete Struktur und Arbeitspakete vorschlagen
+4. Bei deiner Zustimmung die Umsetzung starten
+
+Lass uns loslegen! Was möchtest du als erstes tun?
+- Soll ich die Projekt.md analysieren und einen Plan erstellen?
+- Oder hast du spezifische Fragen zum Projekt?
+
+Beschreibe kurz, worum es geht, und ich mache dir einen Vorschlag."""
+    elif has_plan:
+        initial_message = """Hallo! Ich bin dein Projekt-Copilot.
+
+Ich sehe, es gibt bereits einen Projekt-Plan.md. 
+
+Ich kann:
+1. Den bestehenden Plan analysieren
+2. Offene Punkte identifizieren
+3. Die nächsten Arbeitsschritte vorschlagen
+
+Was möchtest du tun?
+- Soll ich den aktuellen Stand analysieren?
+- Oder direkt mit der Umsetzung weitermachen?
+
+Gib mir kurz Bescheid, dann geht's los!"""
+    else:
+        initial_message = """Hallo! Ich bin dein Projekt-Copilot.
+
+Ich sehe, du startest ein **neues Projekt** ohne Projekt.md - das ist perfekt!
+
+Gemeinsam werden wir Schritt für Schritt dein Projekt planen und umsetzen:
+
+**Phase 1: Anforderungen verstehen**
+Ich stelle dir gezielte Rückfragen, damit wir alles klären.
+
+**Phase 2: Struktur planen**
+Ich schlage dir eine konkrete Projektstruktur vor.
+
+**Phase 3: Arbeitspakete definieren**
+Wir zerlegen das Projekt in umsetzbare Schritte.
+
+**Phase 4: Umsetzung**
+Meine Coder-Agents implementieren alles.
+
+---
+
+**Lass uns starten!**
+
+Beschreibe mir kurz:
+- Was möchtest du bauen?
+- Welche Sprache/Technologie bevorzugst du? (z.B. Python, Node.js, Go, Rust)
+- Was ist das wichtigste Feature?
+
+Oder sag einfach: "Ich möchte eine [Web-App/API/Tool] die [Funktion]"
+
+Ich stelle dann Rückfragen, bis alles klar ist. 🚀"""
+
+    # Write initial message to output and history
+    chat_out.write_text(initial_message + '\n', encoding='utf-8')
+
+    # Add to history with timestamp
+    from datetime import datetime
+    timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    chat_history.write_text(
+        f"[{timestamp}] Boss: {initial_message[:200]}...\n",
+        encoding='utf-8'
+    )
+
     # Start the background polling agent
     _start_boss_chat_agent(project_root, cfg, roles)
 
@@ -3622,8 +3711,13 @@ def boss_chat(project_root: Path | None = None) -> None:
     print("BOSS-CHAT gestartet (Python Polling Agent)")
     print(f"Workspace: {project_root}")
     print("=" * 60)
+    if not has_projekt_md and not has_plan:
+        print("NEUES PROJEKT erkannt - Starte interaktive Projektplanung")
+        print("Der Boss wird dir jetzt Rückfragen stellen.")
+    else:
+        print("BESTEHENDES PROJEKT erkannt - Analysiere Projektstand")
+    print("=" * 60)
     print("Druecke [o] in der TUI um den Chat zu oeffnen.")
-    print("Der Boss ist bereit fuer Fragen und Anweisungen.")
     print("=" * 60)
 
     # Keep alive - wait for shutdown signal
@@ -3859,10 +3953,15 @@ def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
     chat_in = project_root / '.coder' / BOSS_CHAT_IN_FILE
     chat_out = project_root / '.coder' / BOSS_CHAT_OUT_FILE
     chat_cmds = project_root / '.coder' / BOSS_CMDS_FILE
+    state_file = project_root / '.coder' / 'boss_chat_state.json'
 
     # Load project plan if exists (only for context, not instructions)
     plan_path = project_root / 'Projekt-Plan.md'
     plan = plan_path.read_text(errors='ignore') if plan_path.exists() else None
+
+    # Check for existing Projekt.md (for context)
+    projekt_md_path = project_root / 'Projekt.md'
+    has_projekt_md = projekt_md_path.exists()
 
     # Build system prompt for chat mode
     system_prompt = build_boss_chat_prompt(project_root, roles, plan)
@@ -3872,6 +3971,29 @@ def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
 
     last_input_mtime = 0.0
     last_input_content = ''
+
+    def load_chat_state() -> dict:
+        """Load the persistent chat state."""
+        if state_file.exists():
+            try:
+                return json.loads(state_file.read_text(encoding='utf-8'))
+            except Exception:
+                pass
+        return {
+            'phase': 'initial',  # initial, requirements, structure, planning, ready, executing
+            'collected_requirements': {},
+            'proposed_structure': None,
+            'work_packages': [],
+            'user_confirmed': False,
+            'message_count': 0
+        }
+
+    def save_chat_state(state: dict) -> None:
+        """Save the persistent chat state."""
+        try:
+            state_file.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding='utf-8')
+        except Exception as e:
+            append_agent_log(project_root, 'boss_live.log', 'CHAT_STATE_ERROR', str(e))
 
     def parse_commands_from_text(text: str) -> list[dict]:
         """Parse /run, /parallel, /stop commands from text."""
@@ -3893,7 +4015,132 @@ def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
                 commands.append({'command': '/status', 'args': []})
         return commands
 
+    def build_enhanced_prompt(chat_state: dict, user_input: str, context: str) -> str:
+        """Build a context-aware prompt based on the current phase."""
+        phase = chat_state.get('phase', 'initial')
+        msg_count = chat_state.get('message_count', 0)
+
+        # Add phase-specific guidance
+        phase_guidance = ""
+        if phase == 'initial':
+            if not has_projekt_md and not plan:
+                phase_guidance = """
+## AKTION: INITIALE PROJEKTANFRAGE
+
+Dies ist ein NEUES Projekt ohne existierende Projekt.md!
+
+WICHTIG: Stelle systematisch Rückfragen:
+1. Was soll das Projekt tun? (Kernfunktionalitaet)
+2. Welche Technologie? (Sprache, Framework)
+3. Datenpersistenz? (DB, Files, stateless)
+4. Startbefehl?
+5. Definition of Done?
+
+Stelle 2-3 Rückfragen auf einmal, nicht alle auf einmal.
+Warte auf Antworten bevor du weitermachst.
+"""
+            else:
+                phase_guidance = """
+## AKTION: PROJEKT ANALYSIEREN
+
+Es gibt bereits eine Projekt.md oder Projekt-Plan.md.
+Analysiere diese und:
+1. Fasse das Projekt zusammen
+2. Identifiziere offene Punkte/Unklarheiten
+3. Stelle gezielte Rückfragen bei Unklarheiten
+"""
+        elif phase == 'requirements':
+            collected = chat_state.get('collected_requirements', {})
+            phase_guidance = f"""
+## AKTION: ANFORDERUNGEN VERTIEFEN
+
+Bisher gesammelt: {json.dumps(collected, ensure_ascii=False)[:500]}
+
+Pruefe:
+- Fehlen noch wichtige Details?
+- Sind die Anforderungen konkret genug fuer Arbeitspakete?
+- Gibt es technische Unklarheiten?
+
+Entweder:
+A) Noch Rückfragen stellen (wenn unklar)
+B) Oder: Strukturvorschlag machen (wenn klar genug)
+"""
+        elif phase == 'structure':
+            phase_guidance = """
+## AKTION: STRUKTUR DISKUTIEREN
+
+Der User hat deinen Strukturvorschlag gesehen.
+
+- Frage nach Feedback
+- Sei offen fuer Aenderungen
+- Diskutiere alternative Ansaetze wenn gewuenscht
+- Bei Zustimmung: Weiter zu Arbeitspaketen
+"""
+        elif phase == 'planning':
+            phase_guidance = """
+## AKTION: ARBEITSPAKETE PLANEN
+
+Erstelle konkrete, nummerierte Arbeitspakete:
+- ID (z.B. AP1, AP2, ...)
+- Kurzer Titel
+- Was genau soll umgesetzt werden?
+- Abhaengigkeiten von anderen Paketen?
+- Schaetzung (S/M/L)?
+
+Frage: "Soll ich mit AP1 beginnen?"
+"""
+        elif phase == 'ready':
+            phase_guidance = """
+## AKTION: STARTFREIGABE
+
+Alles ist vorbereitet. Der User muss explizit bestaetigen:
+
+FRAGE EINDEUTIG: "Soll ich die Umsetzung starten?"
+Antworte mit: 'Ja, starte mit /run N' oder 'Nein, ich moechte noch etwas aendern'
+
+OHNE KLARE ZUSTIMMUNG: Kein /run Kommando schreiben!
+"""
+
+        # Add conversation flow guidance
+        flow_guidance = f"""
+## KONVERSATIONSFLUSS (Message #{msg_count + 1})
+
+- Beziehe dich auf die User-Nachricht
+- Zeige, dass du den Kontext verstanden hast
+- {"Stelle Rückfragen" if phase in ['initial', 'requirements'] else "Mache einen Vorschlag" if phase in ['structure', 'planning'] else "Warte auf Startfreigabe"}
+- Halte Antworten lesbar (max 30-40 Zeilen)
+- Bei mehreren Punkten: nummerierte Liste verwenden
+"""
+
+        return f"""{system_prompt}
+
+{phase_guidance}
+
+{flow_guidance}
+
+## KONTEXT (Logs/History)
+
+{context}
+
+## USER-NACHRICHT
+
+{user_input}
+
+---
+
+## ANTWORTFORMAT
+
+1. Reagiere direkt auf die User-Nachricht
+2. Zeige Verstaendnis fuer den Kontext
+3. {"Stelle 1-3 gezielte Rückfragen" if phase in ['initial', 'requirements'] else "Mache einen konkreten Vorschlag" if phase in ['structure', 'planning'] else "Frage nach Startfreigabe"}
+4. Wenn ein Kommando noetig ist (/run, /parallel): Schreibe es als eigene Zeile: CMD: /run 3
+
+Deine Antwort:"""
+
     global _boss_chat_agent_running
+
+    # Load existing state
+    chat_state = load_chat_state()
 
     while _boss_chat_agent_running:
         try:
@@ -3907,85 +4154,98 @@ def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
                     if new_input and new_input != last_input_content:
                         last_input_content = new_input
 
+                        # Update state
+                        chat_state['message_count'] = chat_state.get('message_count', 0) + 1
+
+                        # Auto-detect phase progression based on input
+                        input_lower = new_input.lower()
+                        if chat_state['phase'] == 'initial' and any(kw in input_lower for kw in ['soll', 'machen', 'bauen', 'erstellen', 'entwickeln', 'app', 'web', 'tool']):
+                            chat_state['phase'] = 'requirements'
+                        elif chat_state['phase'] == 'requirements' and any(kw in input_lower for kw in ['struktur', 'aufbau', 'dateien', 'verzeichnis', 'module']):
+                            chat_state['phase'] = 'structure'
+                        elif chat_state['phase'] == 'structure' and any(kw in input_lower for kw in ['paket', 'aufgabe', 'todo', 'schritt', 'phase']):
+                            chat_state['phase'] = 'planning'
+                        elif chat_state['phase'] == 'planning' and any(kw in input_lower for kw in ['start', 'los', 'beginn', 'ja', 'go']):
+                            chat_state['phase'] = 'ready'
+
                         # Build context
                         context = _build_boss_chat_context(project_root, roles)
 
-                        # Build full prompt for Boss
-                        full_prompt = f"""{system_prompt}
-
-## AKTUELLER KONTEXT (Log-Auszuege)
-
-{context}
-
-## USER-NACHRICHT
-
-{new_input}
-
----
-
-Antworte dem User freundlich und kompetent. Wenn der User ein Kommando wie /run, /parallel, /stop gibt, schreibe das Kommando NACH diese Antwort in das Format:
-CMD: <kommando>
-
-Beispiel:
-Das klingt nach einem guten Plan! Ich starte 3 Loops.
-CMD: /run 3
-"""
+                        # Build phase-aware prompt
+                        full_prompt = build_enhanced_prompt(chat_state, new_input, context)
 
                         # Run the Boss agent
                         try:
-                            response = run_agent(boss, full_prompt, project_root, timeout=120)
+                            response = run_agent(boss, full_prompt, project_root, timeout=180)
                         except Exception as e:
-                            response = f"Fehler bei der Boss-Ausfuehrung: {e}"
+                            response = f"Entschuldigung, es gab einen Fehler bei der Verarbeitung: {e}\n\nBitte wiederhole deine Nachricht."
 
-                        # Write response to chat_out (only the conversational part, not commands)
-                        # Strip any CMD: lines from response for chat_out
+                        # Parse response for commands and clean output
                         response_lines = []
                         cmd_lines = []
                         in_cmd = False
+
                         for line in response.splitlines():
                             stripped = line.strip()
                             if stripped.startswith('CMD:'):
                                 in_cmd = True
-                                cmd_lines.append(stripped[4:].strip())
+                                cmd_part = stripped[4:].strip()
+                                if cmd_part:
+                                    cmd_lines.append(cmd_part)
                             elif in_cmd:
-                                # Check if this line looks like command continuation
-                                if stripped and not stripped.startswith('/'):
-                                    # Looks like normal text, end of command section
+                                if stripped and stripped.startswith('/'):
+                                    cmd_lines.append(stripped)
+                                elif stripped:
                                     in_cmd = False
                                     response_lines.append(stripped)
-                                else:
-                                    cmd_lines.append(stripped)
                             else:
-                                response_lines.append(stripped)
+                                response_lines.append(line)
 
                         clean_response = '\n'.join(response_lines).strip()
-                        if clean_response:
-                            chat_out.write_text(clean_response + '\n', encoding='utf-8')
 
-                        # Write commands to boss_commands.md
+                        # Ensure response is not empty
+                        if not clean_response:
+                            clean_response = "Ich habe deine Nachricht erhalten. Lass mich darueber nachdenken..."
+
+                        # Write response to chat_out
+                        chat_out.write_text(clean_response + '\n', encoding='utf-8')
+
+                        # Update chat state based on response content
+                        if 'struktur' in clean_response.lower() or 'aufbau' in clean_response.lower():
+                            chat_state['phase'] = 'structure'
+                        elif 'arbeitspaket' in clean_response.lower() or 'aufgabe' in clean_response.lower():
+                            chat_state['phase'] = 'planning'
+
+                        # Write commands to boss_commands.md (only if user confirmed)
                         for cmd_line in cmd_lines:
                             if cmd_line:
                                 cmd_parts = cmd_line.split()
                                 if cmd_parts:
                                     cmd = cmd_parts[0].lower()
                                     args = cmd_parts[1:] if len(cmd_parts) > 1 else []
-                                    if cmd in ('/run', '/parallel', '/stop', '/status', '/ask'):
-                                        # Append to existing or create new
-                                        existing = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
-                                        chat_cmds.write_text(
-                                            existing + f"\n{cmd} {' '.join(args)}" if existing else f"{cmd} {' '.join(args)}",
-                                            encoding='utf-8'
-                                        )
+                                    if cmd in ('/run', '/parallel', '/stop', '/status'):
+                                        # Only execute if phase is 'ready' or user explicitly confirmed
+                                        if chat_state['phase'] in ['ready', 'executing'] or 'ja' in input_lower or 'start' in input_lower:
+                                            existing = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
+                                            chat_cmds.write_text(
+                                                existing + f"\n{cmd} {' '.join(args)}" if existing else f"{cmd} {' '.join(args)}",
+                                                encoding='utf-8'
+                                            )
+                                            if cmd == '/run':
+                                                chat_state['phase'] = 'executing'
+
+                        # Save state
+                        save_chat_state(chat_state)
 
                         # Add to history
                         append_boss_chat_history(project_root, 'User', new_input)
                         if clean_response:
-                            append_boss_chat_history(project_root, 'Boss', clean_response[:500])
+                            append_boss_chat_history(project_root, 'Boss', clean_response[:800])
 
                         # Clear input file
                         chat_in.write_text('', encoding='utf-8')
 
-            time_module.sleep(1)  # Poll every second
+            time_module.sleep(0.5)  # Poll every 0.5 seconds for better responsiveness
 
         except Exception as e:
             # Log error but continue polling

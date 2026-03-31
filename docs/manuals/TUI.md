@@ -142,10 +142,58 @@ Sie ist fuer die Nachkontrolle eines Laufs gedacht.
 ## Boss-Session und Chat
 
 - `b`: startet nur die Boss-tmux-Session, ohne Coding-Loop
-- `o`: **Boss-Chat** – interaktives Chat-Interface mit dem Boss-Agent
+- `o`: **Boss-Chat** – interaktives Chat-Interface mit dem Boss-Agent für projektbasierte Dialoge
 - `a`: an die laufende Boss-tmux-Session anhängen
 - `x`: stoppt den aktuellen Code-Lauf und beendet die Boss-tmux-Session
 - `K`: **Concept-Chat** – interaktiver Konzept-Chat mit dem Boss
+
+### Boss-Chat (Taste `o`)
+
+Der Boss-Chat ist ein interaktiver Dialog-Modus, in dem du mit dem Boss-Agent kommunizieren kannst. Dies ist besonders nützlich:
+
+- **Ohne Projekt.md**: Der Boss stellt dir systematisch Rückfragen, um alle Anforderungen zu klären
+- **Mit Projekt.md**: Der Boss analysiert deinen Plan und macht Verbesserungsvorschläge
+- **Während der Entwicklung**: Du kannst jederzeit Fragen stellen oder Anweisungen geben
+
+**Wie es funktioniert:**
+
+1. Drücke `o` in der TUI
+2. Der Boss begrüßt dich und analysiert dein Projekt
+3. Du beschreibst dein Vorhaben oder beantwortest Rückfragen
+4. Der Boss schlägt eine Projektstruktur und Arbeitspakete vor
+5. Nach deiner Zustimmung startet die automatische Umsetzung
+
+**Beispiel-Dialog (neues Projekt):**
+```
+Boss: Hallo! Ich bin dein Projekt-Copilot. Lass uns starten!
+      Beschreibe mir kurz: Was möchtest du bauen?
+
+User: Ich will eine Todo-Web-App
+
+Boss: Gerne! Damit ich das richtig plane, habe ich Rückfragen:
+      1. Welches Backend? (Python/Flask, Node.js/Express, ...)
+      2. Daten speichern? (SQLite, Dateien, ...)
+      3. Was ist das wichtigste Feature?
+
+User: Python mit Flask, SQLite, und Tasks sollen Prioritäten haben
+
+Boss: Verstanden! Ich schlage diese Struktur vor:
+      - app.py (Flask-App)
+      - templates/ (HTML)
+      - static/ (CSS/JS)
+      - models.py (Datenbank)
+      Soll ich mit der Umsetzung beginnen?
+
+User: Ja, starte!
+
+Boss: [Startet automatisch coder code --max-loops 3]
+```
+
+**Vorteile:**
+- Du musst keine vollständige Projekt.md schreiben
+- Der Boss stellt gezielte Rückfragen, um Missverständnisse zu vermeiden
+- Struktur und Arbeitspakete werden interaktiv abgestimmt
+- Nahtloser Übergang vom Planen zur automatischen Umsetzung
 
 ## Workspace-Management
 
