@@ -3691,7 +3691,7 @@ def _run_boss_chat_tui() -> str:
                         _stop_boss_chat_agent()
                         break
                     
-                    elif ch_ord == 13:  # Enter
+                    elif ch_ord == 13 or ch_ord == 10:  # Enter (CR or LF)
                         if buf.strip():
                             append_boss_chat_history(project_root, 'User', buf)
                             history_lines.append(f'User: {buf}')
@@ -3725,7 +3725,7 @@ def _run_boss_chat_tui() -> str:
                             # Stop on control characters
                             if more_ord == 27:  # ESC
                                 break
-                            if more_ord == 13:  # Enter
+                            if more_ord == 13 or more_ord == 10:  # Enter (CR or LF)
                                 break
                             if more_ord < 32 and more_ord not in (9,):  # Non-printable except tab
                                 continue
