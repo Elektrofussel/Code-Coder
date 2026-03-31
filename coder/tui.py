@@ -3508,11 +3508,20 @@ def _run_boss_chat_tui() -> str:
     cfg = load_cfg()
     if not cfg:
         return 'No config - run coder setup first'
-    project_root = _configured_project_root(cfg)
+    state = get_state()
+    project_root = _configured_project_root(cfg, state=state)
 
-    history_file = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
-    chat_out_file = project_root / '.coder' / BOSS_CHAT_OUT_FILE
-    chat_in_file = project_root / '.coder' / BOSS_CHAT_IN_FILE
+    # Verify project_root exists
+    if not project_root.exists():
+        return f'Workspace nicht gefunden: {project_root}\nBitte zuerst coder init ausfuehren.'
+
+    # Ensure .coder directory exists for chat files
+    coder_dir = project_root / '.coder'
+    coder_dir.mkdir(exist_ok=True)
+
+    history_file = coder_dir / BOSS_CHAT_HISTORY_FILE
+    chat_out_file = coder_dir / BOSS_CHAT_OUT_FILE
+    chat_in_file = coder_dir / BOSS_CHAT_IN_FILE
 
     console = Console()
 
