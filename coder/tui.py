@@ -3633,7 +3633,7 @@ def _run_boss_chat_tui() -> str:
                     console.print(line, end='')
 
     finally:
-        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
+        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
 
     return 'boss chat closed'
 

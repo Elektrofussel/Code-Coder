@@ -4033,4 +4033,7 @@ def _stop_boss_chat_agent() -> None:
             shutdown_file.write_text('shutdown', encoding='utf-8')
         except Exception as e:
             log(f'boss-chat shutdown signal failed: {e}')
+    # Wait for thread to finish before clearing reference
+    if _boss_chat_agent_thread is not None:
+        _boss_chat_agent_thread.join(timeout=2.0)
     _boss_chat_agent_thread = None
