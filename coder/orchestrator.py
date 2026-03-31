@@ -3890,7 +3890,9 @@ def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
                 commands.append({'command': '/status', 'args': []})
         return commands
 
-    while True:
+    global _boss_chat_agent_running
+
+    while _boss_chat_agent_running:
         try:
             # Check for new input
             if chat_in.exists():
@@ -3938,13 +3940,20 @@ CMD: /run 3
                         cmd_lines = []
                         in_cmd = False
                         for line in response.splitlines():
-                            if line.startswith('CMD:'):
+                            stripped = line.strip()
+                            if stripped.startswith('CMD:'):
                                 in_cmd = True
-                                cmd_lines.append(line[4:].strip())
+                                cmd_lines.append(stripped[4:].strip())
                             elif in_cmd:
-                                cmd_lines.append(line.strip())
+                                # Check if this line looks like command continuation
+                                if stripped and not stripped.startswith('/'):
+                                    # Looks like normal text, end of command section
+                                    in_cmd = False
+                                    response_lines.append(stripped)
+                                else:
+                                    cmd_lines.append(stripped)
                             else:
-                                response_lines.append(line)
+                                response_lines.append(stripped)
 
                         clean_response = '\n'.join(response_lines).strip()
                         if clean_response:
