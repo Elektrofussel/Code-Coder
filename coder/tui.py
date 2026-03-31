@@ -2289,6 +2289,8 @@ def _actions_panel(compact: bool = False) -> Panel:
     txt.append('[d] doctor  [s] status  [K] concept-chat  [V] version\n')
     txt.append('[G] git menu  [z] agent-status  [Z] dashboard\n')
     txt.append('[C] Control Center Admin  (Agents-Verwaltung → im CC via [a])\n')
+    txt.append('Workspace\n', style='bold')
+    txt.append('[D] cleanup  [Y] backup  [T] restore\n')
     txt.append('Navigation\n', style='bold')
     txt.append('[p/Tab] Seite  [1-3/0] Fokus  [h] Hilfe  [v] Raw/Human\n')
     txt.append('[t] Theme  [r] Refresh  [q] Beenden\n')
@@ -3223,6 +3225,15 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     rc, out = _run_capture(['python3', '-m', 'coder.orchestrator', 'version'], cwd=_repo_root())
                     status_msg = out.strip() if out.strip() else 'version check'
                     last_action='version'; last_rc=rc
+                elif ch == 'D':
+                    _workspace_cleanup(live, fd, old)
+                    status_msg = 'workspace cleanup'; last_action='cleanup'
+                elif ch == 'Y':
+                    _workspace_backup(live, fd, old)
+                    status_msg = 'workspace backup'; last_action='backup'
+                elif ch == 'T':
+                    _workspace_restore(live, fd, old)
+                    status_msg = 'workspace restore'; last_action='restore'
                 elif ch == ':':
                     cmd = _prompt_line(live, fd, old, 'Palette', '')
                     if cmd:
@@ -3285,6 +3296,195 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
         )
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
+    """Delete Coder working files within the workspace.
+
+    Asks for confirmation twice:
+    1. Delete Coder, Verifier, .coder directories?
+    2. Also delete Projekt-Plan.md and Projekt.md?
+    """
+    _pause_live(live, fd, old)
+    try:
+        print('\n' + '=' * 60)
+        print('WORKSPACE CLEANUP')
+        print('=' * 60)
+
+        # First confirmation - Coder working files
+        if not _yes('Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
+            print('Abgebrochen.')
+            return
+
+        # Second confirmation - Projekt files
+        delete_projekt = _yes('Auch Projekt-Plan.md und Projekt.md loeschen?')
+
+        print('\nWARNUNG: Diese Operation kann NICHT rueckgaengig gemacht werden!')
+        print('Die folgenden Verzeichnisse/Dateien werden geloescht:')
+        print('  - ~/.coder/')
+        print('  - ~/Coder/')
+        print('  - ~/Verifier/')
+        if delete_projekt:
+            print('  - Projekt-Plan.md')
+            print('  - Projekt.md')
+
+        if not _yes('Wirklich fortfahren?', default=False):
+            print('Abgebrochen.')
+            return
+
+        # Perform deletion
+        import shutil
+        from pathlib import Path
+
+        home = Path.home()
+        deleted = []
+        errors = []
+
+        for dir_name in ['.coder', 'Coder', 'Verifier']:
+            dir_path = home / dir_name
+            if dir_path.exists():
+                try:
+                    shutil.rmtree(dir_path)
+                    deleted.append(str(dir_path))
+                    print(f'  Geloescht: {dir_path}')
+                except Exception as e:
+                    errors.append(f'{dir_path}: {e}')
+                    print(f'  Fehler beim Loeschen von {dir_path}: {e}')
+
+        if delete_projekt:
+            project_root = _repo_root()
+            for file_name in ['Projekt-Plan.md', 'Projekt.md']:
+                file_path = project_root / file_name
+                if file_path.exists():
+                    try:
+                        file_path.unlink()
+                        deleted.append(str(file_path))
+                        print(f'  Geloescht: {file_path}')
+                    except Exception as e:
+                        errors.append(f'{file_path}: {e}')
+                        print(f'  Fehler beim Loeschen von {file_path}: {e}')
+
+        print(f'\nCleanup abgeschlossen. {len(deleted)} Dateien/Verzeichnisse geloescht.')
+        if errors:
+            print(f'{len(errors)} Fehler aufgetreten.')
+
+        _wait_return()
+
+    finally:
+        _resume_live(live, fd)
+
+
+def _workspace_backup(live: Any, fd: int, old: list[Any]) -> None:
+    """Create a tar.gz backup of the entire workspace."""
+    _pause_live(live, fd, old)
+    try:
+        print('\n' + '=' * 60)
+        print('WORKSPACE BACKUP')
+        print('=' * 60)
+
+        # Ask for backup path
+        backup_path = _prompt_line(live, fd, old, 'Backup-Pfad', '/root')
+
+        # Validate path
+        bp = Path(backup_path)
+        if not bp.exists() or not bp.is_dir():
+            print(f'Fehler: {backup_path} ist kein gueltiges Verzeichnis.')
+            _wait_return()
+            return
+
+        # Confirm
+        print(f'\nBackup wird erstellt unter: {backup_path}/workspace_*.tar.gz')
+        if not _yes('Backup erstellen?'):
+            print('Abgebrochen.')
+            return
+
+        # Create backup
+        import subprocess
+        from datetime import datetime
+
+        workspace = _repo_root()
+        timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
+        backup_name = f'workspace_{timestamp}.tar.gz'
+        full_path = bp / backup_name
+
+        # Use tar to create archive
+        result = subprocess.run(
+            ['tar', 'czf', str(full_path), '-C', str(workspace.parent), workspace.name],
+            capture_output=True,
+            text=True
+        )
+
+        if result.returncode == 0:
+            print(f'\nBackup erfolgreich erstellt: {full_path}')
+            print(f'Groesse: {full_path.stat().st_size / 1024 / 1024:.2f} MB')
+        else:
+            print(f'\nBackup fehlgeschlagen: {result.stderr}')
+
+        _wait_return()
+
+    finally:
+        _resume_live(live, fd)
+
+
+def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
+    """Restore a workspace from a tar.gz backup."""
+    _pause_live(live, fd, old)
+    try:
+        print('\n' + '=' * 60)
+        print('WORKSPACE RESTORE')
+        print('=' * 60)
+
+        # Ask for backup path and name
+        backup_path = _prompt_line(live, fd, old, 'Backup-Pfad', '/root')
+        backup_name = _prompt_line(live, fd, old, 'Backup-Name (z.B. workspace_2024-01-01_120000.tar.gz)', '')
+
+        if not backup_name:
+            print('Fehler: Backup-Name darf nicht leer sein.')
+            _wait_return()
+            return
+
+        bp = Path(backup_path)
+        backup_file = bp / backup_name
+
+        if not backup_file.exists():
+            print(f'Fehler: Backup nicht gefunden: {backup_file}')
+            _wait_return()
+            return
+
+        # Confirm restore
+        print(f'\nBackup: {backup_file}')
+        if not _yes('Wiederherstellen?'):
+            print('Abgebrochen.')
+            return
+
+        # Extract backup
+        import subprocess
+        from datetime import datetime
+
+        workspace = _repo_root()
+        restore_dir = workspace.parent
+
+        result = subprocess.run(
+            ['tar', 'xzf', str(backup_file), '-C', str(restore_dir)],
+            capture_output=True,
+            text=True
+        )
+
+        if result.returncode == 0:
+            print(f'\nBackup erfolgreich wiederhergestellt: {restore_dir / workspace.name}')
+
+            # Ask if should activate as new workspace
+            if _yes('Als aktuellen Workspace aktivieren?'):
+                print(f'Workspace aktiviert: {restore_dir / workspace.name}')
+            else:
+                print('Workspace wurde wiederhergestellt aber nicht aktiviert.')
+        else:
+            print(f'\nWiederherstellung fehlgeschlagen: {result.stderr}')
+
+        _wait_return()
+
+    finally:
+        _resume_live(live, fd)
 
 
 def _run_boss_chat_tui() -> str:
