@@ -3493,7 +3493,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
 def _run_boss_chat_tui() -> str:
     """Run the boss chat TUI - a full-screen chat interface with the Boss.
 
-    This is launched when the user presses [B] in the main TUI.
+    This is launched when the user presses [o] in the main TUI.
     Press [ESC] to return to the main TUI.
     """
     from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command, _configured_project_root, _stop_boss_chat_agent
@@ -3594,6 +3594,16 @@ def _run_boss_chat_tui() -> str:
             ch = sys.stdin.read(1)
 
             if ord(ch) == 27:  # ESC
+                # Consume remaining ANSI escape sequence if present (e.g., [91 for CSI)
+                dr, _, _ = select.select([sys.stdin], [], [], 0.01)
+                if dr:
+                    next_ch = sys.stdin.read(1)
+                    # If it's a CSI sequence (starts with [), consume more
+                    if ord(next_ch) == 91:
+                        # Consume the final byte of CSI sequence
+                        dr2, _, _ = select.select([sys.stdin], [], [], 0.01)
+                        if dr2:
+                            sys.stdin.read(1)
                 # Signal boss_chat subprocess to shut down properly
                 _stop_boss_chat_agent()
                 break
