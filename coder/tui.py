@@ -3614,19 +3614,13 @@ def _run_boss_chat_tui() -> str:
 
     def draw_input_line(buf: str):
         """Draw the input line."""
-        console.print(Text('  > ' + buf + '▌', style='bold cyan'), end='')
+        sys.stdout.write('\r\x1b[K')  # Clear current line first
+        sys.stdout.flush()
+        console.print(Text('  > ' + buf + '▌', style='bold cyan'), end='', highlight=False)
+        sys.stdout.flush()
 
-    # ANSI escape helpers for efficient updates
     def clear_line():
         sys.stdout.write('\r\x1b[K')
-        sys.stdout.flush()
-
-    def move_up(lines: int = 1):
-        sys.stdout.write(f'\x1b[{lines}A')
-        sys.stdout.flush()
-
-    def move_down(lines: int = 1):
-        sys.stdout.write(f'\x1b[{lines}B')
         sys.stdout.flush()
 
     old_settings = termios.tcgetattr(sys.stdin)
@@ -3647,6 +3641,7 @@ def _run_boss_chat_tui() -> str:
         draw_history()
         draw_new_messages()
         draw_footer(phase)
+        sys.stdout.write('\n')  # Newline before input
         draw_input_line(buf)
 
         while True:
@@ -3672,8 +3667,16 @@ def _run_boss_chat_tui() -> str:
                 draw_header(phase)
                 draw_history()
                 draw_footer(phase)
+                sys.stdout.write('\n')
                 draw_input_line(buf)
                 needs_full_render = False
+
+            # Show "Boss denkt..." indicator when waiting
+            if waiting_for_response and time.time() - last_input_sent > 3:
+                if int(time.time()) % 2 == 0:  # Blink every 2 seconds
+                    sys.stdout.write('\r\x1b[K')
+                    console.print(Text('  > ⏳ Boss denkt nach...', style='dim italic'), end='')
+                    sys.stdout.flush()
 
             # Check for keypress (non-blocking, shorter timeout for responsiveness)
             dr, _, _ = select.select([sys.stdin], [], [], 0.05)
@@ -3695,35 +3698,40 @@ def _run_boss_chat_tui() -> str:
 
             elif ord(ch) == 13:  # Enter
                 if buf.strip():
+                    # Show sending indicator
+                    sys.stdout.write('\r\x1b[K')
+                    console.print(Text('  > ✓ Nachricht gesendet...', style='dim green'))
+                    sys.stdout.flush()
+                    # Save and send
                     append_boss_chat_history(project_root, 'User', buf)
                     history_lines.append(f'User: {buf}')
                     write_boss_chat_in(project_root, buf)
                     last_input_sent = time.time()
                     waiting_for_response = True
                     buf = ''
+                    # Brief pause to show indicator
+                    time.sleep(0.3)
                 # Full render after sending
                 console.clear()
                 phase = load_chat_phase()
                 draw_header(phase)
                 draw_history()
                 draw_footer(phase)
+                sys.stdout.write('\n')
                 draw_input_line(buf)
 
             elif ord(ch) == 127 or ord(ch) == 8:  # Backspace
                 if buf:
                     buf = buf[:-1]
-                    # Efficient update: just redraw the input line
-                    clear_line()
                     draw_input_line(buf)
 
             elif ord(ch) == 3:  # Ctrl+C
                 _stop_boss_chat_agent()
                 break
 
-            else:
+            elif ord(ch) >= 32 and ord(ch) < 127:  # Printable ASCII only
                 # Regular character - just append and redraw input line
                 buf += ch
-                clear_line()
                 draw_input_line(buf)
 
     finally:
