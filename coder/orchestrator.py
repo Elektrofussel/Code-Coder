@@ -3638,7 +3638,7 @@ def boss_chat(project_root: Path | None = None) -> None:
                 if content == 'shutdown':
                     break
     except KeyboardInterrupt:
-        pass
+        pass  # Let finally handle cleanup
     finally:
         _stop_boss_chat_agent()
         if shutdown_file.exists():
