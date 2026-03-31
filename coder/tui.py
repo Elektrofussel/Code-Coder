@@ -1519,14 +1519,16 @@ def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> No
 
 
 def _wait_return_live(live: Any, fd: int, old: list[Any], prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
-    """Wait for Enter keypress, properly pausing the Rich Live display first."""
+    """Wait for Enter keypress, properly pausing the Rich Live display first.
+
+    NOTE: This function does NOT resume Live - the caller must do so in their finally block.
+    This is to avoid double-resume when the caller also has a finally block.
+    """
     _pause_live(live, fd, old)
     try:
         input(f'\n{prompt}')
     except EOFError:
         pass
-    finally:
-        _resume_live(live, fd)
 
 
 def _prompt_line(live: Any, fd: int, old: list[Any], prompt: str, default: str = '') -> str:
