@@ -3697,7 +3697,7 @@ Start now by greeting the user and asking what they want to work on today!
     )
 
     print(f"\n{'=' * 60}")
-    print("BOSS-CHAT gestartet (Session: {BOSS_CHAT_SESSION})")
+    print(f"BOSS-CHAT gestartet (Session: {BOSS_CHAT_SESSION})")
     print(f"Workspace: {project_root}")
     print("=" * 60)
     print("Druecke [B] in der TUI um den Chat zu oeffnen.")
@@ -4031,6 +4031,6 @@ def _stop_boss_chat_agent() -> None:
         try:
             shutdown_file = _boss_chat_agent_project_root / '.coder' / 'boss_chat_shutdown'
             shutdown_file.write_text('shutdown', encoding='utf-8')
-        except Exception:
-            pass
+        except Exception as e:
+            log(f'boss-chat shutdown signal failed: {e}')
     _boss_chat_agent_thread = None

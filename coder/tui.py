@@ -3496,7 +3496,7 @@ def _run_boss_chat_tui() -> str:
     This is launched when the user presses [B] in the main TUI.
     Press [ESC] to return to the main TUI.
     """
-    from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command
+    from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command, _configured_project_root, _stop_boss_chat_agent
     from rich.console import Console
     from rich.layout import Layout
     from rich.panel import Panel
@@ -3508,7 +3508,7 @@ def _run_boss_chat_tui() -> str:
     cfg = load_cfg()
     if not cfg:
         return 'No config - run coder setup first'
-    project_root = Path(cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
+    project_root = _configured_project_root(cfg)
 
     history_file = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
     chat_out_file = project_root / '.coder' / BOSS_CHAT_OUT_FILE
@@ -3594,13 +3594,8 @@ def _run_boss_chat_tui() -> str:
             ch = sys.stdin.read(1)
 
             if ord(ch) == 27:  # ESC
-                # Signal boss_chat subprocess to shut down by writing shutdown file directly
-                # (boss-chat runs as a subprocess, so globals in _stop_boss_chat_agent are not set)
-                try:
-                    shutdown_file = project_root / '.coder' / 'boss_chat_shutdown'
-                    shutdown_file.write_text('shutdown', encoding='utf-8')
-                except Exception:
-                    pass
+                # Signal boss_chat subprocess to shut down properly
+                _stop_boss_chat_agent()
                 break
             elif ord(ch) == 13:  # Enter
                 if buf.strip():

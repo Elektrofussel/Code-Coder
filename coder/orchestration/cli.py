@@ -30,6 +30,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'completion': ['bash', '-h', '--help'],
     'control': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
     'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
+    'boss-chat': ['--project-root', '-h', '--help'],
 }
 
 WITH_SECRETS_HELP = (
