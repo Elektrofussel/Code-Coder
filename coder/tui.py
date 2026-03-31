@@ -3614,11 +3614,14 @@ def _run_boss_chat_tui() -> str:
                     history_lines.append(f'User: {buf}')
                     write_boss_chat_in(project_root, buf)
                     buf = ''
-                console.print()
+                # Move to a clean line and clear old input display
+                sys.stdout.write('\n\x1b[K')
+                sys.stdout.flush()
                 for line in render_chat():
                     console.print(line)
                 for line in render_input_line(buf):
                     console.print(line, end='')
+                sys.stdout.flush()
             elif ord(ch) == 127 or ord(ch) == 8:  # Backspace
                 buf = buf[:-1]
                 # Re-render current state
@@ -3629,8 +3632,12 @@ def _run_boss_chat_tui() -> str:
                     console.print(line, end='')
             else:
                 buf += ch
+                # Clear current line and return to start before printing new input
+                sys.stdout.write('\r\x1b[K')
+                sys.stdout.flush()
                 for line in render_input_line(buf):
                     console.print(line, end='')
+                sys.stdout.flush()
 
     finally:
         termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
