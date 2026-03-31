@@ -1518,6 +1518,17 @@ def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> No
         pass
 
 
+def _wait_return_live(live: Any, fd: int, old: list[Any], prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
+    """Wait for Enter keypress, properly pausing the Rich Live display first."""
+    _pause_live(live, fd, old)
+    try:
+        input(f'\n{prompt}')
+    except EOFError:
+        pass
+    finally:
+        _resume_live(live, fd)
+
+
 def _prompt_line(live: Any, fd: int, old: list[Any], prompt: str, default: str = '') -> str:
     _pause_live(live, fd, old)
     try:
@@ -3391,7 +3402,7 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
         if errors:
             print(f'{len(errors)} Fehler aufgetreten.')
 
-        _wait_return()
+        _wait_return_live(live, fd, old)
 
     finally:
         _resume_live(live, fd)
@@ -3412,7 +3423,7 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> None:
         bp = Path(backup_path)
         if not bp.exists() or not bp.is_dir():
             print(f'Fehler: {backup_path} ist kein gueltiges Verzeichnis.')
-            _wait_return()
+            _wait_return_live(live, fd, old)
             return
 
         # Confirm
@@ -3443,7 +3454,7 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> None:
         else:
             print(f'\nBackup fehlgeschlagen: {result.stderr}')
 
-        _wait_return()
+        _wait_return_live(live, fd, old)
 
     finally:
         _resume_live(live, fd)
@@ -3463,7 +3474,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
 
         if not backup_name:
             print('Fehler: Backup-Name darf nicht leer sein.')
-            _wait_return()
+            _wait_return_live(live, fd, old)
             return
 
         bp = Path(backup_path)
@@ -3471,7 +3482,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
 
         if not backup_file.exists():
             print(f'Fehler: Backup nicht gefunden: {backup_file}')
-            _wait_return()
+            _wait_return_live(live, fd, old)
             return
 
         # Confirm restore
@@ -3504,7 +3515,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
         else:
             print(f'\nWiederherstellung fehlgeschlagen: {result.stderr}')
 
-        _wait_return()
+        _wait_return_live(live, fd, old)
 
     finally:
         _resume_live(live, fd)
