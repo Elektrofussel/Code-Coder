@@ -16,7 +16,7 @@ from datetime import datetime
 from .benchmark import benchmark_status_for_doctor
 from .config import get_state, load_cfg, save_cfg
 from .adapters import build_cmd, build_env, AgentSpec
-from .orchestrator_defs import agent_from_cfg, BOSS_SESSION, BOSS_CHAT_SESSION, BOSS_CHAT_IN_FILE, BOSS_CHAT_OUT_FILE, BOSS_CHAT_HISTORY_FILE
+from .orchestrator_defs import agent_from_cfg, BOSS_SESSION, BOSS_CHAT_SESSION, BOSS_CHAT_IN_FILE, BOSS_CHAT_OUT_FILE, BOSS_CHAT_HISTORY_FILE, _configured_project_root
 from .terminal_ui.artifacts import (
     _artifact_lines as _artifact_lines_impl,
     _changed_file_lines as _changed_file_lines_impl,
@@ -3505,7 +3505,7 @@ def _run_boss_chat_tui() -> str:
     This is launched when the user presses [o] in the main TUI.
     Press [ESC] to return to the main TUI.
     """
-    from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command, _configured_project_root, _stop_boss_chat_agent
+    from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command, _stop_boss_chat_agent
     from rich.console import Console
     from rich.layout import Layout
     from rich.panel import Panel
