@@ -3503,7 +3503,7 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
 def _run_boss_chat_tui() -> str:
     """Run the boss chat TUI - a simple, reliable chat interface with the Boss.
     
-    Press [ESC] to return to the main TUI.
+    Press [ENTER] to type a message, [ESC] to return to the main TUI.
     """
     from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _read_boss_commands, _apply_boss_command, _stop_boss_chat_agent
     from rich.console import Console
@@ -3511,6 +3511,10 @@ def _run_boss_chat_tui() -> str:
     from rich.panel import Panel
     import shutil
     import time as time_module
+    import select
+    import sys
+    import termios
+    import tty
 
     cfg = load_cfg()
     if not cfg:
@@ -3578,8 +3582,8 @@ def _run_boss_chat_tui() -> str:
         
         return lines if lines else [Text(prefix, style=style)]
 
-    def build_panel(buf: str, phase: str, waiting: bool, last_sent: float) -> Panel:
-        """Build the complete chat panel."""
+    def display_chat(phase: str, show_prompt: bool = True):
+        """Display the chat."""
         lines = []
         
         # Header
@@ -3587,8 +3591,8 @@ def _run_boss_chat_tui() -> str:
         lines.append(Text(header_text, style='bold white on blue'))
         lines.append(Text('─' * (content_width - 4), style='dim blue'))
         
-        # History (last 20 lines to fit on screen)
-        display_history = history_lines[-20:]
+        # History (last 25 lines)
+        display_history = history_lines[-25:]
         for hl in display_history:
             if hl.startswith('User:'):
                 content = hl[5:].strip()
@@ -3602,7 +3606,7 @@ def _run_boss_chat_tui() -> str:
         # Separator
         lines.append(Text('─' * (content_width - 4), style='dim blue'))
         
-        # Hint
+        # Hint based on phase
         if phase in ['initial', 'requirements']:
             hint = '💡 Beschreibe dein Projekt oder beantworte die Rückfragen des Boss'
         elif phase == 'structure':
@@ -3615,110 +3619,100 @@ def _run_boss_chat_tui() -> str:
             hint = '💡 Stelle Fragen zum Projekt oder gib Anweisungen'
         lines.append(Text(hint, style='dim italic'))
         
-        # Input line
-        if waiting and time_module.time() - last_sent > 2:
-            dots = int((time_module.time() - last_sent) % 3) + 1
-            indicator = '⏳ Boss denkt' + '.' * dots
-            lines.append(Text(f'> {indicator}', style='dim italic'))
-        else:
-            display_buf = buf if buf else ''
-            lines.append(Text(f'> {display_buf}', style='bold cyan'))
+        if show_prompt:
+            lines.append(Text('[ENTER] Neue Nachricht  |  [ESC] Zurück', style='bold yellow'))
         
         content_text = Text('\n').join(lines)
-        return Panel(content_text, title='Boss Chat', border_style='bright_blue')
+        console.print(Panel(content_text, title='Boss Chat', border_style='bright_blue'))
 
-    buf = ''
-    last_out_mtime = 0.0
-    last_input_sent = time_module.time()
-    waiting_for_response = False
-    needs_redraw = True
+    # Save terminal settings
+    old_settings = termios.tcgetattr(sys.stdin)
     
-    console.clear()
-    
-    # Main loop without Live - manual redraw for stability
-    while True:
+    try:
+        # Initial display
+        console.clear()
         phase = load_chat_phase()
+        display_chat(phase)
         
-        # Check for new boss output
-        if chat_out_file.exists():
+        last_out_mtime = 0.0
+        last_input_sent = time_module.time()
+        waiting_for_response = False
+        
+        while True:
+            # Check for new boss output
+            if chat_out_file.exists():
+                try:
+                    current_mtime = chat_out_file.stat().st_mtime
+                    if current_mtime != last_out_mtime:
+                        last_out_mtime = current_mtime
+                        new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
+                        if new_out:
+                            waiting_for_response = False
+                            for line in new_out.splitlines():
+                                if line.strip():
+                                    append_boss_chat_history(project_root, 'Boss', line)
+                                    history_lines.append(f'Boss: {line}')
+                            chat_out_file.write_text('', encoding='utf-8')
+                            # Redraw with new messages
+                            console.clear()
+                            phase = load_chat_phase()
+                            display_chat(phase)
+                except Exception:
+                    pass
+            
+            # Wait for a keypress (cbreak mode for single character)
+            tty.setcbreak(sys.stdin.fileno())
+            
             try:
-                current_mtime = chat_out_file.stat().st_mtime
-                if current_mtime != last_out_mtime:
-                    last_out_mtime = current_mtime
-                    new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
-                    if new_out:
-                        waiting_for_response = False
-                        for line in new_out.splitlines():
-                            if line.strip():
-                                append_boss_chat_history(project_root, 'Boss', line)
-                                history_lines.append(f'Boss: {line}')
-                        chat_out_file.write_text('', encoding='utf-8')
-                        needs_redraw = True
-            except Exception:
-                pass
-        
-        # Redraw if needed
-        if needs_redraw:
-            console.clear()
-            console.print(build_panel(buf, phase, waiting_for_response, last_input_sent))
-            needs_redraw = False
-        
-        # Non-blocking check for input
-        import select
-        import sys
-        dr, _, _ = select.select([sys.stdin], [], [], 0.1)
-        
-        if dr:
-            try:
-                # Read a character
-                char = sys.stdin.read(1)
-                if not char:
-                    continue
+                dr, _, _ = select.select([sys.stdin], [], [], 0.5)
                 
-                char_code = ord(char)
-                
-                # ESC key - exit
-                if char_code == 27:
-                    # Consume escape sequences
-                    import select
-                    dr2, _, _ = select.select([sys.stdin], [], [], 0.01)
-                    if dr2:
-                        sys.stdin.read(1)  # consume [
-                        dr3, _, _ = select.select([sys.stdin], [], [], 0.01)
-                        if dr3:
-                            sys.stdin.read(1)  # consume the rest
-                    _stop_boss_chat_agent()
-                    break
-                
-                # Enter key (CR or LF)
-                elif char_code == 13 or char_code == 10:
-                    if buf.strip():
-                        append_boss_chat_history(project_root, 'User', buf)
-                        history_lines.append(f'User: {buf}')
-                        write_boss_chat_in(project_root, buf)
-                        last_input_sent = time_module.time()
-                        waiting_for_response = True
-                        buf = ''
-                        needs_redraw = True
-                
-                # Backspace
-                elif char_code == 127 or char_code == 8:
-                    if buf:
-                        buf = buf[:-1]
-                        needs_redraw = True
-                
-                # Ctrl+C
-                elif char_code == 3:
-                    _stop_boss_chat_agent()
-                    break
-                
-                # Printable characters (including UTF-8)
-                elif char_code >= 32:
-                    buf += char
-                    needs_redraw = True
+                if dr:
+                    char = sys.stdin.read(1)
+                    if not char:
+                        continue
                     
+                    char_code = ord(char)
+                    
+                    # ESC key - exit
+                    if char_code == 27:
+                        _stop_boss_chat_agent()
+                        break
+                    
+                    # ENTER key - get input
+                    elif char_code == 13 or char_code == 10:
+                        # Restore normal terminal for input
+                        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
+                        
+                        try:
+                            console.print('\n[cyan bold]> [/cyan bold]', end='')
+                            user_input = input()
+                            
+                            if user_input.strip():
+                                append_boss_chat_history(project_root, 'User', user_input)
+                                history_lines.append(f'User: {user_input}')
+                                write_boss_chat_in(project_root, user_input)
+                                last_input_sent = time_module.time()
+                                waiting_for_response = True
+                                
+                                # Redraw to show user message
+                                console.clear()
+                                phase = load_chat_phase()
+                                display_chat(phase)
+                        except (KeyboardInterrupt, EOFError):
+                            _stop_boss_chat_agent()
+                            break
+                    
+                    # Ctrl+C - exit
+                    elif char_code == 3:
+                        _stop_boss_chat_agent()
+                        break
+                        
             except (KeyboardInterrupt, EOFError):
                 _stop_boss_chat_agent()
                 break
+                
+    finally:
+        # Always restore terminal settings
+        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
     
     return 'boss chat closed'
