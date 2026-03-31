@@ -1950,7 +1950,6 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
     tree = create_project_tree(src)
     project_root = tree['projectRoot']
 
-    boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
     existing_proto = read_protocol(project_root)
     assignment = build_boss_init_assignment(requirements, project_root, roles, src, existing_proto)
     plan = fallback_plan(requirements)
@@ -1959,6 +1958,7 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
     append_protocol(project_root, 'system', 'init-start', f"Quelle={src}\nRollen={roles}")
 
     if not no_agents:
+        boss = agent_from_cfg(cfg, 'boss', project_root=project_root)
         print(f'Boss-Agent ({boss.name}) analysiert Projekt... (kann 1-3 Minuten dauern)')
         try:
             boss_raw, parsed = run_boss_stage_with_policy(
