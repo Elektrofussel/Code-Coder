@@ -3641,12 +3641,33 @@ def _run_boss_chat_tui() -> str:
     last_input_sent = time.time()
     waiting_for_response = False
     
+    # Use a simpler approach: read line by line with input(), but poll for boss updates
+    import threading
+    import queue
+    
+    input_queue = queue.Queue()
+    should_exit = threading.Event()
+    
+    def input_reader():
+        """Read input in a separate thread."""
+        while not should_exit.is_set():
+            try:
+                # Read with timeout to allow checking should_exit
+                line = input()
+                input_queue.put(('input', line))
+            except EOFError:
+                input_queue.put(('exit', None))
+                break
+            except Exception as e:
+                input_queue.put(('error', str(e)))
+    
+    # Start input reader thread
+    input_thread = threading.Thread(target=input_reader, daemon=True)
+    input_thread.start()
+    
     try:
-        tty.setcbreak(sys.stdin.fileno())
-        
-        # Main loop with Live rendering
         with Live(build_content(buf, load_chat_phase(), waiting_for_response, last_input_sent), 
-                  console=console, refresh_per_second=10, screen=True) as live:
+                  console=console, refresh_per_second=4, screen=False) as live:
             
             while True:
                 # Check for new boss output
@@ -3668,31 +3689,19 @@ def _run_boss_chat_tui() -> str:
                     except Exception:
                         pass
                 
-                # Check for keypress (non-blocking)
-                # Use the actual file descriptor for select()
-                dr, _, _ = select.select([sys.stdin.fileno()], [], [], 0.05)
-                
-                if dr:
-                    # Read as bytes for UTF-8 handling
-                    byte_ch = sys.stdin.buffer.read(1)
-                    if not byte_ch:
-                        continue
+                # Check for user input from queue
+                try:
+                    msg_type, msg_data = input_queue.get(timeout=0.1)
                     
-                    ch_ord = byte_ch[0]
-                    
-                    if ch_ord == 27:  # ESC
-                        # Consume escape sequence
-                        dr, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
-                        if dr:
-                            next_ch = sys.stdin.buffer.read(1)
-                            if next_ch and next_ch[0] == 91:
-                                dr2, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
-                                if dr2:
-                                    sys.stdin.buffer.read(1)
+                    if msg_type == 'exit':
                         _stop_boss_chat_agent()
                         break
-                    
-                    elif ch_ord == 13 or ch_ord == 10:  # Enter (CR or LF)
+                    elif msg_type == 'input':
+                        if msg_data.strip().lower() in ('exit', 'quit', 'q'):
+                            _stop_boss_chat_agent()
+                            break
+                        # Process the input line
+                        buf = msg_data
                         if buf.strip():
                             append_boss_chat_history(project_root, 'User', buf)
                             history_lines.append(f'User: {buf}')
@@ -3700,51 +3709,14 @@ def _run_boss_chat_tui() -> str:
                             last_input_sent = time.time()
                             waiting_for_response = True
                             buf = ''
-                    
-                    elif ch_ord == 127 or ch_ord == 8:  # Backspace
-                        if buf:
-                            buf = buf[:-1]
-                    
-                    elif ch_ord == 3:  # Ctrl+C
-                        _stop_boss_chat_agent()
-                        break
-                    
-                    elif ch_ord >= 32:  # Any printable byte (start of UTF-8 sequence)
-                        # Collect all available bytes for paste/multi-byte UTF-8
-                        byte_buffer = bytearray([ch_ord])
-                        
-                        # Try to read more bytes immediately (for paste or UTF-8 continuation)
-                        while True:
-                            dr, _, _ = select.select([sys.stdin.fileno()], [], [], 0.01)
-                            if not dr:
-                                break
-                            more_byte = sys.stdin.buffer.read(1)
-                            if not more_byte:
-                                break
-                            more_ord = more_byte[0]
-                            
-                            # Stop on control characters
-                            if more_ord == 27:  # ESC
-                                break
-                            if more_ord == 13 or more_ord == 10:  # Enter (CR or LF)
-                                break
-                            if more_ord < 32 and more_ord not in (9,):  # Non-printable except tab
-                                continue
-                            
-                            byte_buffer.append(more_ord)
-                        
-                        # Decode bytes to string
-                        try:
-                            decoded = byte_buffer.decode('utf-8', errors='ignore')
-                            buf += decoded
-                        except Exception:
-                            pass
+                except queue.Empty:
+                    pass
                 
                 # Update display
                 live.update(build_content(buf, phase, waiting_for_response, last_input_sent))
                 
     finally:
-        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, old_settings)
+        should_exit.set()
 
     return 'boss chat closed'
 
