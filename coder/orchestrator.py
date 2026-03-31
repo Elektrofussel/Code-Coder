@@ -1558,7 +1558,7 @@ def write_control_files(project_root: Path, roles: dict, plan: str, requirements
     verifier_dir = project_root / 'Verifier'
 
     (coder_dir / 'AGENTS.md').write_text(
-        f"# AGENTS (Coder)\n\nBoss: {roles['boss']}\nCoder: {roles['coder']}\nVerifier: {roles['verifier']}\n\n"
+        f"# AGENTS (Coder)\n\nBoss: {roles.get('boss', 'N/A')}\nCoder: {roles.get('coder', 'N/A')}\nVerifier: {roles.get('verifier', 'N/A')}\n\n"
         f"Arbeitsverzeichnis für Coder: {project_root}\nIn diesem Ordner nur Steuerung/Anweisungen.\n",
         encoding='utf-8'
     )
@@ -1951,9 +1951,12 @@ def init_project(project_file: str, no_agents: bool = False, live: bool = True) 
     project_root = tree['projectRoot']
 
     existing_proto = read_protocol(project_root)
-    assignment = build_boss_init_assignment(requirements, project_root, roles, src, existing_proto)
     plan = fallback_plan(requirements)
     boss_raw = ''
+    assignment = ''
+
+    if not no_agents:
+        assignment = build_boss_init_assignment(requirements, project_root, roles, src, existing_proto)
 
     append_protocol(project_root, 'system', 'init-start', f"Quelle={src}\nRollen={roles}")
 
