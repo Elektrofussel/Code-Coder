@@ -3672,21 +3672,26 @@ def _run_boss_chat_tui() -> str:
                 dr, _, _ = select.select([sys.stdin], [], [], 0.05)
                 
                 if dr:
-                    ch = sys.stdin.read(1)
+                    # Read as bytes for UTF-8 handling
+                    byte_ch = sys.stdin.buffer.read(1)
+                    if not byte_ch:
+                        continue
                     
-                    if ord(ch) == 27:  # ESC
+                    ch_ord = byte_ch[0]
+                    
+                    if ch_ord == 27:  # ESC
                         # Consume escape sequence
                         dr, _, _ = select.select([sys.stdin], [], [], 0.01)
                         if dr:
-                            next_ch = sys.stdin.read(1)
-                            if ord(next_ch) == 91:
+                            next_ch = sys.stdin.buffer.read(1)
+                            if next_ch and next_ch[0] == 91:
                                 dr2, _, _ = select.select([sys.stdin], [], [], 0.01)
                                 if dr2:
-                                    sys.stdin.read(1)
+                                    sys.stdin.buffer.read(1)
                         _stop_boss_chat_agent()
                         break
                     
-                    elif ord(ch) == 13:  # Enter
+                    elif ch_ord == 13:  # Enter
                         if buf.strip():
                             append_boss_chat_history(project_root, 'User', buf)
                             history_lines.append(f'User: {buf}')
@@ -3695,31 +3700,44 @@ def _run_boss_chat_tui() -> str:
                             waiting_for_response = True
                             buf = ''
                     
-                    elif ord(ch) == 127 or ord(ch) == 8:  # Backspace
+                    elif ch_ord == 127 or ch_ord == 8:  # Backspace
                         if buf:
                             buf = buf[:-1]
                     
-                    elif ord(ch) == 3:  # Ctrl+C
+                    elif ch_ord == 3:  # Ctrl+C
                         _stop_boss_chat_agent()
                         break
                     
-                    elif ord(ch) >= 32:  # Any printable character (including paste)
-                        # Read all available characters (for paste support)
-                        buf += ch
-                        # Try to read more characters if available (paste operation)
+                    elif ch_ord >= 32:  # Any printable byte (start of UTF-8 sequence)
+                        # Collect all available bytes for paste/multi-byte UTF-8
+                        byte_buffer = bytearray([ch_ord])
+                        
+                        # Try to read more bytes immediately (for paste or UTF-8 continuation)
                         while True:
                             dr, _, _ = select.select([sys.stdin], [], [], 0.01)
                             if not dr:
                                 break
-                            more_ch = sys.stdin.read(1)
-                            if not more_ch:
+                            more_byte = sys.stdin.buffer.read(1)
+                            if not more_byte:
                                 break
-                            if ord(more_ch) == 27:  # ESC during paste - stop
+                            more_ord = more_byte[0]
+                            
+                            # Stop on control characters
+                            if more_ord == 27:  # ESC
                                 break
-                            if ord(more_ch) >= 32 or ord(more_ch) == 9:  # Printable or tab
-                                buf += more_ch
-                            elif ord(more_ch) == 13:  # Enter during paste
+                            if more_ord == 13:  # Enter
                                 break
+                            if more_ord < 32 and more_ord not in (9,):  # Non-printable except tab
+                                continue
+                            
+                            byte_buffer.append(more_ord)
+                        
+                        # Decode bytes to string
+                        try:
+                            decoded = byte_buffer.decode('utf-8', errors='ignore')
+                            buf += decoded
+                        except Exception:
+                            pass
                 
                 # Update display
                 live.update(build_content(buf, phase, waiting_for_response, last_input_sent))
