@@ -4027,8 +4027,7 @@ def _stop_boss_chat_agent() -> None:
     if _boss_chat_agent_project_root:
         try:
             shutdown_file = _boss_chat_agent_project_root / '.coder' / 'boss_chat_shutdown'
-            if shutdown_file.exists():
-                shutdown_file.write_text('shutdown', encoding='utf-8')
+            shutdown_file.write_text('shutdown', encoding='utf-8')
         except Exception:
             pass
     _boss_chat_agent_thread = None

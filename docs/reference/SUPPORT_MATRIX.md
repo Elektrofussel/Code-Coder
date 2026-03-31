@@ -1,6 +1,6 @@
 # Support-Matrix
 
-Diese Matrix definiert, welche Rollen-Kombinationen fuer `Code-Coder v2.0.0` offiziell gestuetzt sind.
+Diese Matrix definiert, welche Rollen-Kombinationen fuer `Code-Coder v2.5.0` offiziell gestuetzt sind.
 
 ## Status-Stufen
 

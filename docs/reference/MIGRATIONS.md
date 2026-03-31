@@ -1,6 +1,6 @@
 # Migrationen
 
-`Code-Coder` fuehrt seit v1.0.0 eine formalisierte Versions- und Migrationslogik fuer Config und Runtime-State ein. Ab v2.0.0 kommen zusaetzlich die Control Center Daten unter `~/.coder/control_center/` hinzu.
+`Code-Coder` fuehrt seit v1.0.0 eine formalisierte Versions- und Migrationslogik fuer Config und Runtime-State ein. Ab v2.0.0 kommen zusaetzlich die Control Center Daten unter `~/.coder/control_center/` hinzu. Ab v2.5.0 kommen Boss-Chat-State-Dateien unter `{project_root}/.coder/` hinzu.
 
 ## Versionsfelder
 

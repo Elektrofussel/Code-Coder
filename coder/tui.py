@@ -3511,7 +3511,11 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
 
             # Ask if should activate as new workspace
             if _yes_live(live, fd, old, 'Als aktuellen Workspace aktivieren?'):
-                print(f'Workspace aktiviert: {restore_dir / workspace.name}')
+                activated_path = restore_dir / workspace.name
+                cfg = load_cfg()
+                cfg['lastProjectRoot'] = str(activated_path)
+                save_cfg(cfg)
+                print(f'Workspace aktiviert: {activated_path}')
             else:
                 print('Workspace wurde wiederhergestellt aber nicht aktiviert.')
         else:
@@ -3627,9 +3631,13 @@ def _run_boss_chat_tui() -> str:
             ch = sys.stdin.read(1)
 
             if ord(ch) == 27:  # ESC
-                # Signal boss_chat subprocess to shut down
-                from .orchestrator import _stop_boss_chat_agent
-                _stop_boss_chat_agent()
+                # Signal boss_chat subprocess to shut down by writing shutdown file directly
+                # (boss-chat runs as a subprocess, so globals in _stop_boss_chat_agent are not set)
+                try:
+                    shutdown_file = project_root / '.coder' / 'boss_chat_shutdown'
+                    shutdown_file.write_text('shutdown', encoding='utf-8')
+                except Exception:
+                    pass
                 break
             elif ord(ch) == 13:  # Enter
                 if buf.strip():

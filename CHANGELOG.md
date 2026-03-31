@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.5.0
+- **Boss Chat:** Neue `boss-chat`-Architektur mit Subprocess + TUI-Chat-Interface; Boss-Agent kommuniziert ueber `.coder/boss_chat_in/out`; Chat-History in `.coder/boss_chat_history`
+- **Boss Chat Shutdown-Fix:** ESC in Boss-Chat-TUI schreibt Shutdown-Signal direkt auf `project_root/.coder/boss_chat_shutdown`, auch bei Subprocess-Betrieb (globals nicht gesetzt im TUI-Prozess)
+- **Workspace Restore Aktivierung:** `_workspace_restore()` persistiert `lastProjectRoot` in der Config wenn Nutzer Aktivierung bestaetigt (vorher: nur Print-Meldung, kein Config-Update)
+- **_stop_boss_chat_agent Robustheit:** Shutdown-Datei wird immer geschrieben (neu erstellt falls noetig), nicht nur wenn sie bereits existiert
+
 ## v2.4.0
 - **Final Hardening:** Secret-Verschluesselung mit Fernet (AES), Credential-Validierung gegen Provider APIs, strict Setup-Modus als Default
 - **RoutingEngine SystemMode-Gate:** RoutingEngine prueft SystemMode bevor sie Agenten auswaehlt; nur READY Mode erlaubt Routing
