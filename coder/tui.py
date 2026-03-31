@@ -3333,20 +3333,13 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
         print('=' * 60)
 
         # First confirmation - Coder working files
-        _pause_live(live, fd, old)
-        try:
-            if not _yes_live(live, fd, old, 'Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
-                print('Abgebrochen.')
-                return
-        finally:
-            _resume_live(live, fd)
+        if not _yes_live(live, fd, old, 'Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
+            print('Abgebrochen.')
+            _wait_return_live(live, fd, old)
+            return
 
         # Second confirmation - Projekt files
-        _pause_live(live, fd, old)
-        try:
-            delete_projekt = _yes_live(live, fd, old, 'Auch Projekt-Plan.md und Projekt.md loeschen?')
-        finally:
-            _resume_live(live, fd)
+        delete_projekt = _yes_live(live, fd, old, 'Auch Projekt-Plan.md und Projekt.md loeschen?')
 
         print('\nWARNUNG: Diese Operation kann NICHT rueckgaengig gemacht werden!')
         print('Die folgenden Verzeichnisse/Dateien werden geloescht:')
@@ -3357,13 +3350,10 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> None:
             print('  - Projekt-Plan.md')
             print('  - Projekt.md')
 
-        _pause_live(live, fd, old)
-        try:
-            if not _yes_live(live, fd, old, 'Wirklich fortfahren?', default=False):
-                print('Abgebrochen.')
-                return
-        finally:
-            _resume_live(live, fd)
+        if not _yes_live(live, fd, old, 'Wirklich fortfahren?', default=False):
+            print('Abgebrochen.')
+            _wait_return_live(live, fd, old)
+            return
 
         # Perform deletion
         import shutil
@@ -3426,14 +3416,11 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> None:
             return
 
         # Confirm
-        _pause_live(live, fd, old)
-        try:
-            print(f'\nBackup wird erstellt unter: {backup_path}/workspace_*.tar.gz')
-            if not _yes_live(live, fd, old, 'Backup erstellen?'):
-                print('Abgebrochen.')
-                return
-        finally:
-            _resume_live(live, fd)
+        print(f'\nBackup wird erstellt unter: {backup_path}/workspace_*.tar.gz')
+        if not _yes_live(live, fd, old, 'Backup erstellen?'):
+            print('Abgebrochen.')
+            _wait_return_live(live, fd, old)
+            return
 
         # Create backup
         import subprocess
@@ -3489,14 +3476,11 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
             return
 
         # Confirm restore
-        _pause_live(live, fd, old)
-        try:
-            print(f'\nBackup: {backup_file}')
-            if not _yes_live(live, fd, old, 'Wiederherstellen?'):
-                print('Abgebrochen.')
-                return
-        finally:
-            _resume_live(live, fd)
+        print(f'\nBackup: {backup_file}')
+        if not _yes_live(live, fd, old, 'Wiederherstellen?'):
+            print('Abgebrochen.')
+            _wait_return_live(live, fd, old)
+            return
 
         # Extract backup
         import subprocess
@@ -3515,18 +3499,14 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> None:
             print(f'\nBackup erfolgreich wiederhergestellt: {restore_dir / workspace.name}')
 
             # Ask if should activate as new workspace
-            _pause_live(live, fd, old)
-            try:
-                if _yes_live(live, fd, old, 'Als aktuellen Workspace aktivieren?'):
-                    activated_path = restore_dir / workspace.name
-                    cfg = load_cfg()
-                    cfg['lastProjectRoot'] = str(activated_path)
-                    save_cfg(cfg)
-                    print(f'Workspace aktiviert: {activated_path}')
-                else:
-                    print('Workspace wurde wiederhergestellt aber nicht aktiviert.')
-            finally:
-                _resume_live(live, fd)
+            if _yes_live(live, fd, old, 'Als aktuellen Workspace aktivieren?'):
+                activated_path = restore_dir / workspace.name
+                cfg = load_cfg()
+                cfg['lastProjectRoot'] = str(activated_path)
+                save_cfg(cfg)
+                print(f'Workspace aktiviert: {activated_path}')
+            else:
+                print('Workspace wurde wiederhergestellt aber nicht aktiviert.')
         else:
             print(f'\nWiederherstellung fehlgeschlagen: {result.stderr}')
 
