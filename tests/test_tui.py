@@ -21,6 +21,7 @@ from coder.tui import (
     _humanize_protocol,
     _humanize_verifier,
     _mask_token,
+    _parse_boss_chat_history_line,
     _parse_code_run_args,
     _parse_palette_command,
     _pipeline_snapshot,
@@ -107,6 +108,13 @@ class TuiHelpersTest(unittest.TestCase):
             _parse_code_run_args('2 parallel max-parallel=3 workers=codex,zai'),
             (2, 'off', True, 3, 'codex,zai', False),
         )
+
+    def test_parse_boss_chat_history_line_supports_timestamp_prefix(self) -> None:
+        self.assertEqual(
+            _parse_boss_chat_history_line('[2026-04-01 12:00:00] Boss: Hallo Welt'),
+            ('Boss', 'Hallo Welt'),
+        )
+        self.assertEqual(_parse_boss_chat_history_line('User: Cursor-Test'), ('User', 'Cursor-Test'))
 
     def test_parse_code_run_args_understands_dry_run(self) -> None:
         self.assertEqual(_parse_code_run_args('2 dry-run'), (2, 'off', False, 0, '', True))

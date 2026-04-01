@@ -1538,6 +1538,112 @@ def _prompt_line(live: Any, fd: int, old: list[Any], prompt: str, default: str =
     return value or default
 
 
+def _parse_boss_chat_history_line(line: str) -> tuple[str, str] | None:
+    text = line.strip()
+    if not text:
+        return None
+    match = re.match(r'^\[(?P<ts>[^\]]+)\]\s*(?P<role>User|Boss):\s*(?P<msg>.*)$', text)
+    if match:
+        return (match.group('role'), match.group('msg'))
+    match = re.match(r'^(?P<role>User|Boss):\s*(?P<msg>.*)$', text)
+    if match:
+        return (match.group('role'), match.group('msg'))
+    return ('', text)
+
+
+def _prompt_boss_chat_input(prompt: str = '> ') -> str:
+    """Read one editable line with left/right arrows, delete and ESC cancel."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return input(prompt)
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    buffer: list[str] = []
+    cursor = 0
+
+    def read_utf8_char(first: bytes) -> str:
+        need = 1
+        lead = first[0]
+        if lead & 0b11110000 == 0b11110000:
+            need = 4
+        elif lead & 0b11100000 == 0b11100000:
+            need = 3
+        elif lead & 0b11000000 == 0b11000000:
+            need = 2
+        data = bytearray(first)
+        while len(data) < need:
+            chunk = os.read(fd, 1)
+            if not chunk:
+                break
+            data.extend(chunk)
+        return bytes(data).decode('utf-8', errors='ignore')
+
+    def redraw() -> None:
+        text = ''.join(buffer)
+        sys.stdout.write('\r\033[2K' + prompt + text)
+        tail = len(text) - cursor
+        if tail > 0:
+            sys.stdout.write(f'\033[{tail}D')
+        sys.stdout.flush()
+
+    try:
+        tty.setraw(fd)
+        redraw()
+        while True:
+            data = os.read(fd, 1)
+            if not data:
+                sys.stdout.write('\n')
+                sys.stdout.flush()
+                return ''.join(buffer)
+
+            ch = read_utf8_char(data)
+            if ch in ('\r', '\n'):
+                sys.stdout.write('\n')
+                sys.stdout.flush()
+                return ''.join(buffer)
+            if ch == '\x03':
+                raise KeyboardInterrupt
+            if ch == '\x04':
+                raise EOFError
+            if ch == '\x1b':
+                ready, _, _ = select.select([fd], [], [], 0.05)
+                if not ready:
+                    raise KeyboardInterrupt
+                seq1 = os.read(fd, 1).decode('utf-8', errors='ignore')
+                if seq1 != '[':
+                    raise KeyboardInterrupt
+                ready, _, _ = select.select([fd], [], [], 0.05)
+                if not ready:
+                    raise KeyboardInterrupt
+                seq2 = os.read(fd, 1).decode('utf-8', errors='ignore')
+                if seq2 == 'D' and cursor > 0:
+                    cursor -= 1
+                elif seq2 == 'C' and cursor < len(buffer):
+                    cursor += 1
+                elif seq2 == 'H':
+                    cursor = 0
+                elif seq2 == 'F':
+                    cursor = len(buffer)
+                elif seq2 == '3':
+                    seq3 = os.read(fd, 1).decode('utf-8', errors='ignore')
+                    if seq3 == '~' and cursor < len(buffer):
+                        del buffer[cursor]
+                redraw()
+                continue
+            if ch in ('\x08', '\x7f'):
+                if cursor > 0:
+                    del buffer[cursor - 1]
+                    cursor -= 1
+                    redraw()
+                continue
+            if ch.isprintable():
+                buffer.insert(cursor, ch)
+                cursor += 1
+                redraw()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def _run_interactive(live: Any, fd: int, old: list[Any], cmd: list[str], cwd: Path | None = None, title: str = '', pause_after: bool = True) -> tuple[str, int]:
     _pause_live(live, fd, old)
     rc = 1
@@ -3501,12 +3607,8 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
 
 
 def _run_boss_chat_tui() -> str:
-    """Run the boss chat TUI - simple, clean, no-flash interface.
-    
-    Simple turn-based approach: display chat, then wait for input.
-    Type 'exit' or Ctrl+C to return to main TUI.
-    """
-    from .orchestrator import write_boss_chat_in, read_boss_chat_out, append_boss_chat_history, _stop_boss_chat_agent
+    """Run the boss chat TUI with stable redraws and editable prompt input."""
+    from .orchestrator import write_boss_chat_in, _stop_boss_chat_agent
     from rich.console import Console
     from rich.text import Text
     from rich.panel import Panel
@@ -3533,13 +3635,18 @@ def _run_boss_chat_tui() -> str:
     term_width = shutil.get_terminal_size().columns
     content_width = min(term_width - 4, 100)
 
-    # Load history
-    history_lines = []
-    if history_file.exists():
+    def load_history() -> list[tuple[str, str]]:
+        if not history_file.exists():
+            return []
+        entries: list[tuple[str, str]] = []
         try:
-            history_lines = history_file.read_text(encoding='utf-8', errors='ignore').strip().splitlines()
+            for line in history_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+                parsed = _parse_boss_chat_history_line(line)
+                if parsed is not None:
+                    entries.append(parsed)
         except Exception:
-            pass
+            return []
+        return entries
 
     def load_chat_phase() -> str:
         if state_file.exists():
@@ -3575,100 +3682,102 @@ def _run_boss_chat_tui() -> str:
             lines.append(Text(current, style=style))
         return lines or [Text(prefix, style=style)]
 
-    def build_panel(phase: str) -> Panel:
+    def build_panel(phase: str, entries: list[tuple[str, str]], waiting: bool = False, status: str = '') -> Panel:
         lines = []
         header = f'BOSS CHAT  |  Phase: {phase_names.get(phase, phase)}  |  Workspace: {project_root.name}'
         lines.append(Text(header, style='bold white on blue'))
         lines.append(Text('─' * (content_width - 4), style='dim blue'))
-        
-        for hl in history_lines[-35:]:
-            if hl.startswith('User:'):
-                lines.extend(format_lines(hl[5:].strip(), 'You: ', 'bold cyan', content_width - 4))
-            elif hl.startswith('Boss:'):
-                lines.extend(format_lines(hl[5:].strip(), 'Boss: ', 'green', content_width - 4))
+
+        for role, message in entries[-35:]:
+            if role == 'User':
+                lines.extend(format_lines(message, 'You: ', 'bold cyan', content_width - 4))
+            elif role == 'Boss':
+                lines.extend(format_lines(message, 'Boss: ', 'green', content_width - 4))
             else:
-                lines.append(Text(hl, style='dim'))
-        
+                lines.append(Text(message, style='dim'))
+
         lines.append(Text('─' * (content_width - 4), style='dim blue'))
-        
+
+        if status:
+            lines.append(Text(status, style='yellow'))
+        elif waiting:
+            lines.append(Text('Boss denkt nach...', style='dim italic'))
+
         if phase in ['initial', 'requirements']:
-            hint = '💡 Beschreibe dein Projekt (oder "exit" zum Beenden)'
+            hint = 'Beschreibe dein Projekt (oder "exit" zum Beenden, ESC zum Schliessen)'
         elif phase == 'ready':
-            hint = '💡 Tippe "ja" zum Starten oder "exit" zum Beenden'
+            hint = 'Tippe "ja" zum Starten (oder "exit", ESC zum Schliessen)'
         else:
-            hint = '💡 Tippe deine Nachricht (oder "exit" zum Beenden)'
+            hint = 'Tippe deine Nachricht (oder "exit", ESC zum Schliessen)'
         lines.append(Text(hint, style='dim italic'))
-        
+
         return Panel(Text('\n').join(lines), title='Boss Chat', border_style='bright_blue')
 
-    # Show initial chat
-    console.clear()
-    console.print(build_panel(load_chat_phase()))
-    
-    last_out_mtime = 0.0
-    first_display = True
-    
+    history_entries = load_history()
+    last_out_mtime = chat_out_file.stat().st_mtime if chat_out_file.exists() else 0.0
+    last_history_mtime = history_file.stat().st_mtime if history_file.exists() else 0.0
+
+    def redraw(entries: list[tuple[str, str]], waiting: bool = False, status: str = '') -> None:
+        console.clear(home=True)
+        console.print(build_panel(load_chat_phase(), entries, waiting=waiting, status=status))
+
+    redraw(history_entries)
+
     try:
         while True:
-            # Show prompt
-            if not first_display:
-                console.print()  # Empty line before prompt
-            first_display = False
-            
             try:
-                user_input = console.input('[cyan bold]> [/cyan bold]')
+                user_input = _prompt_boss_chat_input('> ')
             except (KeyboardInterrupt, EOFError):
                 _stop_boss_chat_agent()
                 break
-            
-            # Check exit
+
             if user_input.strip().lower() in ('exit', 'quit', 'q', 'leave'):
                 _stop_boss_chat_agent()
                 break
-            
-            # Send message
+
             if user_input.strip():
-                append_boss_chat_history(project_root, 'User', user_input)
-                history_lines.append(f'User: {user_input}')
+                history_entries.append(('User', user_input))
                 write_boss_chat_in(project_root, user_input)
-            
-            # Wait for boss response (with timeout to show thinking)
-            console.print('[dim italic]⏳ Boss denkt nach...[/dim italic]')
-            
+
+            redraw(history_entries, waiting=True)
+
             max_wait = 120  # 2 minutes max
             waited = 0
             got_response = False
-            
+
             while waited < max_wait:
                 time_module.sleep(0.5)
                 waited += 0.5
-                
-                # Check for boss output
+
                 if chat_out_file.exists():
                     try:
                         current_mtime = chat_out_file.stat().st_mtime
                         if current_mtime != last_out_mtime:
                             last_out_mtime = current_mtime
-                            new_out = chat_out_file.read_text(encoding='utf-8', errors='ignore').strip()
-                            if new_out:
-                                for line in new_out.splitlines():
-                                    if line.strip():
-                                        append_boss_chat_history(project_root, 'Boss', line)
-                                        history_lines.append(f'Boss: {line}')
-                                chat_out_file.write_text('', encoding='utf-8')
+                            history_entries = load_history()
+                            if history_file.exists():
+                                last_history_mtime = history_file.stat().st_mtime
+                            if history_entries:
                                 got_response = True
                                 break
                     except Exception:
                         pass
-            
-            # Redraw with response (or timeout)
-            console.clear()
-            console.print(build_panel(load_chat_phase()))
-            
+
+                if history_file.exists():
+                    try:
+                        current_history_mtime = history_file.stat().st_mtime
+                        if current_history_mtime != last_history_mtime:
+                            last_history_mtime = current_history_mtime
+                            history_entries = load_history()
+                    except Exception:
+                        pass
+
+            redraw(history_entries)
+
             if not got_response and waited >= max_wait:
-                console.print('[yellow]⚠ Keine Antwort vom Boss (Timeout)[/yellow]')
-                
+                redraw(history_entries, status='Keine Antwort vom Boss (Timeout)')
+
     except KeyboardInterrupt:
         _stop_boss_chat_agent()
-    
+
     return 'boss chat closed'

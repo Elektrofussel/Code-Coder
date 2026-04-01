@@ -10,6 +10,7 @@ from coder.orchestrator import (
     apply_structured_coder_changes,
     _extract_focus_paths,
     agent_from_name,
+    append_boss_chat_history,
     append_protocol,
     bash_completion_script,
     boss_recovery_policy,
@@ -72,6 +73,7 @@ from coder.orchestrator import (
     normalize_stage_payload,
     watchdog_snapshot,
     workspace_snapshot_text,
+    boss_chat,
     global_warmup_dir,
     workspace_warmup_dir,
 )
@@ -79,6 +81,37 @@ from coder.adapters import AgentSpec
 
 
 class OrchestratorHelpersTest(TestCase):
+    def test_append_boss_chat_history_writes_prefixed_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+
+            append_boss_chat_history(root, 'Boss', 'Hallo\nWelt')
+
+            history = (coder_dir / 'boss_chat_history.md').read_text(encoding='utf-8')
+
+        self.assertIn('Boss: Hallo', history)
+        self.assertIn('Boss: Welt', history)
+
+    @patch('coder.orchestrator._start_boss_chat_agent')
+    @patch('coder.orchestrator._stop_boss_chat_agent')
+    @patch('coder.orchestrator.load_cfg')
+    def test_boss_chat_returns_when_existing_pid_is_alive(self, load_cfg_mock, stop_mock, start_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+            (coder_dir / 'boss_chat.pid').write_text('12345', encoding='utf-8')
+            load_cfg_mock.return_value = {'roles': {}}
+
+            with patch('coder.orchestrator.os.kill') as kill_mock:
+                boss_chat(root)
+
+        kill_mock.assert_called_once_with(12345, 0)
+        start_mock.assert_not_called()
+        stop_mock.assert_not_called()
+
     @patch('coder.orchestrator.os.geteuid', return_value=0)
     def test_agent_from_name_sets_root_claude_autonomy_defaults_for_boss(self, geteuid_mock) -> None:
         with tempfile.TemporaryDirectory() as tmp:

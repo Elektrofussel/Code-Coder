@@ -3302,25 +3302,25 @@ def boss_chat(project_root: Path | None = None) -> None:
     has_projekt_md = projekt_md_path.exists()
     has_plan = plan_path.exists()
 
-    # Initialize chat state
     state_file = coder_dir / 'boss_chat_state.json'
-    chat_state = {
-        'phase': 'initial',
-        'collected_requirements': {},
-        'proposed_structure': None,
-        'work_packages': [],
-        'user_confirmed': False,
-        'message_count': 0,
-        'has_projekt_md': has_projekt_md,
-        'has_plan': has_plan
-    }
-    state_file.write_text(json.dumps(chat_state, indent=2, ensure_ascii=False), encoding='utf-8')
-
-    # Write initial empty input file
     chat_in = coder_dir / BOSS_CHAT_IN_FILE
     chat_out = coder_dir / BOSS_CHAT_OUT_FILE
     chat_cmds = coder_dir / BOSS_CMDS_FILE
     chat_history = coder_dir / BOSS_CHAT_HISTORY_FILE
+    shutdown_file = coder_dir / 'boss_chat_shutdown'
+    pid_file = coder_dir / 'boss_chat.pid'
+
+    if pid_file.exists():
+        try:
+            existing_pid = int(pid_file.read_text(encoding='utf-8', errors='ignore').strip())
+            os.kill(existing_pid, 0)
+            print(f'BOSS-CHAT laeuft bereits (PID {existing_pid}) fuer {project_root}')
+            return
+        except Exception:
+            try:
+                pid_file.unlink()
+            except Exception:
+                pass
 
     if not chat_in.exists():
         chat_in.write_text('', encoding='utf-8')
@@ -3328,6 +3328,10 @@ def boss_chat(project_root: Path | None = None) -> None:
         chat_out.write_text('', encoding='utf-8')
     if not chat_cmds.exists():
         chat_cmds.write_text('', encoding='utf-8')
+    if shutdown_file.exists():
+        shutdown_file.unlink()
+
+    pid_file.write_text(str(os.getpid()), encoding='utf-8')
 
     # Generate initial greeting message
     if has_projekt_md:
@@ -3393,16 +3397,22 @@ Oder sag einfach: "Ich möchte eine [Web-App/API/Tool] die [Funktion]"
 
 Ich stelle dann Rückfragen, bis alles klar ist. 🚀"""
 
-    # Write initial message to output and history
-    chat_out.write_text(initial_message + '\n', encoding='utf-8')
+    if not state_file.exists():
+        chat_state = {
+            'phase': 'initial',
+            'collected_requirements': {},
+            'proposed_structure': None,
+            'work_packages': [],
+            'user_confirmed': False,
+            'message_count': 0,
+            'has_projekt_md': has_projekt_md,
+            'has_plan': has_plan
+        }
+        state_file.write_text(json.dumps(chat_state, indent=2, ensure_ascii=False), encoding='utf-8')
 
-    # Add to history with timestamp
-    from datetime import datetime
-    timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    chat_history.write_text(
-        f"[{timestamp}] Boss: {initial_message[:200]}...\n",
-        encoding='utf-8'
-    )
+    if not chat_history.exists() or not chat_history.read_text(encoding='utf-8', errors='ignore').strip():
+        append_boss_chat_history(project_root, 'Boss', initial_message)
+        chat_out.write_text(initial_message + '\n', encoding='utf-8')
 
     # Start the background polling agent
     _start_boss_chat_agent(project_root, cfg, roles)
@@ -3421,7 +3431,6 @@ Ich stelle dann Rückfragen, bis alles klar ist. 🚀"""
     print("=" * 60)
 
     # Keep alive - wait for shutdown signal
-    shutdown_file = coder_dir / 'boss_chat_shutdown'
     shutdown_file.write_text('', encoding='utf-8')  # Create empty file
     try:
         while True:
@@ -3437,6 +3446,11 @@ Ich stelle dann Rückfragen, bis alles klar ist. 🚀"""
         _stop_boss_chat_agent()
         if shutdown_file.exists():
             shutdown_file.unlink()
+        if pid_file.exists():
+            try:
+                pid_file.unlink()
+            except Exception:
+                pass
 
 
 def open_boss_chat_session(cfg: dict, project_root: Path, roles: dict, system_prompt: str, chat_in: Path, chat_out: Path) -> None:
@@ -3586,11 +3600,12 @@ def append_boss_chat_history(project_root: Path, role: str, message: str) -> Non
     """Append a message to the persistent chat history."""
     history_file = project_root / '.coder' / BOSS_CHAT_HISTORY_FILE
     timestamp = __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    existing = history_file.read_text(encoding='utf-8', errors='ignore') if history_file.exists() else ''
-    history_file.write_text(
-        existing + f"\n[{timestamp}] {role}: {message}\n",
-        encoding='utf-8'
-    )
+    lines = [line.rstrip() for line in message.splitlines() if line.strip()]
+    if not lines:
+        return
+    with history_file.open('a', encoding='utf-8') as handle:
+        for line in lines:
+            handle.write(f'[{timestamp}] {role}: {line}\n')
 
 
 def _build_boss_chat_context(project_root: Path, roles: dict) -> str:
@@ -4298,5 +4313,4 @@ def main() -> None:
 
 if __name__ == '__main__':
     main()
-
 
