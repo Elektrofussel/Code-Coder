@@ -3716,10 +3716,82 @@ def _run_boss_chat_tui() -> str:
     history_entries = load_history()
     last_out_mtime = chat_out_file.stat().st_mtime if chat_out_file.exists() else 0.0
     last_history_mtime = history_file.stat().st_mtime if history_file.exists() else 0.0
+    chat_cmds = coder_dir / 'boss_commands.md'
+    last_cmds_mtime = chat_cmds.stat().st_mtime if chat_cmds.exists() else 0.0
 
     def redraw(entries: list[tuple[str, str]], waiting: bool = False, status: str = '') -> None:
         console.clear(home=True)
         console.print(build_panel(load_chat_phase(), entries, waiting=waiting, status=status))
+
+    def parse_boss_command(text: str) -> dict | None:
+        """Parse /run, /parallel commands from text."""
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith('/run ') or line == '/run':
+                parts = line.split()
+                loops = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 3
+                return {'cmd': 'run', 'loops': loops}
+            elif line.startswith('/parallel ') or line == '/parallel':
+                parts = line.split()
+                max_p = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 2
+                workers = parts[2] if len(parts) > 2 else ''
+                return {'cmd': 'parallel', 'max': max_p, 'workers': workers}
+        return None
+
+    def check_and_execute_command() -> tuple[bool, str]:
+        """Check for boss commands and execute them. Returns (executed, status_message)."""
+        nonlocal last_cmds_mtime
+        if not chat_cmds.exists():
+            return False, ''
+        try:
+            current_mtime = chat_cmds.stat().st_mtime
+            if current_mtime == last_cmds_mtime:
+                return False, ''
+            last_cmds_mtime = current_mtime
+            content = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
+            if not content:
+                return False, ''
+            # Clear command file after reading
+            chat_cmds.write_text('', encoding='utf-8')
+            
+            # Parse first command
+            lines = content.splitlines()
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split()
+                cmd = parts[0].lower()
+                
+                if cmd == '/run':
+                    loops = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 3
+                    # Start the run
+                    status_msg, _ = _start_code_run(
+                        max_loops=loops,
+                        warmup_mode='off',
+                        parallel_enabled=False
+                    )
+                    return True, f'Run gestartet ({loops} loops): {status_msg}'
+                
+                elif cmd == '/parallel':
+                    max_p = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 2
+                    workers = parts[2] if len(parts) > 2 else ''
+                    # Start parallel run
+                    status_msg, _ = _start_code_run(
+                        max_loops=max_p,
+                        warmup_mode='off',
+                        parallel_enabled=True,
+                        max_parallel=max_p,
+                        workers=workers
+                    )
+                    return True, f'Parallel-Run gestartet ({max_p} workers{workers and f": {workers}"}): {status_msg}'
+                
+                elif cmd == '/stop':
+                    _stop_boss_chat_agent()
+                    return True, 'Stop signalisiert'
+        except Exception as e:
+            return False, f'Fehler bei Kommando-Ausführung: {e}'
+        return False, ''
 
     redraw(history_entries)
 
@@ -3744,10 +3816,18 @@ def _run_boss_chat_tui() -> str:
             max_wait = 120  # 2 minutes max
             waited = 0
             got_response = False
+            command_executed = False
 
             while waited < max_wait:
                 time_module.sleep(0.5)
                 waited += 0.5
+
+                # Check for boss commands (for execution)
+                cmd_executed, cmd_status = check_and_execute_command()
+                if cmd_executed:
+                    command_executed = True
+                    redraw(history_entries, status=cmd_status)
+                    break
 
                 if chat_out_file.exists():
                     try:
@@ -3772,10 +3852,10 @@ def _run_boss_chat_tui() -> str:
                     except Exception:
                         pass
 
-            redraw(history_entries)
-
-            if not got_response and waited >= max_wait:
-                redraw(history_entries, status='Keine Antwort vom Boss (Timeout)')
+            if not command_executed:
+                redraw(history_entries)
+                if not got_response and waited >= max_wait:
+                    redraw(history_entries, status='Keine Antwort vom Boss (Timeout)')
 
     except KeyboardInterrupt:
         _stop_boss_chat_agent()
