@@ -10,8 +10,38 @@ import subprocess
 import time
 import shutil
 import re
+import signal
 from pathlib import Path
 from datetime import datetime
+
+# Terminal state for signal handlers (BUG-002 fix)
+_tui_terminal_fd: int | None = None
+_tui_terminal_old_settings: Any = None
+
+
+def _tui_signal_handler(signum: int, frame: Any) -> None:
+    """Restore terminal settings on signal (SIGTSTP, SIGTERM, etc)."""
+    global _tui_terminal_fd, _tui_terminal_old_settings
+    if _tui_terminal_fd is not None and _tui_terminal_old_settings is not None:
+        try:
+            termios.tcsetattr(_tui_terminal_fd, termios.TCSADRAIN, _tui_terminal_old_settings)
+        except Exception:
+            pass
+    # Re-raise default behavior
+    if signum == signal.SIGTSTP:
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTSTP)
+    elif signum == signal.SIGTERM:
+        sys.exit(143)  # 128 + SIGTERM(15)
+
+
+def _register_tui_signal_handlers(fd: int, old_settings: Any) -> None:
+    """Register signal handlers to restore terminal on interrupt."""
+    global _tui_terminal_fd, _tui_terminal_old_settings
+    _tui_terminal_fd = fd
+    _tui_terminal_old_settings = old_settings
+    signal.signal(signal.SIGTSTP, _tui_signal_handler)
+    signal.signal(signal.SIGTERM, _tui_signal_handler)
 
 from .benchmark import benchmark_status_for_doctor
 from .config import get_state, load_cfg, save_cfg
@@ -1593,6 +1623,8 @@ def _prompt_boss_chat_input(prompt: str = '> ') -> str:
         sys.stdout.flush()
 
     try:
+        # BUG-002 Fix: Register signal handlers to restore terminal on interrupt
+        _register_tui_signal_handlers(fd, old)
         tty.setraw(fd)
         redraw()
         while True:
@@ -1658,6 +1690,9 @@ def _prompt_boss_chat_input(prompt: str = '> ') -> str:
                 redraw()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        # Reset signal handlers to default
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def _run_interactive(live: Any, fd: int, old: list[Any], cmd: list[str], cwd: Path | None = None, title: str = '', pause_after: bool = True) -> tuple[str, int]:

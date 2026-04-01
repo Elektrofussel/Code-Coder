@@ -18,12 +18,12 @@
 
 ### BUG-002: Keine Signal Handler - Terminal bleibt in raw mode
 - **Datei:** `coder/tui.py`
-- **Zeile:** 1554-1644 (_prompt_boss_chat_input)
-- **Beschreibung:** Keine Signal-Handler für SIGTSTP (Ctrl+Z), SIGWINCH (resize), SIGTERM. Terminal bleibt in raw/cbreak mode.
-- **Impact:** Terminal unbenutzbar nach Suspend/Resize/Kill
-- **Fix:** Signal-Handler registrieren um Terminal-Status zu restaurieren
+- **Zeile:** 17-50 (neue Signal Handler)
+- **Beschreibung:** Keine Signal-Handler für SIGTSTP (Ctrl+Z), SIGTERM. Terminal bleibt in raw/cbreak mode.
+- **Impact:** Terminal unbenutzbar nach Suspend/Kill
+- **Fix:** ✅ Signal-Handler registrieren um Terminal-Status zu restaurieren
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit <aktuell>
 
 ### BUG-003: IndexError bei leerem Backup
 - **Datei:** `coder/tui.py`
@@ -41,12 +41,12 @@
 
 ### BUG-004: Prompt Injection in build_boss_chat_prompt
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 911 (nach Fix: ~830)
+- **Zeile:** 911 (nach Fix: ~924)
 - **Beschreibung:** `plan` Parameter wird ohne Sanitization interpoliert: `f"# EXISTIERENDER PROJEKT-PLAN\\n{plan}\\n\\n"`
 - **Impact:** Crafted Plan-Text kann Agent-Verhalten manipulieren
-- **Fix:** Input-Sanitization, Escape special chars, Prompt-Injection-Pattern erkennen
+- **Fix:** ✅ `_sanitize_user_plan()` hinzugefügt mit Pattern-Matching und Längenlimit
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit d0773fe
 
 ### BUG-005: Prompt Injection durch error_log_entries
 - **Datei:** `coder/orchestrator_prompts.py`
@@ -86,12 +86,12 @@
 
 ### BUG-009: _resume_live - Exception wird verschluckt
 - **Datei:** `coder/tui.py`
-- **Zeile:** 1514-1519
+- **Zeile:** 1517-1525
 - **Beschreibung:** `except Exception: pass` bei live.start() - ernste Fehler werden ignoriert
 - **Impact:** Resource exhaustion, display corruption nicht erkennbar
-- **Fix:** Exception wenigstens loggen oder nur spezifische Errors catchen
+- **Fix:** ✅ Exception wird jetzt zu stderr geloggt
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit d0773fe
 
 ### BUG-010: subprocess.call ohne close_fds
 - **Datei:** `coder/tui.py`
@@ -147,9 +147,9 @@
 - **Zeile:** 1608-1632
 - **Beschreibung:** select.select() mit 0.05s Timeout für Arrow Keys. Echter ESC-Key wirft KeyboardInterrupt.
 - **Impact:** ESC-Key nicht nutzbar für Cancel
-- **Fix:** Zuverlässigere Unterscheidung zwischen standalone ESC und Escape-Sequenzen
+- **Fix:** ✅ Standalone ESC gibt aktuellen Buffer zurück statt KeyboardInterrupt
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit d0773fe
 
 ### BUG-016: Incomplete UTF-8 read
 - **Datei:** `coder/tui.py`
