@@ -3774,15 +3774,33 @@ def _run_boss_chat_tui() -> str:
         if not chat_cmds.exists():
             return False, ''
         try:
-            current_mtime = chat_cmds.stat().st_mtime
-            if current_mtime == last_cmds_mtime:
+            # BUGFIX: Read file atomically BEFORE checking mtime to avoid TOCTOU race
+            # Read content first
+            try:
+                content = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
+            except Exception:
                 return False, ''
+            
+            # Check mtime AFTER reading (to detect if file changed during read)
+            try:
+                current_mtime = chat_cmds.stat().st_mtime
+            except Exception:
+                return False, ''
+                
+            if current_mtime == last_cmds_mtime or not content:
+                return False, ''
+            
+            # Update mtime tracking
             last_cmds_mtime = current_mtime
-            content = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
-            if not content:
-                return False, ''
-            # Clear command file after reading
-            chat_cmds.write_text('', encoding='utf-8')
+            
+            # Clear command file AFTER successfully reading and BEFORE processing
+            # This ensures we don't lose commands if read fails
+            try:
+                chat_cmds.write_text('', encoding='utf-8')
+            except Exception:
+                # If we can't clear the file, we might process the same command again
+                # But that's better than losing a command
+                pass
             
             # Parse first command
             lines = content.splitlines()
@@ -3910,23 +3928,21 @@ def _run_boss_chat_tui() -> str:
                     break
                 
                 # Also check boss response for natural language triggers
-                if chat_out_file.exists():
-                    try:
-                        boss_response = chat_out_file.read_text(encoding='utf-8', errors='ignore')
-                        nl_command = parse_boss_command(boss_response)
-                        if nl_command and nl_command.get('source') == 'natural':
-                            # Natural language trigger detected! Write /auto command
-                            complexity = nl_command.get('complexity', 'medium')
-                            chat_cmds.write_text(f'/auto {complexity}', encoding='utf-8')
-                            last_cmds_mtime = 0  # Force re-read
-                            continue  # Loop will pick it up immediately
-                    except Exception:
-                        pass
-
+                # BUGFIX: Check mtime BEFORE reading to avoid TOCTOU race
                 if chat_out_file.exists():
                     try:
                         current_mtime = chat_out_file.stat().st_mtime
                         if current_mtime != last_out_mtime:
+                            # File changed, now read it
+                            boss_response = chat_out_file.read_text(encoding='utf-8', errors='ignore')
+                            nl_command = parse_boss_command(boss_response)
+                            if nl_command and nl_command.get('source') == 'natural':
+                                # Natural language trigger detected! Write /auto command
+                                complexity = nl_command.get('complexity', 'medium')
+                                chat_cmds.write_text(f'/auto {complexity}', encoding='utf-8')
+                                last_cmds_mtime = 0  # Force re-read
+                                continue  # Loop will pick it up immediately
+                            # Update tracking after successful read
                             last_out_mtime = current_mtime
                             history_entries = load_history()
                             if history_file.exists():
