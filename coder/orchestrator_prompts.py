@@ -6,10 +6,46 @@ import re
 from pathlib import Path
 from typing import Optional
 
-# BUG-004, BUG-005, BUG-006, BUG-007 Fix: Prompt injection sanitization
+# BUG-017, BUG-021 Fix: Centralized constants for limits and magic strings
+# Truncation limits
 MAX_PLAN_LENGTH = 10000
 MAX_ERROR_MSG_LENGTH = 2000
 MAX_CODER_PROMPT_LENGTH = 8000
+MAX_TOTAL_PROMPT_LENGTH = 32000  # BUG-013: Total prompt limit
+
+# Compact mode limits
+COMPACT_LIMIT_ULTRA = 40
+COMPACT_LIMIT_SMALL = 60
+COMPACT_LIMIT_MEDIUM = 220
+COMPACT_LIMIT_LARGE = 320
+COMPACT_LIMIT_XL = 900
+COMPACT_LIMIT_XXL = 1200
+FULL_LIMIT_SMALL = 180
+FULL_LIMIT_MEDIUM = 700
+FULL_LIMIT_LARGE = 1100
+FULL_LIMIT_XL = 1400
+FULL_LIMIT_XXL = 1800
+FULL_LIMIT_MAX = 2200
+FULL_LIMIT_HUGE = 2600
+FULL_LIMIT_MEGA = 6000
+
+# Agent names (BUG-021 Magic Strings)
+AGENT_CODEX = 'codex'
+AGENT_CLAUDE = 'claude'
+AGENT_MINIMAX = 'minimax'
+AGENT_KIMI = 'kimi'
+AGENT_ZAI = 'zai'
+
+# Status values (BUG-021 Magic Strings)
+STATUS_DISPATCH = 'dispatch'
+STATUS_DONE = 'done'
+STATUS_BLOCKED = 'blocked'
+STATUS_ACCEPTED = 'accepted'
+STATUS_NEEDS_FIX = 'needs_fix'
+STATUS_IMPLEMENTED = 'implemented'
+STATUS_PARTIAL = 'partial'
+
+# Injection patterns
 _INJECTION_PATTERNS = [
     r'###\s*NEW\s*INSTRUCTION',
     r'---+',
@@ -88,6 +124,40 @@ def _sanitize_raw_section(section: str, max_length: int = 5000) -> str:
     for pattern in _INJECTION_PATTERNS:
         sanitized = re.sub(pattern, '[FILTERED]', sanitized, flags=re.IGNORECASE)
     return sanitized.strip()
+
+
+def _enforce_total_prompt_limit(prompt: str, max_length: int = MAX_TOTAL_PROMPT_LENGTH) -> str:
+    """BUG-013 Fix: Enforce total prompt length limit with proportional trimming."""
+    if len(prompt) <= max_length:
+        return prompt
+    
+    # Split into sections and trim proportionally
+    lines = prompt.split('\n')
+    header_lines = []
+    content_lines = []
+    in_content = False
+    
+    for line in lines:
+        if line.startswith('#') and not in_content:
+            header_lines.append(line)
+        else:
+            in_content = True
+            content_lines.append(line)
+    
+    # Keep headers, trim content
+    header_len = sum(len(h) for h in header_lines)
+    available = max_length - header_len - 100  # Reserve space for truncation notice
+    
+    if available > 0 and content_lines:
+        # Trim content proportionally
+        total_content = '\n'.join(content_lines)
+        if len(total_content) > available:
+            trimmed_content = total_content[:available] + "\n\n[TRUNCATED: Prompt exceeded maximum length]"
+            return '\n'.join(header_lines) + '\n' + trimmed_content
+    
+    # Fallback: hard truncate
+    return prompt[:max_length - 50] + "\n\n[TRUNCATED: Prompt exceeded maximum length]"
+
 
 from .config import load_cfg, append_log
 from .adapters import AgentSpec

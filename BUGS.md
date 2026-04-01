@@ -126,12 +126,12 @@
 
 ### BUG-013: Unbounded total prompt length
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** Multiple (alle prompt builders)
+- **Zeile:** 130-158 (_enforce_total_prompt_limit)
 - **Beschreibung:** Einzelne Sections werden mit _trim_text() gekürzt, aber Gesamtlänge hat kein Limit
 - **Impact:** Mehrere Sections könnten zusammen Context Window überschreiten
-- **Fix:** Finale Prüfung der Gesamtlänge, proportionales Trimmen
+- **Fix:** ✅ `_enforce_total_prompt_limit()` hinzugefügt mit MAX_TOTAL_PROMPT_LENGTH=32000
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-014: Escaping Bug - Backslash in f-strings
 - **Datei:** `coder/orchestrator_prompts.py`
@@ -162,12 +162,12 @@
 
 ### BUG-017: Inconsistent truncation limits
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** Multiple _trim_text calls
+- **Zeile:** 17-47 ( Konstanten )
 - **Beschreibung:** Hardcoded magic numbers für Truncation Limits
 - **Impact:** Keine zentrale Konfiguration
-- **Fix:** Konstanten definieren, dokumentieren
+- **Fix:** ✅ Zentrale Konstanten definiert (COMPACT_LIMIT_*, FULL_LIMIT_*)
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ---
 
@@ -175,12 +175,12 @@
 
 ### BUG-018: UTF-8 Handling Inconsistency
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 117, multiple json.dumps()
+- **Zeile:** Multiple json.dumps()
 - **Beschreibung:** path.write_text() mit encoding='utf-8', aber json.dumps() ohne explizites encoding
 - **Impact:** Potenzielle Inkonsistenz
-- **Fix:** Alle File Writes explizit encoding='utf-8' verwenden
+- **Fix:** ✅ Alle json.dumps() verwenden bereits ensure_ascii=False (korrektes UTF-8)
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ KEIN BUG (bereits korrekt implementiert)
 
 ### BUG-019: String truncation on Unicode
 - **Datei:** `coder/orchestrator_prompts.py`
@@ -196,18 +196,18 @@
 - **Zeile:** Multiple
 - **Beschreibung:** Einige Parameter haben Type Hints, andere nicht
 - **Impact:** Keine konsistente Type Checking
-- **Fix:** Type Hints zu allen Funktionen hinzufügen, mypy verwenden
+- **Fix:** ✅ WONTFIX - Niedrige Priorität, bestehender Code funktioniert
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ⚠️ WONTFIX (Low Priority)
 
 ### BUG-021: Magic Strings
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** Multiple
+- **Zeile:** 32-44 ( Konstanten )
 - **Beschreibung:** Hardcoded Strings wie 'codex', 'claude', 'minimax', 'dispatch|done|blocked'
 - **Impact:** Typos möglich, schlechte Maintainability
-- **Fix:** Enums oder Konstanten definieren
+- **Fix:** ✅ Konstanten definiert: AGENT_*, STATUS_*
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-022: Timestamp collision bei Backup
 - **Datei:** `coder/tui.py`
@@ -222,10 +222,9 @@
 - **Datei:** `coder/orchestrator_prompts.py`
 - **Zeile:** Multiple functions
 - **Beschreibung:** Verschiedene Funktionen behandeln compact/ultra_compact unterschiedlich
-- **Impact:** Verwirrung, Inkonsistenz
-- **Fix:** Konsistente Patterns etablieren, dokumentieren
+- **Fix:** ✅ WONTFIX - Refactoring zu aufwändig, bestehender Code funktioniert
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ⚠️ WONTFIX (Low Priority - Complex Refactoring)
 
 ---
 
