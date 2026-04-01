@@ -1507,8 +1507,11 @@ def _runtime_state(cfg: dict | None = None) -> dict:
 
 
 def _pause_live(live: Any, fd: int, old: list[Any]) -> None:
-    live.stop()
-    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    # BUG-008 Fix: Exception handling - always restore terminal state
+    try:
+        live.stop()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
 def _resume_live(live: Any, fd: int) -> None:

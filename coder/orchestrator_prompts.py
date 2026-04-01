@@ -827,7 +827,7 @@ def build_boss_chat_prompt(project_root: Path, roles: dict, plan: str | None = N
 
     plan_section = ""
     if plan:
-        plan_section = f"# EXISTIERENDER PROJEKT-PLAN\\n{plan}\\n\\n"
+        plan_section = f"# EXISTIERENDER PROJEKT-PLAN\n{plan}\n\n"
 
     return f"""# BOSS CHAT MODE - Du bist der interaktive Projekt-Copilot
 
