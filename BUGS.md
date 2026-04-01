@@ -196,9 +196,10 @@
 - **Zeile:** Multiple
 - **Beschreibung:** Einige Parameter haben Type Hints, andere nicht
 - **Impact:** Keine konsistente Type Checking
-- **Fix:** ✅ WONTFIX - Niedrige Priorität, bestehender Code funktioniert
+- **Fix:** ⚠️ WONTFIX - Niedrige Priorität, bestehender Code funktioniert
 - **Gefunden von:** Z.AI
 - **Status:** ⚠️ WONTFIX (Low Priority)
+- **Gitea Issue:** [#1](https://git.ezzmor.cloud/ezzmor/Code-Coder/issues/1)
 
 ### BUG-021: Magic Strings
 - **Datei:** `coder/orchestrator_prompts.py`
@@ -222,9 +223,10 @@
 - **Datei:** `coder/orchestrator_prompts.py`
 - **Zeile:** Multiple functions
 - **Beschreibung:** Verschiedene Funktionen behandeln compact/ultra_compact unterschiedlich
-- **Fix:** ✅ WONTFIX - Refactoring zu aufwändig, bestehender Code funktioniert
+- **Fix:** ⚠️ WONTFIX - Refactoring zu aufwändig, bestehender Code funktioniert
 - **Gefunden von:** Z.AI
 - **Status:** ⚠️ WONTFIX (Low Priority - Complex Refactoring)
+- **Gitea Issue:** [#2](https://git.ezzmor.cloud/ezzmor/Code-Coder/issues/2)
 
 ---
 
