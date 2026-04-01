@@ -1555,23 +1555,34 @@ def _resume_live(live: Any, fd: int) -> None:
         pass  # Still idempotent if already running
 
 
+class TUIExitSignal(Exception):
+    """Signal to return to main TUI menu from submenu."""
+    pass
+
+
 def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
     try:
         input(f'\n{prompt}')
-    except EOFError:
-        pass
+    except (EOFError, KeyboardInterrupt):
+        raise TUIExitSignal()
 
 
 def _wait_return_live(live: Any, fd: int, old: list[Any], prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
     """Wait for Enter keypress - caller must manage Live pause/resume."""
-    input(f'\n{prompt}')
+    try:
+        input(f'\n{prompt}')
+    except (EOFError, KeyboardInterrupt):
+        raise TUIExitSignal()
 
 
 def _prompt_line(live: Any, fd: int, old: list[Any], prompt: str, default: str = '') -> str:
     """Prompt for input - caller must manage Live pause/resume."""
     suffix = f' [{default}]' if default else ''
-    value = input(f'{prompt}{suffix}: ').strip()
-    return value or default
+    try:
+        value = input(f'{prompt}{suffix}: ').strip()
+        return value or default
+    except (EOFError, KeyboardInterrupt):
+        raise TUIExitSignal()
 
 
 def _parse_boss_chat_history_line(line: str) -> tuple[str, str] | None:
@@ -1721,8 +1732,8 @@ def _prompt_secret(prompt: str, default_empty: bool = True) -> str:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         try:
             value = input(f'{prompt}: ').strip()
-        except EOFError:
-            value = ''
+        except (EOFError, KeyboardInterrupt):
+            raise TUIExitSignal()
         if not value and default_empty:
             return ''
         return value
@@ -1741,7 +1752,9 @@ def _prompt_secret(prompt: str, default_empty: bool = True) -> str:
                 sys.stdout.flush()
                 break
             if ch == '\x03':
-                raise KeyboardInterrupt
+                raise TUIExitSignal()
+            if ch == '\x1b':  # ESC
+                raise TUIExitSignal()
             if ch in ('\x08', '\x7f'):
                 if chars:
                     chars.pop()
@@ -1751,6 +1764,10 @@ def _prompt_secret(prompt: str, default_empty: bool = True) -> str:
             chars.append(ch)
             sys.stdout.write('*')
             sys.stdout.flush()
+    except TUIExitSignal:
+        sys.stdout.write('\n')
+        sys.stdout.flush()
+        raise
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     value = ''.join(chars).strip()
@@ -1761,7 +1778,10 @@ def _prompt_secret(prompt: str, default_empty: bool = True) -> str:
 
 def _yes(prompt: str, default: bool = True) -> bool:
     suffix = 'Y/n' if default else 'y/N'
-    value = input(f'{prompt} [{suffix}]: ').strip().lower()
+    try:
+        value = input(f'{prompt} [{suffix}]: ').strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        raise TUIExitSignal()
     if not value:
         return default
     return value in ('y', 'yes', 'j', 'ja')
@@ -1770,7 +1790,10 @@ def _yes(prompt: str, default: bool = True) -> bool:
 def _yes_live(live: Any, fd: int, old: list[Any], prompt: str, default: bool = True) -> bool:
     """Yes/No prompt - caller must manage Live pause/resume."""
     suffix = 'Y/n' if default else 'y/N'
-    value = input(f'{prompt} [{suffix}]: ').strip().lower()
+    try:
+        value = input(f'{prompt} [{suffix}]: ').strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        raise TUIExitSignal()
     if not value:
         return default
     return value in ('y', 'yes', 'j', 'ja')
@@ -1880,12 +1903,21 @@ def _git_setup_action(project_root: Path) -> tuple[str, int]:
     cfg = load_cfg()
     git_cfg = _git_cfg(cfg)
     current_remote = git_cfg.get('repoUrl') or (_git_remote_url(project_root, git_cfg.get('remoteName', 'origin')) if _is_git_repo(project_root) else '')
-    repo_url = input(f'Repo URL [{current_remote}]: ').strip() or current_remote
+    try:
+        repo_url = input(f'Repo URL [{current_remote}]: ').strip() or current_remote
+    except (EOFError, KeyboardInterrupt):
+        return ('git setup abgebrochen (ESC/Ctrl+C)', 0)
     if not repo_url:
         return ('keine Repo-URL angegeben', 1)
     branch_default = git_cfg.get('branch') or (_current_git_branch(project_root) if _is_git_repo(project_root) else 'main')
-    branch = input(f'Branch [{branch_default}]: ').strip() or branch_default
-    token = _prompt_secret('Gitea Auth Token (leer = vorhandenen behalten)')
+    try:
+        branch = input(f'Branch [{branch_default}]: ').strip() or branch_default
+    except (EOFError, KeyboardInterrupt):
+        return ('git setup abgebrochen (ESC/Ctrl+C)', 0)
+    try:
+        token = _prompt_secret('Gitea Auth Token (leer = vorhandenen behalten)')
+    except TUIExitSignal:
+        return ('git setup abgebrochen (ESC/Ctrl+C)', 0)
 
     if not _is_git_repo(project_root):
         if not _yes(f'Kein Git-Repo in {project_root}. git init ausfuehren?', True):
@@ -1943,7 +1975,10 @@ def _git_branch_action(project_root: Path) -> tuple[str, int]:
     print('\nVerfuegbare Branches:')
     for line in _git_branch_lines(project_root)[:30]:
         print(line)
-    target = input('\nBranch Name (wechseln oder neu anlegen): ').strip()
+    try:
+        target = input('\nBranch Name (wechseln oder neu anlegen): ').strip()
+    except (EOFError, KeyboardInterrupt):
+        return ('branch wechsel abgebrochen (ESC/Ctrl+C)', 0)
     if not target:
         return ('branch wechsel abgebrochen', 1)
     snap = _git_status_snapshot(project_root)
@@ -2003,7 +2038,10 @@ def _git_commit_action(project_root: Path) -> tuple[str, int]:
     if not changes:
         print('Nichts zu committen.')
         return ('nichts zu committen', 0)
-    message = input('Commit Message: ').strip()
+    try:
+        message = input('Commit Message: ').strip()
+    except (EOFError, KeyboardInterrupt):
+        return ('commit abgebrochen (ESC/Ctrl+C)', 0)
     if not message:
         return ('commit abgebrochen', 1)
     rc_add, out_add = _run_capture(['git', 'add', '-A'], cwd=project_root)
@@ -2036,7 +2074,10 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
     print('\n== Gitea Repo klonen + Workspace einrichten ==\n')
 
     # Repo URL
-    repo_url = input('Repo URL (https://...): ').strip()
+    try:
+        repo_url = input('Repo URL (https://...): ').strip()
+    except (EOFError, KeyboardInterrupt):
+        return ('clone abgebrochen (ESC/Ctrl+C)', 0)
     if not repo_url:
         return ('clone abgebrochen — keine URL', 1)
 
@@ -2044,9 +2085,15 @@ def _git_clone_workspace_action(project_root: Path) -> tuple[str, int]:
     token = _load_secrets().get('GITEA_AUTH_TOKEN', '')
     use_token = False
     if token:
-        use_token = _yes('Gespeicherten Gitea-Token verwenden?', True)
+        try:
+            use_token = _yes('Gespeicherten Gitea-Token verwenden?', True)
+        except TUIExitSignal:
+            return ('clone abgebrochen (ESC/Ctrl+C)', 0)
     if not use_token:
-        new_token = _prompt_secret('Gitea Auth Token (leer = ohne Token klonen)')
+        try:
+            new_token = _prompt_secret('Gitea Auth Token (leer = ohne Token klonen)')
+        except TUIExitSignal:
+            return ('clone abgebrochen (ESC/Ctrl+C)', 0)
         if new_token:
             token = new_token
             _save_secret('GITEA_AUTH_TOKEN', token)
@@ -2323,7 +2370,11 @@ def _git_menu(live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[s
         print('7. History')
         print('8. Gitea Repo klonen + als Workspace einrichten')
         print('9. [BOSS] Commit + Push - automatisches commit und push')
-        choice = input('\nAuswahl [1-9, Enter=abbrechen]: ').strip()
+        print('[ESC oder Ctrl+C = zurueck zur TUI]')
+        try:
+            choice = input('\nAuswahl [1-9, Enter=abbrechen]: ').strip()
+        except (EOFError, KeyboardInterrupt):
+            return ('git menu abgebrochen (ESC/Ctrl+C)', 0)
         if not choice:
             return ('git menu abgebrochen', 0)
         if choice == '1':
@@ -2348,6 +2399,8 @@ def _git_menu(live: Any, fd: int, old: list[Any], project_root: Path) -> tuple[s
             msg, rc = ('ungueltige Git-Menue-Auswahl', 1)
         _wait_return()
         return (msg, rc)
+    except TUIExitSignal:
+        return ('git menu abgebrochen (ESC/Ctrl+C)', 0)
     finally:
         _resume_live(live, fd)
 
@@ -2362,8 +2415,12 @@ def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
         print('3. Einzelne Rolle setzen (--set-role ROLE=AGENT)')
         print('4. Einzelnes Modell setzen (--set-model AGENT=MODEL)')
         print('5. Config als JSON exportieren (--json)')
+        print('[ESC oder Ctrl+C = zurueck zur TUI]')
         print()
-        choice = input('Auswahl [1-5, Enter=abbrechen]: ').strip()
+        try:
+            choice = input('Auswahl [1-5, Enter=abbrechen]: ').strip()
+        except (EOFError, KeyboardInterrupt):
+            return ('agents menu abgebrochen (ESC/Ctrl+C)', 0)
         if not choice:
             return ('agents menu abgebrochen', 0)
 
@@ -2383,7 +2440,10 @@ def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
                 cwd=_repo_root(), title='Agents Wizard'
             )
         elif choice == '3':
-            role_hint = input('Rolle=Agent (z.B. coder=zai, verifier=minimax): ').strip()
+            try:
+                role_hint = input('Rolle=Agent (z.B. coder=zai, verifier=minimax): ').strip()
+            except (EOFError, KeyboardInterrupt):
+                return ('agents menu abgebrochen (ESC/Ctrl+C)', 0)
             if not role_hint:
                 return ('agents: keine Aenderung', 0)
             rc, out = _run_capture(
@@ -2393,7 +2453,10 @@ def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
             print(out)
             msg = f'agents set-role {role_hint}'
         elif choice == '4':
-            model_hint = input('Agent=Model (z.B. minimax=MiniMax-M2.5): ').strip()
+            try:
+                model_hint = input('Agent=Model (z.B. minimax=MiniMax-M2.5): ').strip()
+            except (EOFError, KeyboardInterrupt):
+                return ('agents menu abgebrochen (ESC/Ctrl+C)', 0)
             if not model_hint:
                 return ('agents: keine Aenderung', 0)
             rc, out = _run_capture(
@@ -2414,6 +2477,8 @@ def _agents_menu(live: Any, fd: int, old: list[Any]) -> tuple[str, int]:
 
         _wait_return()
         return (msg, rc)
+    except TUIExitSignal:
+        return ('agents menu abgebrochen (ESC/Ctrl+C)', 0)
     finally:
         _resume_live(live, fd)
 
@@ -2441,6 +2506,8 @@ def _run_git_action(live: Any, fd: int, old: list[Any], project_root: Path, acti
             msg, rc = ('unknown git action', 1)
         _wait_return()
         return (msg, rc)
+    except TUIExitSignal:
+        return ('action abgebrochen (ESC/Ctrl+C)', 0)
     finally:
         _resume_live(live, fd)
 
@@ -2577,24 +2644,36 @@ def _prompt_parallel_run(live: Any, fd: int, old: list[Any]) -> tuple[bool, int,
         _pause_live(live, fd, old)
         print(f'  Parallel: dynamisch, max {max_limit} Worker{fallback_info}')
         _resume_live(live, fd)
-        raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
+        try:
+            raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
+        except TUIExitSignal:
+            raise
         dry_run = raw_dry in ('y', 'yes', 'j', 'ja', '1', 'true')
         # Use configured max (not 0) so parallel_runtime_settings applies maxWorkers from config.
         # Use configured workers (not '') so the worker pool is not empty.
         return True, max_limit, default_workers, dry_run
 
     # Static mode or parallel not yet configured - ask everything
-    raw = _prompt_line(live, fd, old, 'Parallelmodus [y/n]', 'y' if default_enabled else 'n').strip().lower()
+    try:
+        raw = _prompt_line(live, fd, old, 'Parallelmodus [y/n]', 'y' if default_enabled else 'n').strip().lower()
+    except TUIExitSignal:
+        raise
     enabled = raw in ('y', 'yes', 'j', 'ja', '1', 'true')
     if not enabled:
         return False, 0, '', False
-    workers = _prompt_line(live, fd, old, 'Worker Pool', default_workers or 'codex').strip().lower()
-    raw_max = _prompt_line(live, fd, old, 'Max Parallel', str(default_max or 1)).strip()
+    try:
+        workers = _prompt_line(live, fd, old, 'Worker Pool', default_workers or 'codex').strip().lower()
+        raw_max = _prompt_line(live, fd, old, 'Max Parallel', str(default_max or 1)).strip()
+    except TUIExitSignal:
+        raise
     try:
         max_parallel = max(1, int(raw_max))
     except Exception:
         max_parallel = max(1, default_max or 1)
-    raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
+    try:
+        raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
+    except TUIExitSignal:
+        raise
     dry_run = raw_dry in ('y', 'yes', 'j', 'ja', '1', 'true')
     return True, max_parallel, workers, dry_run
 
@@ -3496,10 +3575,13 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> str:
         print('WORKSPACE CLEANUP')
         print('=' * 60)
 
-        if not _yes_live(live, fd, old, 'Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
-            return 'Cleanup abgebrochen'
+        try:
+            if not _yes_live(live, fd, old, 'Coder-Arbeitsdateien loeschen (Coder/, Verifier/, .coder/)?'):
+                return 'Cleanup abgebrochen'
 
-        delete_projekt = _yes_live(live, fd, old, 'Auch Projekt-Plan.md und Projekt.md loeschen?')
+            delete_projekt = _yes_live(live, fd, old, 'Auch Projekt-Plan.md und Projekt.md loeschen?')
+        except TUIExitSignal:
+            return 'Cleanup abgebrochen (ESC/Ctrl+C)'
 
         if not _yes_live(live, fd, old, 'Wirklich fortfahren?', default=False):
             return 'Cleanup abgebrochen'
@@ -3556,7 +3638,10 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> str:
         print('WORKSPACE BACKUP')
         print('=' * 60)
 
-        backup_path = _prompt_line(live, fd, old, 'Backup-Pfad', '/root')
+        try:
+            backup_path = _prompt_line(live, fd, old, 'Backup-Pfad', '/root')
+        except TUIExitSignal:
+            return 'Backup abgebrochen (ESC/Ctrl+C)'
 
         bp = Path(backup_path)
         if not bp.exists() or not bp.is_dir():
@@ -3602,8 +3687,11 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
         print('WORKSPACE RESTORE')
         print('=' * 60)
 
-        backup_path = _prompt_line(live, fd, old, 'Backup-Pfad', '/root')
-        backup_name = _prompt_line(live, fd, old, 'Backup-Name (z.B. workspace_2024-01-01_120000.tar.gz)', '')
+        try:
+            backup_path = _prompt_line(live, fd, old, 'Backup-Pfad', '/root')
+            backup_name = _prompt_line(live, fd, old, 'Backup-Name (z.B. workspace_2024-01-01_120000.tar.gz)', '')
+        except TUIExitSignal:
+            return 'Restore abgebrochen (ESC/Ctrl+C)'
 
         if not backup_name:
             return 'Restore abgebrochen: kein Backup-Name angegeben'
