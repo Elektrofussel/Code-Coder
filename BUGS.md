@@ -12,9 +12,9 @@
 - **Zeile:** 7-19
 - **Beschreibung:** `_run_bg()` erstellt Popen-Objekt aber speichert keine Referenz. Prozesse laufen detached aber es gibt keine Möglichkeit zu warten, zu prüfen oder zu terminieren.
 - **Impact:** Zombie-Prozesse akkumulieren, kein Control über Background-Jobs
-- **Fix:** Popen-Objekt zurückgeben oder in globalem Registry tracken
+- **Fix:** ✅ Process Registry hinzugefügt mit automatischem Cleanup
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit 867ac53
 
 ### BUG-002: Keine Signal Handler - Terminal bleibt in raw mode
 - **Datei:** `coder/tui.py`
@@ -80,9 +80,9 @@
 - **Zeile:** 1509-1511
 - **Beschreibung:** Wenn `live.stop()` Exception wirft, wird `termios.tcsetattr()` nie aufgerufen
 - **Impact:** Terminal bleibt in cbreak mode nach fehlgeschlagenem Pause
-- **Fix:** try/finally um live.stop() und tcsetattr()
+- **Fix:** ✅ try/finally hinzugefügt
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit 867ac53
 
 ### BUG-009: _resume_live - Exception wird verschluckt
 - **Datei:** `coder/tui.py`
@@ -98,9 +98,9 @@
 - **Zeile:** 1653
 - **Beschreibung:** `subprocess.call()` ohne `close_fds=True`, File Descriptors leaken zu Subprozess
 - **Impact:** FD exhaustion, Security Issues
-- **Fix:** `close_fds=True` zu subprocess.call() hinzufügen
+- **Fix:** ✅ `close_fds=True` zu _run_capture() hinzugefügt
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit 867ac53
 
 ### BUG-011: _workspace_backup ohne Timeout
 - **Datei:** `coder/tui.py`
@@ -116,9 +116,9 @@
 - **Zeile:** 3588-3592
 - **Beschreibung:** tar xzf hat kein Timeout, große Restore-Operationen können UI hängen
 - **Impact:** UI freeze während restore
-- **Fix:** Timeout hinzufügen, cancelable extraction implementieren
+- **Fix:** ✅ Timeout Parameter zu _run_capture() hinzugefügt
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit 867ac53
 
 ---
 
@@ -135,12 +135,12 @@
 
 ### BUG-014: Escaping Bug - Backslash in f-strings
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 911 (nach Fix: ~830)
+- **Zeile:** ~830
 - **Beschreibung:** `\\n` rendert als literal `\n` statt newline
 - **Impact:** Formatierungsfehler in Prompts
-- **Fix:** Korrekte Newlines verwenden: `\n` oder triple-quoted strings
+- **Fix:** ✅ `\n` statt `\\n` verwendet
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT in commit 867ac53
 
 ### BUG-015: _prompt_boss_chat_input - ESC Sequenz Timeout fragil
 - **Datei:** `coder/tui.py`
