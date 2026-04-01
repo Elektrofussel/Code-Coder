@@ -73,3 +73,27 @@ def _run_capture(
         return -1, f"Command timed out after {timeout}s"
     except Exception as e:
         return 1, str(e)
+
+
+def register_process(pid: int, proc: subprocess.Popen) -> None:
+    """Register a process in the registry for tracking."""
+    with _registry_lock:
+        _process_registry[pid] = proc
+
+
+def unregister_process(pid: int) -> None:
+    """Remove a process from the registry."""
+    with _registry_lock:
+        _process_registry.pop(pid, None)
+
+
+def get_process(pid: int) -> subprocess.Popen | None:
+    """Get a process from the registry."""
+    with _registry_lock:
+        return _process_registry.get(pid)
+
+
+def list_processes() -> list[int]:
+    """List all tracked process IDs."""
+    with _registry_lock:
+        return list(_process_registry.keys())
