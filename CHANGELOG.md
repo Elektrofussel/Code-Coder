@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.6.0 - Stable Release (Bugfix Campaign)
+- **19 Critical/High/Medium/Low Bugs Fixed:**
+  - BUG-001: Process Registry für Zombie-Prevention
+  - BUG-002: Signal Handler für Terminal-Restore (SIGTSTP, SIGTERM)
+  - BUG-004: Prompt Injection Sanitization (_sanitize_user_plan)
+  - BUG-005: Error Log Sanitization (_sanitize_error_log_entries)
+  - BUG-006: Coder Prompt Sanitization (_sanitize_coder_prompt)
+  - BUG-007: Raw Section Sanitization (_sanitize_raw_section)
+  - BUG-008/009: Pause/Resume Exception Handling mit try/finally
+  - BUG-010: Subprocess close_fds=True
+  - BUG-011/012: Backup/Restore mit Timeouts
+  - BUG-013: Total Prompt Length Limit (32k)
+  - BUG-014: Escaping Bug Fix (\\n -> \n)
+  - BUG-015: ESC Key Handling (Buffer statt KeyboardInterrupt)
+  - BUG-017: Truncation Constants zentralisiert
+  - BUG-021: Magic Strings zu Konstanten (AGENT_*, STATUS_*)
+  - BUG-022: Backup Timestamp mit Mikrosekunden
+- **Tests:** 11 neue Unit Tests, alle Bugfixes verifiziert
+- **Sicherheit:** Alle Prompt Injection Vektoren geschlossen
+
 ## v2.5.0
 - **Boss Chat:** Neue `boss-chat`-Architektur mit Subprocess + TUI-Chat-Interface; Boss-Agent kommuniziert ueber `.coder/boss_chat_in/out`; Chat-History in `.coder/boss_chat_history`
 - **Boss Chat Shutdown-Fix:** ESC in Boss-Chat-TUI schreibt Shutdown-Signal direkt auf `project_root/.coder/boss_chat_shutdown`, auch bei Subprocess-Betrieb (globals nicht gesetzt im TUI-Prozess)
