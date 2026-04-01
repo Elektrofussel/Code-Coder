@@ -3724,18 +3724,48 @@ def _run_boss_chat_tui() -> str:
         console.print(build_panel(load_chat_phase(), entries, waiting=waiting, status=status))
 
     def parse_boss_command(text: str) -> dict | None:
-        """Parse /run, /parallel commands from text."""
+        """Parse /run, /parallel commands from text OR detect natural language triggers."""
+        text_lower = text.lower()
+        
+        # Explicit commands first
         for line in text.splitlines():
             line = line.strip()
             if line.startswith('/run ') or line == '/run':
                 parts = line.split()
                 loops = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 3
-                return {'cmd': 'run', 'loops': loops}
+                return {'cmd': 'run', 'loops': loops, 'source': 'explicit'}
             elif line.startswith('/parallel ') or line == '/parallel':
                 parts = line.split()
                 max_p = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 2
                 workers = parts[2] if len(parts) > 2 else ''
-                return {'cmd': 'parallel', 'max': max_p, 'workers': workers}
+                return {'cmd': 'parallel', 'max': max_p, 'workers': workers, 'source': 'explicit'}
+        
+        # Natural language triggers for autonomous execution
+        start_triggers = [
+            'beginne mit der umsetzung',
+            'starte die umsetzung',
+            'los gehts',
+            'fang an',
+            'starte jetzt',
+            'ja, starte',
+            'bitte umsetzen',
+            'implementiere das',
+            'mach das',
+            'go for it',
+            'ja, los',
+        ]
+        
+        for trigger in start_triggers:
+            if trigger in text_lower:
+                # Determine complexity for auto-decision
+                complexity = 'medium'
+                if any(kw in text_lower for kw in ['parallel', 'mehrere', 'gleichzeitig', 'schnell', 'großes projekt']):
+                    complexity = 'high'
+                elif any(kw in text_lower for kw in ['einfach', 'klein', 'nur eine', 'nur ein']):
+                    complexity = 'low'
+                
+                return {'cmd': 'auto', 'trigger': trigger, 'complexity': complexity, 'source': 'natural'}
+        
         return None
 
     def check_and_execute_command() -> tuple[bool, str]:
@@ -3766,31 +3796,81 @@ def _run_boss_chat_tui() -> str:
                 if cmd == '/run':
                     loops = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 3
                     # Start the run
-                    status_msg, _ = _start_code_run(
+                    status_msg, rc = _start_code_run(
                         max_loops=loops,
                         warmup_mode='off',
                         parallel_enabled=False
                     )
-                    return True, f'Run gestartet ({loops} loops): {status_msg}'
+                    if rc is not None and rc != 0:
+                        return True, f'⚠️ Run beendet mit Fehler (RC={rc}): {status_msg}'
+                    return True, f'✅ Run gestartet ({loops} loops): {status_msg}'
                 
                 elif cmd == '/parallel':
                     max_p = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 2
                     workers = parts[2] if len(parts) > 2 else ''
                     # Start parallel run
-                    status_msg, _ = _start_code_run(
+                    status_msg, rc = _start_code_run(
                         max_loops=max_p,
                         warmup_mode='off',
                         parallel_enabled=True,
                         max_parallel=max_p,
                         workers=workers
                     )
-                    return True, f'Parallel-Run gestartet ({max_p} workers{workers and f": {workers}"}): {status_msg}'
+                    if rc is not None and rc != 0:
+                        return True, f'⚠️ Parallel-Run beendet mit Fehler (RC={rc}): {status_msg}'
+                    return True, f'✅ Parallel-Run gestartet ({max_p} workers{workers and f": {workers}"}): {status_msg}'
+                
+                elif cmd == '/auto':
+                    # AUTONOMOUS MODE: Boss decides parameters
+                    complexity = parts[1] if len(parts) > 1 else 'medium'
+                    
+                    # Decision logic based on complexity
+                    if complexity == 'high':
+                        loops = 5
+                        parallel = True
+                        max_workers = 4
+                        workers_cfg = ''  # Use default from config
+                        strategy = 'Parallel (4 Workers)'
+                    elif complexity == 'low':
+                        loops = 2
+                        parallel = False
+                        max_workers = 0
+                        workers_cfg = ''
+                        strategy = 'Single Coder'
+                    else:  # medium
+                        loops = 3
+                        parallel = True
+                        max_workers = 2
+                        workers_cfg = ''
+                        strategy = 'Parallel (2 Workers)'
+                    
+                    status_msg, rc = _start_code_run(
+                        max_loops=loops,
+                        warmup_mode='off',
+                        parallel_enabled=parallel,
+                        max_parallel=max_workers,
+                        workers=workers_cfg
+                    )
+                    if rc is not None and rc != 0:
+                        return True, f'⚠️ Auto-Run beendet mit Fehler (RC={rc}): {status_msg}'
+                    return True, f'✅ Auto-Run gestartet ({strategy}, {loops} loops): {status_msg}'
+                
+                elif cmd == '/status':
+                    # Read current status from state
+                    try:
+                        status = get_state().get('status', 'unknown')
+                        return True, f'📊 Aktueller Status: {status}'
+                    except Exception:
+                        return True, '📊 Status: Nicht verfügbar'
                 
                 elif cmd == '/stop':
                     _stop_boss_chat_agent()
-                    return True, 'Stop signalisiert'
+                    return True, '🛑 Stop signalisiert'
+                    
         except Exception as e:
-            return False, f'Fehler bei Kommando-Ausführung: {e}'
+            import traceback
+            error_detail = traceback.format_exc()
+            return False, f'❌ Fehler bei Kommando-Ausführung: {e}\n{error_detail[:200]}'
         return False, ''
 
     redraw(history_entries)
@@ -3828,6 +3908,20 @@ def _run_boss_chat_tui() -> str:
                     command_executed = True
                     redraw(history_entries, status=cmd_status)
                     break
+                
+                # Also check boss response for natural language triggers
+                if chat_out_file.exists():
+                    try:
+                        boss_response = chat_out_file.read_text(encoding='utf-8', errors='ignore')
+                        nl_command = parse_boss_command(boss_response)
+                        if nl_command and nl_command.get('source') == 'natural':
+                            # Natural language trigger detected! Write /auto command
+                            complexity = nl_command.get('complexity', 'medium')
+                            chat_cmds.write_text(f'/auto {complexity}', encoding='utf-8')
+                            last_cmds_mtime = 0  # Force re-read
+                            continue  # Loop will pick it up immediately
+                    except Exception:
+                        pass
 
                 if chat_out_file.exists():
                     try:
