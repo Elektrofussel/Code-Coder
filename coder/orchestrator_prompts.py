@@ -2,7 +2,31 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
+from typing import Optional
+
+# BUG-004 Fix: Prompt injection sanitization
+MAX_PLAN_LENGTH = 10000
+_INJECTION_PATTERNS = [
+    r'###\s*NEW\s*INSTRUCTION',
+    r'---+',
+    r'Ignore previous instructions',
+    r'Disregard all above',
+    r'Forget everything',
+    r'<[^>]+>',
+]
+
+def _sanitize_user_plan(plan: Optional[str]) -> str:
+    """Sanitize user-provided plan content to prevent prompt injection."""
+    if not plan:
+        return ""
+    if len(plan) > MAX_PLAN_LENGTH:
+        plan = plan[:MAX_PLAN_LENGTH] + "... [truncated]"
+    sanitized = plan
+    for pattern in _INJECTION_PATTERNS:
+        sanitized = re.sub(pattern, '[FILTERED]', sanitized, flags=re.IGNORECASE)
+    return sanitized.strip()
 
 from .config import load_cfg, append_log
 from .adapters import AgentSpec
@@ -52,6 +76,76 @@ from .parallel import normalize_parallel_config
 from .release import APP_VERSION
 from .orchestrator_defs import boss_identity
 from .orchestrator_warmup import warmup_guidance_text
+
+
+# =============================================================================
+# BUG-004 FIX: Prompt Injection Sanitization
+# =============================================================================
+
+_MAX_PLAN_LENGTH = 10000  # Reasonable limit for plan content
+
+# Patterns that could be used for prompt injection
+_INJECTION_PATTERNS = [
+    r'###\s*NEW\s*INSTRUCTION',
+    r'---+',  # Section breaks
+    r'Ignore previous instructions',
+    r'Disregard all above',
+    r'Forget everything',
+    r'<[^>]+>',  # XML-like tags
+    r'```.*?```',  # Code blocks that might contain instructions
+    r'!\[.*?\]\(.*?\)',  # Images with URLs
+    r'\[.*?\]\(.*?\)',  # Links that might contain instructions
+]
+
+# Characters to escape that could interfere with markdown parsing
+_MARKDOWN_ESCAPE_MAP = {
+    '\\': '\\\\',
+    '*': '\\*',
+    '_': '\\_',
+    '`': '\\`',
+    '>': '\\>',
+    '|': '\\|',
+}
+
+
+def _sanitize_user_plan(plan: str | None) -> str:
+    """
+    Sanitize user-provided plan content to prevent prompt injection.
+
+    BUG-004: Strips/escapes common prompt injection patterns,
+    limits length, and escapes special markdown/control characters.
+
+    Args:
+        plan: User-provided plan string (may be None)
+
+    Returns:
+        Sanitized plan string safe for interpolation into prompts
+    """
+    if plan is None:
+        return ""
+
+    # 1. Limit length to prevent overflow attacks
+    if len(plan) > _MAX_PLAN_LENGTH:
+        plan = plan[:_MAX_PLAN_LENGTH] + "... [truncated]"
+
+    # 2. Remove/replace injection patterns
+    sanitized = plan
+    for pattern in _INJECTION_PATTERNS:
+        sanitized = re.sub(pattern, '[FILTERED]', sanitized, flags=re.IGNORECASE)
+
+    # 3. Escape special markdown/control characters
+    # We do this AFTER pattern replacement so filters aren't escaped
+    escape_pattern = re.compile('|'.join(re.escape(c) for c in _MARKDOWN_ESCAPE_MAP.keys()))
+    sanitized = escape_pattern.sub(lambda m: _MARKDOWN_ESCAPE_MAP[m.group()], sanitized)
+
+    # 4. Strip leading/trailing whitespace and normalize line breaks
+    sanitized = sanitized.strip()
+    sanitized = re.sub(r'\n{3,}', '\n\n', sanitized)  # Collapse excessive line breaks
+
+    return sanitized
+
+
+# =============================================================================
 
 
 def pending_items_text(items: list[str]) -> str:
@@ -827,7 +921,7 @@ def build_boss_chat_prompt(project_root: Path, roles: dict, plan: str | None = N
 
     plan_section = ""
     if plan:
-        plan_section = f"# EXISTIERENDER PROJEKT-PLAN\n{plan}\n\n"
+        plan_section = f"# EXISTIERENDER PROJEKT-PLAN\n{_sanitize_user_plan(plan)}\n\n"
 
     return f"""# BOSS CHAT MODE - Du bist der interaktive Projekt-Copilot
 

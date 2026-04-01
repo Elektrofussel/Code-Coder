@@ -1515,11 +1515,14 @@ def _pause_live(live: Any, fd: int, old: list[Any]) -> None:
 
 
 def _resume_live(live: Any, fd: int) -> None:
-    tty.setcbreak(fd)
+    # BUG-009 Fix: Move tty.setcbreak inside try block and log exceptions
     try:
+        tty.setcbreak(fd)
         live.start()
-    except Exception:
-        pass  # Already running – idempotent
+    except Exception as e:
+        import sys
+        print(f"Error resuming live display: {e}", file=sys.stderr)
+        pass  # Still idempotent if already running
 
 
 def _wait_return(prompt: str = 'Enter druecken fuer Rueckkehr zur TUI...') -> None:
@@ -1609,15 +1612,25 @@ def _prompt_boss_chat_input(prompt: str = '> ') -> str:
             if ch == '\x04':
                 raise EOFError
             if ch == '\x1b':
+                # BUG-015 Fix: ESC key handling - standalone ESC cancels, sequences handled
                 ready, _, _ = select.select([fd], [], [], 0.05)
                 if not ready:
-                    raise KeyboardInterrupt
+                    # Standalone ESC - return current buffer (cancel)
+                    sys.stdout.write('\n')
+                    sys.stdout.flush()
+                    return ''.join(buffer)
                 seq1 = os.read(fd, 1).decode('utf-8', errors='ignore')
                 if seq1 != '[':
-                    raise KeyboardInterrupt
+                    # Not an escape sequence - return current buffer
+                    sys.stdout.write('\n')
+                    sys.stdout.flush()
+                    return ''.join(buffer)
                 ready, _, _ = select.select([fd], [], [], 0.05)
                 if not ready:
-                    raise KeyboardInterrupt
+                    # Incomplete sequence - return current buffer
+                    sys.stdout.write('\n')
+                    sys.stdout.flush()
+                    return ''.join(buffer)
                 seq2 = os.read(fd, 1).decode('utf-8', errors='ignore')
                 if seq2 == 'D' and cursor > 0:
                     cursor -= 1
