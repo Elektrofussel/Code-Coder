@@ -3570,15 +3570,18 @@ def _workspace_backup(live: Any, fd: int, old: list[Any]) -> str:
         from datetime import datetime
 
         workspace = _current_project_root()
-        timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S')
+        # BUG-022 Fix: Use microseconds to avoid timestamp collision
+        timestamp = datetime.now().strftime('%Y-%m-%d_%H%M%S_%f')
         backup_name = f'workspace_{timestamp}.tar.gz'
         full_path = bp / backup_name
 
         print('Backup laeuft...')
+        # BUG-011 Fix: Add timeout to prevent UI freeze
         result = subprocess.run(
             ['tar', 'czf', str(full_path), '-C', str(workspace.parent), workspace.name],
             capture_output=True,
-            text=True
+            text=True,
+            timeout=300  # 5 minute timeout
         )
 
         if result.returncode == 0:
@@ -3622,7 +3625,8 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
         # Determine what top-level directory the tar contains
         probe = subprocess.run(
             ['tar', 'tzf', str(backup_file)],
-            capture_output=True, text=True
+            capture_output=True, text=True,
+            timeout=60  # 1 minute timeout for probe
         )
         workspace_name = ''
         if probe.returncode == 0:
@@ -3640,7 +3644,8 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
         result = subprocess.run(
             ['tar', 'xzf', str(backup_file), '-C', str(restore_dir)],
             capture_output=True,
-            text=True
+            text=True,
+            timeout=300  # 5 minute timeout
         )
 
         if result.returncode != 0:

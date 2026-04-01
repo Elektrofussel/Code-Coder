@@ -6,8 +6,10 @@ import re
 from pathlib import Path
 from typing import Optional
 
-# BUG-004 Fix: Prompt injection sanitization
+# BUG-004, BUG-005, BUG-006, BUG-007 Fix: Prompt injection sanitization
 MAX_PLAN_LENGTH = 10000
+MAX_ERROR_MSG_LENGTH = 2000
+MAX_CODER_PROMPT_LENGTH = 8000
 _INJECTION_PATTERNS = [
     r'###\s*NEW\s*INSTRUCTION',
     r'---+',
@@ -15,6 +17,14 @@ _INJECTION_PATTERNS = [
     r'Disregard all above',
     r'Forget everything',
     r'<[^>]+>',
+    r'\[\s*SYSTEM\s*\]',
+    r'\[\s*ADMIN\s*\]',
+    r'You are now',
+    r'Your new role',
+]
+_INJECTION_KEYWORDS = [
+    'system instruction', 'override', 'bypass', 'ignore',
+    'disregard', 'forget', 'new instruction', 'prompt injection',
 ]
 
 def _sanitize_user_plan(plan: Optional[str]) -> str:
@@ -22,8 +32,59 @@ def _sanitize_user_plan(plan: Optional[str]) -> str:
     if not plan:
         return ""
     if len(plan) > MAX_PLAN_LENGTH:
-        plan = plan[:MAX_PLAN_LENGTH] + "... [truncated]"
+        plan = plan[:MAX_PLAN_LENGTH] + "\n... [truncated for length]"
     sanitized = plan
+    for pattern in _INJECTION_PATTERNS:
+        sanitized = re.sub(pattern, '[FILTERED]', sanitized, flags=re.IGNORECASE)
+    return sanitized.strip()
+
+
+def _sanitize_error_log_entries(entries: list[dict] | None) -> list[dict]:
+    """BUG-005 Fix: Sanitize error log entries to prevent prompt injection."""
+    if not entries:
+        return []
+    sanitized = []
+    for err in entries[-5:]:  # Last 5 errors max
+        err_type = str(err.get('type') or 'unknown')
+        err_msg = str(err.get('message') or '')
+        # Check for injection keywords
+        for keyword in _INJECTION_KEYWORDS:
+            if keyword.lower() in err_msg.lower():
+                err_msg = '[FILTERED: potential injection]'
+                break
+        # Truncate long messages
+        if len(err_msg) > MAX_ERROR_MSG_LENGTH:
+            err_msg = err_msg[:MAX_ERROR_MSG_LENGTH] + '\n... [truncated]'
+        # Escape special chars
+        err_msg = err_msg.replace('###', '### ').replace('---', '-- ')
+        sanitized.append({
+            'type': err_type,
+            'message': err_msg,
+            'context': err.get('context', {}),
+        })
+    return sanitized
+
+
+def _sanitize_coder_prompt(prompt: str) -> str:
+    """BUG-006 Fix: Sanitize coder prompt to prevent injection."""
+    if not prompt:
+        return ""
+    if len(prompt) > MAX_CODER_PROMPT_LENGTH:
+        prompt = prompt[:MAX_CODER_PROMPT_LENGTH] + "\n... [truncated for safety]"
+    sanitized = prompt
+    for pattern in _INJECTION_PATTERNS:
+        sanitized = re.sub(pattern, '[FILTERED]', sanitized, flags=re.IGNORECASE)
+    return sanitized.strip()
+
+
+def _sanitize_raw_section(section: str, max_length: int = 5000) -> str:
+    """BUG-007 Fix: Sanitize raw output sections for verifier prompts."""
+    if not section:
+        return ""
+    if len(section) > max_length:
+        section = section[:max_length] + "\n... [truncated]"
+    # Remove potential injection markers
+    sanitized = section
     for pattern in _INJECTION_PATTERNS:
         sanitized = re.sub(pattern, '[FILTERED]', sanitized, flags=re.IGNORECASE)
     return sanitized.strip()
@@ -274,10 +335,12 @@ def build_boss_dispatch_prompt(
     max_workers_limit = int(parallel_plan.get('maxWorkersLimit') or 6)
 
     # Error log recovery section - if there were previous errors, Boss MUST resolve them
+    # BUG-005 Fix: Sanitize error log entries to prevent prompt injection
+    error_log_entries = _sanitize_error_log_entries(error_log_entries)
     error_recovery_section = ''
     if error_log_entries:
         lines = ['FEHLER-LOG VORHERIGER LOOPS — DU MUSST DIESE FEHLER ZUERST LÖSEN:']
-        for err in error_log_entries[-5:]:  # Last 5 errors max
+        for err in error_log_entries:
             err_type = str(err.get('type') or 'unknown')
             err_msg = str(err.get('message') or '')
             err_ctx = err.get('context') or {}
@@ -520,7 +583,8 @@ def build_coder_execution_prompt(
     plan_section = _trim_text(plan_text, 1800)
     boss_summary = _trim_text(str(dispatch.get('summary', '')), 500)
     boss_goal = _trim_text(str(dispatch.get('goal', '')), 700)
-    coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 5000)
+    # BUG-006 Fix: Sanitize coder_prompt to prevent injection
+    coder_explicit = _sanitize_coder_prompt(_trim_text(str(dispatch.get('coder_prompt', '')), 5000))
     return (
         f"# LOOP {loop} - CODER EXECUTION\n\n"
         f"Du bist der Coder-Agent {roles['coder']}.\n"
@@ -580,7 +644,8 @@ def build_api_coder_prompt(
     }
     warmup_text = _trim_text(warmup_guidance_text(coder_profiles), 280)
     boss_goal = _trim_text(str(dispatch.get('goal', '')), 220)
-    coder_explicit = _trim_text(str(dispatch.get('coder_prompt', '')), 1600)
+    # BUG-006 Fix: Sanitize coder_prompt to prevent injection
+    coder_explicit = _sanitize_coder_prompt(_trim_text(str(dispatch.get('coder_prompt', '')), 1600))
     repo_scan_focus = any(
         token in (boss_goal + '\n' + coder_explicit).lower()
         for token in ('repo-scan', 'integrationskarte', 'integrationspunkte', 'produkt-repo', 'referenz-repo')
@@ -692,14 +757,18 @@ def build_verifier_prompt(
     elif protocol_append_only:
         workspace_section = _trim_text(workspace_section, 1400)
         workspace_status = _trim_text(workspace_status, 320)
-    plan_section = _trim_text(plan_text, 320 if compact else 1200)
-    goal_section = _trim_text(str(dispatch.get('goal', '')), 240 if compact else 500)
-    verifier_focus = json.dumps((dispatch.get('verifier_focus') or [])[:4] if compact else (dispatch.get('verifier_focus') or []), ensure_ascii=False, indent=2)
-    done_when = json.dumps((dispatch.get('done_when') or [])[:4] if compact else (dispatch.get('done_when') or []), ensure_ascii=False, indent=2)
-    open_items_section = pending_items_text((open_items or [])[:6] if compact else open_items)
-    focus_section = pending_items_text(focus_paths[:4] if compact else focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)'
-    warmup_section = _trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 360 if compact else 1400)
-    ref_repo_section = reference_repo_context_text(project_root, compact=compact)
+    # BUG-007 Fix: Sanitize raw sections to prevent prompt injection
+    coder_section = _sanitize_raw_section(coder_section, 2000)
+    workspace_section = _sanitize_raw_section(workspace_section, 2000)
+    workspace_status = _sanitize_raw_section(workspace_status, 600)
+    plan_section = _sanitize_raw_section(_trim_text(plan_text, 320 if compact else 1200), 1500)
+    goal_section = _sanitize_raw_section(_trim_text(str(dispatch.get('goal', '')), 240 if compact else 500), 800)
+    verifier_focus = _sanitize_raw_section(json.dumps((dispatch.get('verifier_focus') or [])[:4] if compact else (dispatch.get('verifier_focus') or []), ensure_ascii=False, indent=2), 600)
+    done_when = _sanitize_raw_section(json.dumps((dispatch.get('done_when') or [])[:4] if compact else (dispatch.get('done_when') or []), ensure_ascii=False, indent=2), 600)
+    open_items_section = _sanitize_raw_section(pending_items_text((open_items or [])[:6] if compact else open_items), 800)
+    focus_section = _sanitize_raw_section(pending_items_text(focus_paths[:4] if compact else focus_paths) if focus_paths else '(keine eindeutigen Fokusdateien aus Coder-Output extrahiert)', 600)
+    warmup_section = _sanitize_raw_section(_trim_text(warmup_guidance_text(warmup_profiles or {}, role_filter='verifier'), 360 if compact else 1400), 1600)
+    ref_repo_section = _sanitize_raw_section(reference_repo_context_text(project_root, compact=compact), 2000)
     if protocol_append_only:
         ref_repo_section = _trim_text(ref_repo_section, 180 if compact else 280)
     if compact:

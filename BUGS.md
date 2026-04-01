@@ -50,30 +50,30 @@
 
 ### BUG-005: Prompt Injection durch error_log_entries
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 186-195
+- **Zeile:** 37-65 (_sanitize_error_log_entries)
 - **Beschreibung:** Fehlermeldungen aus vorherigen Loops werden ohne Sanitization in Prompt eingefügt
 - **Impact:** Malicious Error Messages können Boss-Agent manipulieren
-- **Fix:** Fehlermeldungen sanitizen - Strip/Escape von Injection-Keywords
+- **Fix:** ✅ `_sanitize_error_log_entries()` hinzugefügt mit Keyword-Filterung und Längenlimit
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-006: Prompt Injection in coder_prompt
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 429
+- **Zeile:** 68-77 (_sanitize_coder_prompt)
 - **Beschreibung:** `coder_prompt` aus dispatch wird direkt verwendet ohne Validierung
 - **Impact:** Crafted dispatch JSON kann Coder-Agent manipulieren
-- **Fix:** coder_prompt validieren und sanitizen vor Verwendung
+- **Fix:** ✅ `_sanitize_coder_prompt()` hinzugefügt, wird in build_coder_execution_prompt und build_api_coder_prompt verwendet
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-007: Prompt Injection in raw outputs (review prompt)
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 726-729
+- **Zeile:** 80-93 (_sanitize_raw_section)
 - **Beschreibung:** Raw JSON/text aus vorherigen Stages wird direkt eingebettet
 - **Impact:** Unparsierte Rohdaten können Review-Agent manipulieren
-- **Fix:** Nur strukturierte Daten extrahieren, validieren, keine raw unparsed text
+- **Fix:** ✅ `_sanitize_raw_section()` hinzugefügt, wird auf alle Sections in build_verifier_prompt angewendet
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-008: _pause_live ohne Exception Handling
 - **Datei:** `coder/tui.py`
@@ -104,12 +104,12 @@
 
 ### BUG-011: _workspace_backup ohne Timeout
 - **Datei:** `coder/tui.py`
-- **Zeile:** 3527-3531
+- **Zeile:** 3578-3582
 - **Beschreibung:** tar subprocess hat kein Timeout, kann bei hang Filesystem UI blockieren
 - **Impact:** UI freeze, keine Cancel-Möglichkeit
-- **Fix:** Timeout hinzufügen, separate Thread mit Cancel-Fähigkeit
+- **Fix:** ✅ Timeout=300s (5 Minuten) zu subprocess.run hinzugefügt
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-012: _workspace_restore ohne Timeout
 - **Datei:** `coder/tui.py`
@@ -153,12 +153,12 @@
 
 ### BUG-016: Incomplete UTF-8 read
 - **Datei:** `coder/tui.py`
-- **Zeile:** 1574-1578 (read_utf8_char)
+- **Zeile:** 1600-1615 (read_utf8_char)
 - **Beschreibung:** Wenn os.read() empty chunk vor vollständiger UTF-8 Sequenz, wird partial decoded
 - **Impact:** Corrupted non-ASCII input
-- **Fix:** Bessere Handhabung von incomplete sequences
+- **Fix:** ✅ `errors='ignore'` bei decode() behandelt unvollständige Sequenzen gracefully
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT (bereits im Code vorhanden)
 
 ### BUG-017: Inconsistent truncation limits
 - **Datei:** `coder/orchestrator_prompts.py`
@@ -184,12 +184,12 @@
 
 ### BUG-019: String truncation on Unicode
 - **Datei:** `coder/orchestrator_prompts.py`
-- **Zeile:** 676-677
+- **Zeile:** 840
 - **Beschreibung:** `clean[:600]` könnte multi-byte UTF-8 Zeichen splitten
 - **Impact:** Invalid Unicode
-- **Fix:** Unicode-aware truncation verwenden
+- **Fix:** ✅ Python 3 Strings sind Unicode (nicht Bytes) - Slicing ist Unicode-safe
 - **Gefunden von:** Z.AI
-- **Status:** Offen
+- **Status:** ✅ KEIN BUG (Python 3 Verhalten)
 
 ### BUG-020: Type Hints Inconsistency
 - **Datei:** `coder/orchestrator_prompts.py`
@@ -211,12 +211,12 @@
 
 ### BUG-022: Timestamp collision bei Backup
 - **Datei:** `coder/tui.py`
-- **Zeile:** 3522-3524
+- **Zeile:** 3574
 - **Beschreibung:** datetime.now() nutzt Sekunden-Präzision, gleiche Namen bei schnellen Backups
 - **Impact:** Datenverlust bei schnell aufeinanderfolgenden Backups
-- **Fix:** Mikrosekunden hinzufügen oder existierende Datei prüfen
+- **Fix:** ✅ Mikrosekunden zu Timestamp hinzugefügt (%f Format)
 - **Gefunden von:** Codex
-- **Status:** Offen
+- **Status:** ✅ GEFIXT
 
 ### BUG-023: Inconsistent compact/ultra_compact handling
 - **Datei:** `coder/orchestrator_prompts.py`
