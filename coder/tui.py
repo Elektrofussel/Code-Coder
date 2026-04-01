@@ -3575,8 +3575,9 @@ def _workspace_restore(live: Any, fd: int, old: list[Any]) -> str:
         )
         workspace_name = ''
         if probe.returncode == 0:
-            first_entry = probe.stdout.splitlines()[0] if probe.stdout.strip() else ''
-            workspace_name = first_entry.split('/')[0]
+            lines = probe.stdout.strip().splitlines()
+            first_entry = lines[0] if lines else ''
+            workspace_name = first_entry.split('/')[0] if first_entry else ''
 
         if not workspace_name:
             return 'Restore fehlgeschlagen: Backup-Inhalt konnte nicht ermittelt werden'
