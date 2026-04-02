@@ -1,4 +1,4 @@
-# Release Checklist (v1.0.0)
+# Release Checklist (v2.6.0)
 
 - [x] Python modules compile (`python3 -m py_compile coder/*.py`)
 - [x] Full unittest suite passes (`python3 -m unittest discover -s tests`)
