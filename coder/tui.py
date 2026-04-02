@@ -25,7 +25,7 @@ def _tui_signal_handler(signum: int, frame: Any) -> None:
     if _tui_terminal_fd is not None and _tui_terminal_old_settings is not None:
         try:
             termios.tcsetattr(_tui_terminal_fd, termios.TCSADRAIN, _tui_terminal_old_settings)
-        except Exception:
+        except (IOError, OSError):
             pass
     # Re-raise default behavior
     if signum == signal.SIGTSTP:
@@ -88,7 +88,7 @@ try:
     from rich.table import Table
     from rich.text import Text
     from rich import box
-except Exception as e:
+except ImportError as e:
     raise SystemExit(f"Rich TUI unavailable: {e}")
 
 UI_CFG = Path.home() / '.coder' / 'ui.json'
@@ -182,7 +182,7 @@ def _load_ui_cfg() -> dict:
         d.setdefault('page', 'summary')
         d.setdefault('history', [])
         return d
-    except Exception:
+    except (OSError, ValueError):
         return {
             "tail": 20,
             "refresh": 1.0,
@@ -338,7 +338,7 @@ def _load_watchdog(project_root: Path) -> dict:
         return {'actors': {}, 'lastRecovery': '', 'updatedAt': ''}
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (OSError, ValueError):
         return {'actors': {}, 'lastRecovery': '', 'updatedAt': ''}
     data.setdefault('actors', {})
     data.setdefault('lastRecovery', '')
@@ -352,7 +352,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
         sup = supervisor_snapshot(project_root, cfg=load_cfg(), persist=True)
         try:
             recommendation = recommend_runtime_recovery(project_root, cfg=load_cfg())
-        except Exception:
+        except (OSError, RuntimeError):
             recommendation = {}
         return {
             'active': list(sup.get('activeActors') or []),
@@ -367,7 +367,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             'recommendedAction': recommendation if isinstance(recommendation, dict) else {},
             'actors': dict(sup.get('actors') or {}),
         }
-    except Exception:
+    except (OSError, RuntimeError):
         raw = _load_watchdog(project_root)
         actors = raw.get('actors') or {}
         active: list[str] = []
@@ -387,7 +387,7 @@ def _watchdog_snapshot(project_root: Path) -> dict:
             if heartbeat:
                 try:
                     age = max(0, int((now - datetime.fromisoformat(heartbeat)).total_seconds()))
-                except Exception:
+                except (OSError, ValueError):
                     age = 0
             if status in ('running', 'recovering') and timeout_s > 0 and age > timeout_s + 30:
                 stale = True
@@ -474,7 +474,7 @@ def _error_recommendations(state: dict, watchdog: dict) -> list[str]:
             if data and 'parse' in str(data.get('error', '')).lower():
                 recommendations.append('parse -> Agent liefert kein JSON. Retry oder Modell wechseln')
                 break
-        except Exception:
+        except (OSError, RuntimeError):
             pass
 
     return recommendations
@@ -529,7 +529,7 @@ def _context_help_text(page: str, state: dict, watchdog: dict) -> list[str]:
             lines.append('[WARNUNG] Experimentelle Kombination aktiv!')
             lines.append('  Diese Rollenkombination ist nicht offiziell unterstuetzt.')
             lines.append('  Unerwartetes Verhalten moeglich.')
-    except Exception:
+    except (OSError, RuntimeError):
         pass
 
     return lines
@@ -744,7 +744,7 @@ def _project_status_panel(project_root: Path, cfg: dict, state: dict, compact: b
         from .orchestrator import runtime_support_profile, parallel_runtime_snapshot
         support = runtime_support_profile(cfg)
         parallel = parallel_runtime_snapshot(project_root, cfg)
-    except Exception:
+    except (OSError, RuntimeError):
         pass
     txt = Text()
     txt.append('Projektstatus\n', style='bold cyan')
@@ -1174,7 +1174,7 @@ def _footer(status_msg: str, theme: str, mode: str = 'wide', page: str = 'summar
             line.append('  [APPROVED]', style='bold green')
         elif support_status == 'experimental':
             line.append('  [EXPERIMENTAL]', style='bold red')
-    except Exception:
+    except (OSError, RuntimeError):
         pass
     msg = Text(f"\n{status_msg} | theme={theme}", style='dim')
     return Panel(Group(line, msg), border_style='bright_black')
@@ -1295,7 +1295,7 @@ def _meta_table(cfg: dict, project_root: Path, state: dict, compact: bool = Fals
         from .orchestrator import runtime_support_profile, parallel_runtime_snapshot
         support = runtime_support_profile(cfg)
         parallel = parallel_runtime_snapshot(project_root, cfg)
-    except Exception:
+    except (OSError, RuntimeError):
         pass
     t = Table(box=box.MINIMAL, show_header=False, expand=True)
     t.add_column('Key', style='bold', no_wrap=True, width=8 if compact else 10)
@@ -1345,7 +1345,7 @@ def _compact_overview_panel(
         from .orchestrator import runtime_support_profile, parallel_runtime_snapshot
         support = runtime_support_profile(cfg)
         parallel = parallel_runtime_snapshot(project_root, cfg)
-    except Exception:
+    except (OSError, RuntimeError):
         pass
 
     agents = cfg.get('agents', {})
@@ -1517,7 +1517,7 @@ def _current_project_root() -> Path:
         if project_root.exists():
             sup = supervisor_snapshot(project_root, cfg=cfg, persist=True)
             state = sup.get('state') or state
-    except Exception:
+    except (OSError, RuntimeError):
         state = get_state()
     return Path(state.get('projectRoot') or cfg.get('lastProjectRoot') or cfg.get('workspace', '/root')).expanduser().resolve()
 
@@ -1532,7 +1532,7 @@ def _runtime_state(cfg: dict | None = None) -> dict:
             sup = supervisor_snapshot(project_root, cfg=cfg, persist=True)
             return sup.get('state') or state
         return state
-    except Exception:
+    except (OSError, RuntimeError):
         return get_state()
 
 
@@ -1549,7 +1549,7 @@ def _resume_live(live: Any, fd: int) -> None:
     try:
         tty.setcbreak(fd)
         live.start()
-    except Exception as e:
+    except (IOError, OSError) as e:
         import sys
         print(f"Error resuming live display: {e}", file=sys.stderr)
         pass  # Still idempotent if already running
@@ -1752,7 +1752,7 @@ def _run_interactive(live: Any, fd: int, old: list[Any], cmd: list[str], cwd: Pa
     except KeyboardInterrupt:
         # Ctrl+C: finally block handles _resume_live
         return (f'cancelled: {" ".join(cmd)}', 1)
-    except Exception as e:
+    except (IOError, OSError, RuntimeError) as e:
         print(f'failed: {e}')
         if pause_after:
             _wait_return()
@@ -2262,7 +2262,7 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
             capture_output=True,
             timeout=5
         )
-    except Exception:
+    except (OSError, RuntimeError):
         pass
     # Also set for claude-code user if it exists
     try:
@@ -2271,7 +2271,7 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
             capture_output=True,
             timeout=5
         )
-    except Exception:
+    except (OSError, RuntimeError):
         pass
 
     # Fix .git ownership so claude-code can write to it
@@ -2283,7 +2283,7 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
                 capture_output=True,
                 timeout=10
             )
-        except Exception:
+        except (OSError, RuntimeError):
             pass
 
     # Fix Claude Code permissions for claude-code user to allow git commands
@@ -2306,7 +2306,7 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
                     settings['permissions']['allow'].append(p)
             claude_settings.parent.mkdir(parents=True, exist_ok=True)
             claude_settings.write_text(_json.dumps(settings, indent=2))
-        except Exception:
+        except (IOError, OSError):
             pass
 
     try:
@@ -2356,7 +2356,7 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
         try:
             from .orchestrator_defs import append_protocol
             append_protocol(project_root, 'boss-git', 'git-task', f"Task: {task}\n\nOutput:\n{output}")
-        except Exception as ex:
+        except (OSError, RuntimeError) as ex:
             out.write(f'\n[Protocol-Warnung: {ex}]\n')
             out.flush()
 
@@ -2369,7 +2369,7 @@ Pruefe nach erfolgreicher Ausfuehrung die Aenderungen und dokumentiere relevante
 
         return (f'Boss hat Git-Aufgabe abgeschlossen.\nOutput: {log_file}', 0)
 
-    except Exception as e:
+    except (OSError, RuntimeError) as e:
         import traceback
         err = f'Fehler: {e}\n{traceback.format_exc()}'
         sys.stdout.write(err + '\n')
@@ -2386,7 +2386,7 @@ def _has_tmux_session(session_name: str) -> bool:
             check=False
         )
         return result.returncode == 0
-    except Exception:
+    except (OSError, RuntimeError):
         return False
 
 
@@ -2701,7 +2701,7 @@ def _prompt_parallel_run(live: Any, fd: int, old: list[Any]) -> tuple[bool, int,
         raise
     try:
         max_parallel = max(1, int(raw_max))
-    except Exception:
+    except (OSError, ValueError):
         max_parallel = max(1, default_max or 1)
     try:
         raw_dry = _prompt_line(live, fd, old, 'Dry-Run [y/n]', 'n').strip().lower()
@@ -2977,12 +2977,12 @@ def _exec_palette(cmd: str, live: Any, fd: int, old: list[Any], project_root: Pa
     if action == 'tail':
         try:
             return ('tail set', None, {'tail': max(5, int(arg))})
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid tail value', 1, {})
     if action == 'refresh':
         try:
             return ('refresh set', None, {'refresh': max(0.2, float(arg))})
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid refresh value', 1, {})
     if action == 'theme':
         if arg in ('dark', 'light'):
@@ -3058,21 +3058,21 @@ def _exec_palette(cmd: str, live: Any, fd: int, old: list[Any], project_root: Pa
     if action == 'code':
         try:
             loops, warmup_mode, parallel_enabled, max_parallel, workers, dry_run = _parse_code_run_args(arg)
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid code arguments', 1, {})
         m, rc = _start_code_run(loops, warmup_mode=warmup_mode, parallel_enabled=parallel_enabled, max_parallel=max_parallel, workers=workers, dry_run=dry_run)
         return (m, rc, {})
     if action == 'recover':
         try:
             loops = max(1, int(arg)) if arg else 1
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid recover loop count', 1, {})
         m, rc = _start_auto_recover(loops)
         return (m, rc, {})
     if action == 'resume':
         try:
             loops = max(1, int(arg)) if arg else 1
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid resume loop count', 1, {})
         m, rc = _start_resume_run(loops)
         return (m, rc, {})
@@ -3083,28 +3083,28 @@ def _exec_palette(cmd: str, live: Any, fd: int, old: list[Any], project_root: Pa
         actor = parts[0]
         try:
             loop = int(parts[1]) if len(parts) > 1 else 0
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid retry loop', 1, {})
         m, rc = _start_retry_actor(actor, loop=loop, max_loops=1)
         return (m, rc, {})
     if action == 'restart-loop':
         try:
             loop = int(arg) if arg else 0
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid restart-loop value', 1, {})
         m, rc = _start_restart_loop(loop=loop, max_loops=1)
         return (m, rc, {})
     if action == 'warmup':
         try:
             loops = max(1, int(arg)) if arg else 1
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid warmup loop count', 1, {})
         m, rc = _start_code_run(loops, warmup_mode='warmup')
         return (m, rc, {})
     if action in ('warmup-refresh', 'warmup_refresh'):
         try:
             loops = max(1, int(arg)) if arg else 1
-        except Exception:
+        except (OSError, ValueError):
             return ('invalid warmup-refresh loop count', 1, {})
         m, rc = _start_code_run(loops, warmup_mode='refresh')
         return (m, rc, {})
@@ -3340,7 +3340,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     raw = _prompt_line(live, fd, old, 'Max loops fuer coder code', '1')
                     try:
                         loops = max(1, int(raw))
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='code run'; last_rc=1
                         continue
@@ -3357,7 +3357,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     raw = _prompt_line(live, fd, old, 'Max loops', '1')
                     try:
                         loops = max(1, int(raw))
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='parallel run'; last_rc=1
                         continue
@@ -3379,7 +3379,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Warm-up Run', '1')
                     try:
                         loops = max(1, int(raw))
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='warmup run'; last_rc=1
                         continue
@@ -3391,7 +3391,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Warm-up Refresh Run', '1')
                     try:
                         loops = max(1, int(raw))
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='warmup refresh run'; last_rc=1
                         continue
@@ -3408,7 +3408,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Auto-Recovery', '1')
                     try:
                         loops = max(1, int(raw))
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='auto recover'; last_rc=1
                         continue
@@ -3419,7 +3419,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     raw = _prompt_line(live, fd, old, 'Max loops fuer Resume-Run', '1')
                     try:
                         loops = max(1, int(raw))
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltige loop-Anzahl'
                         last_action='resume'; last_rc=1
                         continue
@@ -3436,7 +3436,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     actor = parts[0]
                     try:
                         loop = int(parts[1]) if len(parts) > 1 else 0
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltiger retry loop'
                         last_action='retry actor'; last_rc=1
                         continue
@@ -3447,12 +3447,12 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                     default_loop = '0'
                     try:
                         default_loop = str(_pipeline_snapshot(_current_project_root(), load_cfg(), _runtime_state(load_cfg())).get('loop') or 0)
-                    except Exception:
+                    except (OSError, ValueError):
                         default_loop = '0'
                     raw = _prompt_line(live, fd, old, 'Loop neu starten (0 = letzter relevanter)', default_loop)
                     try:
                         loop = int(raw) if raw else 0
-                    except Exception:
+                    except (OSError, ValueError):
                         status_msg = 'ungueltiger Loop'
                         last_action='restart loop'; last_rc=1
                         continue
@@ -3484,7 +3484,7 @@ def run_tui(tail: int = 20, refresh: float = 1.0) -> None:
                         tty.setcbreak(fd)  # Put back in cbreak mode
                         try:
                             live.start()
-                        except Exception:
+                        except (IOError, OSError):
                             pass  # Already running - idempotent
                     last_action='boss chat'; last_rc=0
                     toast_msg = 'Boss chat closed'; toast_ts = time.time()
@@ -3632,7 +3632,7 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> str:
                 try:
                     shutil.rmtree(dir_path)
                     deleted.append(str(dir_path))
-                except Exception as e:
+                except (IOError, OSError) as e:
                     errors.append(f'{dir_path}: {e}')
 
         # Global config dir in home
@@ -3641,7 +3641,7 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> str:
             try:
                 shutil.rmtree(global_coder)
                 deleted.append(str(global_coder))
-            except Exception as e:
+            except (IOError, OSError) as e:
                 errors.append(f'{global_coder}: {e}')
 
         if delete_projekt:
@@ -3651,7 +3651,7 @@ def _workspace_cleanup(live: Any, fd: int, old: list[Any]) -> str:
                     try:
                         file_path.unlink()
                         deleted.append(str(file_path))
-                    except Exception as e:
+                    except (IOError, OSError) as e:
                         errors.append(f'{file_path}: {e}')
 
         msg = f'Cleanup: {len(deleted)} geloescht'
@@ -3829,7 +3829,7 @@ def _run_boss_chat_tui() -> str:
                 parsed = _parse_boss_chat_history_line(line)
                 if parsed is not None:
                     entries.append(parsed)
-        except Exception:
+        except (OSError, ValueError):
             return []
         return entries
 
@@ -3839,7 +3839,7 @@ def _run_boss_chat_tui() -> str:
                 import json
                 state = json.loads(state_file.read_text(encoding='utf-8'))
                 return state.get('phase', 'initial')
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return 'initial'
 
@@ -4152,13 +4152,13 @@ def _run_boss_chat_tui() -> str:
             # Read content first
             try:
                 content = chat_cmds.read_text(encoding='utf-8', errors='ignore').strip()
-            except Exception:
+            except (OSError, RuntimeError):
                 return False, ''
             
             # Check mtime AFTER reading (to detect if file changed during read)
             try:
                 current_mtime = chat_cmds.stat().st_mtime
-            except Exception:
+            except (OSError, RuntimeError):
                 return False, ''
                 
             if current_mtime == last_cmds_mtime or not content:
@@ -4171,7 +4171,7 @@ def _run_boss_chat_tui() -> str:
             # This ensures we don't lose commands if read fails
             try:
                 chat_cmds.write_text('', encoding='utf-8')
-            except Exception:
+            except (IOError, OSError):
                 # If we can't clear the file, we might process the same command again
                 # But that's better than losing a command
                 pass
@@ -4252,14 +4252,14 @@ def _run_boss_chat_tui() -> str:
                     try:
                         status = get_state().get('status', 'unknown')
                         return True, f'📊 Aktueller Status: {status}'
-                    except Exception:
+                    except (OSError, RuntimeError):
                         return True, '📊 Status: Nicht verfügbar'
                 
                 elif cmd == '/stop':
                     _stop_boss_chat_agent()
                     return True, '🛑 Stop signalisiert'
                     
-        except Exception as e:
+        except (OSError, RuntimeError) as e:
             import traceback
             error_detail = traceback.format_exc()
             return False, f'❌ Fehler bei Kommando-Ausführung: {e}\n{error_detail[:200]}'
@@ -4354,7 +4354,7 @@ def _run_boss_chat_tui() -> str:
                                 got_response = True
                                 scroll_offset = 999999  # Scroll to bottom on new response
                                 break
-                    except Exception:
+                    except (OSError, RuntimeError):
                         pass
 
                 if history_file.exists():
@@ -4363,7 +4363,7 @@ def _run_boss_chat_tui() -> str:
                         if current_history_mtime != last_history_mtime:
                             last_history_mtime = current_history_mtime
                             history_entries = load_history()
-                    except Exception:
+                    except (OSError, RuntimeError):
                         pass
 
             if not command_executed:
