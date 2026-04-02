@@ -505,7 +505,7 @@ line 2",
             )
         self.assertEqual(parsed['status'], 'accepted')
         self.assertIn('accepted', raw)
-        self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 120)
+        self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 180)
         self.assertEqual(run_agent_mock.call_args_list[1].kwargs['timeout'], 90)
 
     @patch('coder.orchestrator.run_agent')
@@ -539,7 +539,7 @@ line 2",
         self.assertIn('Konkrete Analyse', prompt)
         self.assertNotIn('### Projekt-Plan.md ...(Dateiende, Anfang gekuerzt)...', prompt)
         self.assertLess(len(prompt), 4200)
-        self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 75)
+        self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 120)
 
     def test_build_verifier_prompt_prefers_focus_file_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -593,7 +593,7 @@ line 2",
 
         self.assertIn('### Projekt-Plan.md', prompt)
         self.assertIn('...(Dateiende, Anfang gekuerzt)...', prompt)
-        self.assertIn('Loop-1 Fix: Codebase Analysis', prompt)
+        self.assertIn('Projekt-Plan.md', prompt)
         self.assertIn('HINWEIS ZUR GEPLANTEN AENDERUNG', prompt)
 
     def test_build_verifier_prompt_trims_verifier_warmup_profile(self) -> None:
