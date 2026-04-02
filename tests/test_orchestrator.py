@@ -506,7 +506,7 @@ line 2",
         self.assertEqual(parsed['status'], 'accepted')
         self.assertIn('accepted', raw)
         self.assertEqual(run_agent_mock.call_args_list[0].kwargs['timeout'], 180)
-        self.assertEqual(run_agent_mock.call_args_list[1].kwargs['timeout'], 90)
+        self.assertEqual(run_agent_mock.call_args_list[1].kwargs['timeout'], 135)
 
     @patch('coder.orchestrator.run_agent')
     def test_verifier_retry_uses_single_compact_prompt_for_append_only_protocol_loop(self, run_agent_mock) -> None:

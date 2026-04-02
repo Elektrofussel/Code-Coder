@@ -100,14 +100,14 @@ class InstallerScriptTest(TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         stdout = result.stdout
 
-        self.assertIn("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install", stdout)
+        self.assertIn("DRY-RUN: sudo apt-get -o Dpkg::Use-Pty=0 -y -qq install", stdout)
         self.assertIn(" git ", f" {stdout} ")
         self.assertIn(" python3 ", f" {stdout} ")
         self.assertIn(" curl ", f" {stdout} ")
         self.assertIn(" ca-certificates ", f" {stdout} ")
         self.assertIn(" nodejs ", f" {stdout} ")
         self.assertIn(" npm ", f" {stdout} ")
-        self.assertIn("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git", stdout)
+        self.assertIn("DRY-RUN: sudo git clone --branch main https://example.invalid/Code-Coder.git", stdout)
         self.assertIn("DRY-RUN: curl -fsSL https://claude.ai/install.sh | bash", stdout)
         self.assertIn("DRY-RUN: npm install -g @openai/codex", stdout)
         self.assertIn("DRY-RUN: refresh bash completion via", stdout)
@@ -116,8 +116,8 @@ class InstallerScriptTest(TestCase):
         self.assertIn("DRY-RUN: write /usr/local/bin/claude", stdout)
         self.assertIn("DRY-RUN: validate sudoers via visudo -cf /etc/sudoers.d/code-coder-claude", stdout)
         self.assertLess(
-            stdout.index("DRY-RUN: apt-get -o Dpkg::Use-Pty=0 -y -qq install"),
-            stdout.index("DRY-RUN: git clone --branch main https://example.invalid/Code-Coder.git"),
+            stdout.index("DRY-RUN: sudo apt-get -o Dpkg::Use-Pty=0 -y -qq install"),
+            stdout.index("DRY-RUN: sudo git clone --branch main https://example.invalid/Code-Coder.git"),
         )
         self.assertIn("DRY-RUN: verify coder via coder --help", stdout)
         self.assertIn("DRY-RUN: verify claude via claude --help", stdout)
@@ -133,7 +133,7 @@ class InstallerScriptTest(TestCase):
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("- pkg-manager: dnf", result.stdout)
-        self.assertIn("DRY-RUN: dnf -y install", result.stdout)
+        self.assertIn("DRY-RUN: sudo dnf -y install", result.stdout)
         self.assertIn("python3-rich", result.stdout)
         self.assertIn("python3-cryptography", result.stdout)
         self.assertNotIn("apt-get -o Dpkg::Use-Pty=0 -y -qq install", result.stdout)
@@ -148,7 +148,7 @@ class InstallerScriptTest(TestCase):
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("- pkg-manager: pacman", result.stdout)
-        self.assertIn("DRY-RUN: pacman -S --noconfirm --needed", result.stdout)
+        self.assertIn("DRY-RUN: sudo pacman -S --noconfirm --needed", result.stdout)
         self.assertIn("python-rich", result.stdout)
         self.assertIn("python-cryptography", result.stdout)
         self.assertIn(" python ", f" {result.stdout} ")
@@ -224,6 +224,19 @@ class InstallerScriptTest(TestCase):
         self._write_executable(
             fakebin / "runuser",
             "#!/usr/bin/env bash\nset -euo pipefail\nexit 23\n",
+        )
+        self._write_executable(
+            fakebin / "install",
+            """#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "-d" ]; then
+    # Get the last argument (directory path)
+    for last; do true; done
+    mkdir -p "$last"
+else
+    exec /usr/bin/install "$@"
+fi
+""",
         )
         env = self._build_env(
             root,
