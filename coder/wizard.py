@@ -1876,6 +1876,17 @@ def run_config_wizard(strict: bool = True) -> None:
 
 
 def run_wizard(strict: bool = True) -> None:
-    """Deprecated: Redirects to Control Center setup."""
+    """Deprecated: Redirects to Control Center setup.
+    
+    .. deprecated:: 2.6.0
+        Use :func:`run_interactive_setup_wizard` from :mod:`control_center.setup` instead.
+    """
+    import warnings
+    warnings.warn(
+        "run_wizard() is deprecated since v2.6.0. "
+        "Use control_center.setup.run_interactive_setup_wizard() instead.",
+        DeprecationWarning,
+        stacklevel=2
+    )
     from .control_center.setup import run_interactive_setup_wizard
     run_interactive_setup_wizard()
