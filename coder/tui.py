@@ -1599,7 +1599,16 @@ def _parse_boss_chat_history_line(line: str) -> tuple[str, str] | None:
 
 
 def _prompt_boss_chat_input(prompt: str = '> ') -> str:
-    """Read one editable line with left/right arrows, delete and ESC cancel."""
+    """Read one editable line with left/right arrows, delete and ESC cancel.
+    
+    Returns special scroll command strings for arrow keys when buffer is empty:
+    - '\x01SCROLL_UP' for Up arrow
+    - '\x01SCROLL_DOWN' for Down arrow  
+    - '\x01PAGE_UP' for Page Up
+    - '\x01PAGE_DOWN' for Page Down
+    - '\x01HOME' for Home key
+    - '\x01END' for End key
+    """
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return input(prompt)
 
@@ -1675,14 +1684,38 @@ def _prompt_boss_chat_input(prompt: str = '> ') -> str:
                     sys.stdout.flush()
                     return ''.join(buffer)
                 seq2 = os.read(fd, 1).decode('utf-8', errors='ignore')
-                if seq2 == 'D' and cursor > 0:
+                
+                # Handle scroll keys when buffer is empty - return scroll commands
+                if seq2 == 'A':  # Up arrow
+                    if not buffer:
+                        return '\x01SCROLL_UP'
+                    if cursor > 0:
+                        cursor -= 1
+                elif seq2 == 'B':  # Down arrow
+                    if not buffer:
+                        return '\x01SCROLL_DOWN'
+                    if cursor < len(buffer):
+                        cursor += 1
+                elif seq2 == 'D' and cursor > 0:
                     cursor -= 1
                 elif seq2 == 'C' and cursor < len(buffer):
                     cursor += 1
-                elif seq2 == 'H':
+                elif seq2 == 'H':  # Home
+                    if not buffer:
+                        return '\x01HOME'
                     cursor = 0
-                elif seq2 == 'F':
+                elif seq2 == 'F':  # End
+                    if not buffer:
+                        return '\x01END'
                     cursor = len(buffer)
+                elif seq2 == '5':  # Page Up (5~)
+                    seq3 = os.read(fd, 1).decode('utf-8', errors='ignore')
+                    if seq3 == '~' and not buffer:
+                        return '\x01PAGE_UP'
+                elif seq2 == '6':  # Page Down (6~)
+                    seq3 = os.read(fd, 1).decode('utf-8', errors='ignore')
+                    if seq3 == '~' and not buffer:
+                        return '\x01PAGE_DOWN'
                 elif seq2 == '3':
                     seq3 = os.read(fd, 1).decode('utf-8', errors='ignore')
                     if seq3 == '~' and cursor < len(buffer):
@@ -4056,10 +4089,10 @@ def _run_boss_chat_tui() -> str:
         elif cmd == 'page_down':
             scroll_offset = max(0, scroll_offset + visible_lines_count // 2)
             return True
-        elif cmd == 'scroll_top':
+        elif cmd in ('scroll_top', 'home'):
             scroll_offset = 0
             return True
-        elif cmd == 'scroll_bottom':
+        elif cmd in ('scroll_bottom', 'end'):
             scroll_offset = 999999  # Will be clamped in build_panel
             return True
         return False
@@ -4245,8 +4278,8 @@ def _run_boss_chat_tui() -> str:
 
             # Handle scroll commands from special input
             if user_input.startswith('\x01'):
-                # Scroll command encoded
-                cmd = user_input[1:]
+                # Scroll command encoded - convert to lowercase for handle_scroll_command
+                cmd = user_input[1:].lower()
                 if handle_scroll_command(cmd):
                     redraw(history_entries)
                     continue
