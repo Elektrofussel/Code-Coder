@@ -314,14 +314,14 @@ def export_config_bundle(path_str: str, with_secrets: bool = False) -> Path:
                 if path.exists():
                     try:
                         cc_data[label] = json.loads(path.read_text(encoding='utf-8'))
-                    except Exception:
-                        pass
+                    except (IOError, OSError, ValueError) as e:
+                        logger.warning(f"Config read error: {e}")
             if with_secrets:
                 if CC_SECRETS.exists():
                     try:
                         cc_data['secrets'] = json.loads(CC_SECRETS.read_text(encoding='utf-8'))
-                    except Exception:
-                        pass
+                    except (IOError, OSError, ValueError) as e:
+                        logger.warning(f"Secrets read error: {e}")
                 if MASTER_KEY_FILE.exists():
                     cc_data['masterKey'] = MASTER_KEY_FILE.read_text(encoding='utf-8').strip()
             bundle['controlCenter'] = cc_data
@@ -617,8 +617,8 @@ def apply_structured_changes_to_workspace(workspace: Path, project_root: Path, c
                 path = workspace / rel_path
                 path.mkdir(parents=True, exist_ok=True)
                 applied.append(f'created {rel_path}/')
-        except Exception:
-            pass
+        except (IOError, OSError) as e:
+            logger.warning(f"Directory creation error: {e}")
 
     # Handle file_writes
     for item in coder_json.get('file_writes') or []:
@@ -637,8 +637,8 @@ def apply_structured_changes_to_workspace(workspace: Path, project_root: Path, c
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding='utf-8')
             applied.append(f'{"modified" if existed else "created"} {rel_path}')
-        except Exception:
-            pass
+        except (IOError, OSError) as e:
+            logger.warning(f"File write error: {e}")
 
     # Handle file_deletes
     for raw_file in coder_json.get('file_deletes') or []:
@@ -652,8 +652,8 @@ def apply_structured_changes_to_workspace(workspace: Path, project_root: Path, c
                 applied.append(f'deleted {rel_path}')
             else:
                 applied.append(f'skipped_missing {rel_path}')
-        except Exception:
-            pass
+        except (IOError, OSError) as e:
+            logger.warning(f"File delete error: {e}")
 
     return applied
 
@@ -832,7 +832,8 @@ def parallel_runtime_snapshot(project_root: Path, cfg: dict) -> dict:
         if path.exists():
             try:
                 data = json.loads(path.read_text(encoding='utf-8'))
-            except Exception:
+            except (IOError, OSError, ValueError) as e:
+                logger.warning(f"State file read error: {e}")
                 data = {}
         else:
             data = {}
@@ -860,7 +861,8 @@ def _verifier_backlog_count(project_root: Path) -> int:
         data = json.loads(vq_path.read_text(encoding='utf-8'))
         tasks = list(data.get('tasks') or [])
         return sum(1 for t in tasks if str(t.get('status') or '') not in ('accepted', 'cancelled'))
-    except Exception:
+    except (IOError, OSError, ValueError, TypeError) as e:
+        logger.warning(f"Task counter error: {e}")
         return 0
 
 
@@ -2771,7 +2773,8 @@ def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
                     return True, 'credential validation ok'
                 detail = error or str(getattr(status, 'value', status) or 'validation failed')
                 return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
-        except Exception:
+        except (AttributeError, ValueError, TypeError) as e:
+            logger.debug(f"Agent check error: {e}")
             pass
     if agent.name == 'zai':
         try:
@@ -2792,7 +2795,8 @@ def provider_probe(agent: AgentSpec, workdir: Path) -> tuple[bool, str]:
                     return True, 'credential validation ok'
                 detail = error or str(getattr(status, 'value', status) or 'validation failed')
                 return False, f"{classify_provider_issue(detail)} | {detail[:240]}"
-        except Exception:
+        except (AttributeError, ValueError, TypeError) as e:
+            logger.debug(f"Agent check error: {e}")
             pass
     try:
         out = run_agent(agent, 'Reply exactly: OK', workdir, timeout=60)
@@ -2883,7 +2887,8 @@ def doctor(fix: bool = False, repair: bool = False, dry_run: bool = False) -> in
     try:
         from .control_center.bridge import sync_cc_to_config
         sync_cc_to_config()
-    except Exception:
+    except (ImportError, ModuleNotFoundError) as e:
+        logger.warning(f"Bridge import error: {e}")
         pass
     cfg = load_cfg()
     print('# coder doctor')
