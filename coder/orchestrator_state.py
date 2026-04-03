@@ -63,7 +63,7 @@ def load_loop_state(project_root: Path) -> dict:
         return {'last_loop': 0, 'pending_items': [], 'history': []}
     try:
         return json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         return {'last_loop': 0, 'pending_items': [], 'history': []}
 
 
@@ -76,7 +76,7 @@ def save_loop_state(project_root: Path, state: dict) -> None:
         # NOTE: cross-module dependency – supervisor_snapshot lives in orchestrator.py
         from .orchestrator import supervisor_snapshot
         supervisor_snapshot(project_root, persist=True)
-    except Exception:
+    except (ImportError, AttributeError):
         pass
 
 
@@ -94,7 +94,7 @@ def load_current_run(project_root: Path) -> dict:
         return {}
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -107,7 +107,7 @@ def save_current_run(project_root: Path, data: dict) -> None:
         # NOTE: cross-module dependency – supervisor_snapshot lives in orchestrator.py
         from .orchestrator import supervisor_snapshot
         supervisor_snapshot(project_root, persist=True)
-    except Exception:
+    except (ImportError, AttributeError):
         pass
 
 
@@ -150,7 +150,7 @@ def load_resume_points_state(project_root: Path) -> dict:
         }
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -218,7 +218,7 @@ def load_recovery_history(project_root: Path) -> dict:
         return {'updatedAt': '', 'lastEvent': {}, 'events': []}
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -320,7 +320,7 @@ def load_pause_request_state(project_root: Path) -> dict:
         return {'runId': '', 'requestedAt': '', 'requestedBy': '', 'reason': '', 'appliedAt': ''}
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -352,7 +352,7 @@ def clear_pause_request(project_root: Path) -> None:
     if path.exists():
         try:
             path.unlink()
-        except Exception:
+        except (PermissionError, OSError):
             save_pause_request_state(project_root, {'runId': '', 'requestedAt': '', 'requestedBy': '', 'reason': '', 'appliedAt': ''})
 
 
@@ -387,7 +387,7 @@ def load_supervisor_state(project_root: Path) -> dict:
         return {}
     try:
         data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
