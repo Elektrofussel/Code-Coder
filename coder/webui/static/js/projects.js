@@ -499,3 +499,132 @@ class ProjectsView {
 
 // Global instance for access from inline handlers
 let ProjectsViewInstance = null;
+
+// Initialize on DOMContentLoaded if not already done by app.js
+document.addEventListener('DOMContentLoaded', () => {
+    if (!ProjectsViewInstance) {
+        ProjectsViewInstance = new ProjectsView();
+    }
+});
+
+    // ============================================
+    // Git Clone Support
+    // ============================================
+    
+    showCloneProjectModal() {
+        // Erstelle Clone-Modal wenn nicht vorhanden
+        if (!this.cloneModal) {
+            this.createCloneModal();
+        }
+        
+        this.cloneModal.classList.add('active');
+        this.cloneNameInput?.focus();
+    }
+    
+    hideCloneProjectModal() {
+        this.cloneModal?.classList.remove('active');
+    }
+    
+    createCloneModal() {
+        this.cloneModal = document.createElement('div');
+        this.cloneModal.className = 'modal';
+        this.cloneModal.innerHTML = `
+            <div class="modal-overlay"></div>
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h3><i class="fab fa-git-alt"></i> Clone Repository</h3>
+                    <button class="modal-close" id="clone-modal-close"><i class="fas fa-times"></i></button>
+                </div>
+                <div class="modal-body">
+                    <div class="form-group">
+                        <label>Project Name</label>
+                        <input type="text" id="clone-project-name" placeholder="my-project">
+                    </div>
+                    <div class="form-group">
+                        <label>Repository URL</label>
+                        <input type="text" id="clone-repo-url" placeholder="https://github.com/user/repo.git">
+                        <small>Supports GitHub, Gitea, GitLab, and other git repositories</small>
+                    </div>
+                    <div class="form-group">
+                        <label>Local Path</label>
+                        <input type="text" id="clone-local-path" placeholder="/home/user/projects/my-project">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" id="clone-modal-cancel">Cancel</button>
+                    <button class="btn btn-primary" id="clone-modal-confirm"><i class="fab fa-git-alt"></i> Clone</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(this.cloneModal);
+        
+        // Bind elements
+        this.cloneNameInput = document.getElementById('clone-project-name');
+        this.cloneUrlInput = document.getElementById('clone-repo-url');
+        this.clonePathInput = document.getElementById('clone-local-path');
+        this.cloneModalClose = document.getElementById('clone-modal-close');
+        this.cloneModalCancel = document.getElementById('clone-modal-cancel');
+        this.cloneModalConfirm = document.getElementById('clone-modal-confirm');
+        
+        // Bind events
+        this.cloneModalClose?.addEventListener('click', () => this.hideCloneProjectModal());
+        this.cloneModalCancel?.addEventListener('click', () => this.hideCloneProjectModal());
+        this.cloneModalConfirm?.addEventListener('click', () => this.handleCloneProject());
+        this.cloneModal.querySelector('.modal-overlay')?.addEventListener('click', () => this.hideCloneProjectModal());
+    }
+    
+    async handleCloneProject() {
+        const name = this.cloneNameInput?.value.trim();
+        const url = this.cloneUrlInput?.value.trim();
+        const path = this.clonePathInput?.value.trim();
+        
+        if (!name) {
+            Notifications.warning('Please enter a project name');
+            this.cloneNameInput?.focus();
+            return;
+        }
+        
+        if (!url) {
+            Notifications.warning('Please enter a repository URL');
+            this.cloneUrlInput?.focus();
+            return;
+        }
+        
+        if (!path) {
+            Notifications.warning('Please enter a local path');
+            this.clonePathInput?.focus();
+            return;
+        }
+        
+        // Disable button during clone
+        if (this.cloneModalConfirm) {
+            this.cloneModalConfirm.disabled = true;
+            this.cloneModalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Cloning...';
+        }
+        
+        try {
+            const response = await fetch('/api/projects/clone', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, url, path })
+            });
+            
+            const result = await response.json();
+            
+            if (result.success) {
+                Notifications.success(`Repository cloned successfully!`);
+                this.hideCloneProjectModal();
+                await this.loadProjects();
+            } else {
+                Notifications.error(result.error || 'Failed to clone repository');
+            }
+        } catch (error) {
+            console.error('Clone error:', error);
+            Notifications.error('Failed to clone repository: ' + error.message);
+        } finally {
+            if (this.cloneModalConfirm) {
+                this.cloneModalConfirm.disabled = false;
+                this.cloneModalConfirm.innerHTML = '<i class="fab fa-git-alt"></i> Clone';
+            }
+        }
+    }

@@ -318,4 +318,104 @@ def save_chat_message(project_id: str) -> Any:
     return jsonify({
         "success": True,
         "data": message,
+
+
+@bp.route("/clone", methods=["POST"])
+def clone_project() -> Any:
+    """Clone a git repository as a new project.
+    
+    Request Body:
+        - name: Project name
+        - url: Git repository URL (GitHub, Gitea, etc.)
+        - path: Local directory to clone into
+        
+    Returns:
+        JSON response with created project.
+    """
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json"
+        }), 400
+    
+    data = request.get_json()
+    name = data.get("name", "").strip()
+    url = data.get("url", "").strip()
+    path = data.get("path", "").strip()
+    
+    if not name:
+        return jsonify({
+            "success": False,
+            "error": "Project name is required"
+        }), 400
+    
+    if not url:
+        return jsonify({
+            "success": False,
+            "error": "Repository URL is required"
+        }), 400
+        
+    if not path:
+        return jsonify({
+            "success": False,
+            "error": "Local path is required"
+        }), 400
+    
+    # Validate URL (basic check for git URLs)
+    if not (url.startswith("http://") or url.startswith("https://") or url.startswith("git@")):
+        return jsonify({
+            "success": False,
+            "error": "Invalid git repository URL"
+        }), 400
+    
+    target_path = Path(path)
+    
+    # Check if directory already exists
+    if target_path.exists():
+        return jsonify({
+            "success": False,
+            "error": f"Directory already exists: {path}"
+        }), 409
+    
+    try:
+        # Create parent directory
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Clone the repository
+        import subprocess
+        result = subprocess.run(
+            ["git", "clone", url, str(target_path)],
+            capture_output=True,
+            text=True,
+            timeout=120
+        )
+        
+        if result.returncode != 0:
+            return jsonify({
+                "success": False,
+                "error": f"Git clone failed: {result.stderr}"
+            }), 500
+        
+        # Create project in registry
+        registry = get_registry()
+        project = registry.add_project(name, str(target_path))
+        
+        return jsonify({
+            "success": True,
+            "message": f"Project cloned successfully from {url}",
+            "data": project
+        }), 201
+        
+    except subprocess.TimeoutExpired:
+        return jsonify({
+            "success": False,
+            "error": "Git clone timed out (120s). Repository may be too large."
+        }), 504
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": f"Failed to clone project: {str(e)}"
+        }), 500
+
+
     }), 201
