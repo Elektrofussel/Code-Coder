@@ -9,61 +9,89 @@
 </head>
 <body>
     <div id="app">
+        <!-- Loading Overlay -->
+        <div class="loading-overlay" id="loading-overlay" role="status" aria-live="polite" aria-label="Loading">
+            <div class="loading-overlay-content">
+                <div class="loading-spinner large"></div>
+                <p class="loading-text" id="loading-text">Loading...</p>
+            </div>
+        </div>
+
         <!-- Sidebar Navigation -->
-        <aside class="sidebar" id="sidebar">
+        <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main Navigation">
             <div class="sidebar-header">
                 <div class="logo">
-                    <i class="fas fa-code"></i>
+                    <i class="fas fa-code" aria-hidden="true"></i>
                     <span>Code-Coder</span>
                 </div>
             </div>
             
-            <nav class="sidebar-nav">
-                <a href="#dashboard" class="nav-item active" data-view="dashboard">
-                    <i class="fas fa-tachometer-alt"></i>
+            <nav class="sidebar-nav" role="menubar" aria-label="Navigation Menu">
+                <a href="#dashboard" class="nav-item active" data-view="dashboard" role="menuitem" 
+                   aria-label="Dashboard - Overview of your coding environment" tabindex="0">
+                    <i class="fas fa-tachometer-alt" aria-hidden="true"></i>
                     <span>Dashboard</span>
+                    <kbd class="shortcut-hint">Alt+1</kbd>
                 </a>
-                <a href="#projects" class="nav-item" data-view="projects">
-                    <i class="fas fa-folder-open"></i>
+                <a href="#projects" class="nav-item" data-view="projects" role="menuitem"
+                   aria-label="Projects - Manage your coding projects" tabindex="0">
+                    <i class="fas fa-folder-open" aria-hidden="true"></i>
                     <span>Projects</span>
+                    <kbd class="shortcut-hint">Alt+2</kbd>
                 </a>
-                <a href="#workspace" class="nav-item" data-view="workspace">
-                    <i class="fas fa-folder-tree"></i>
+                <a href="#workspace" class="nav-item" data-view="workspace" role="menuitem"
+                   aria-label="Workspace - File browser and editor" tabindex="0">
+                    <i class="fas fa-folder-tree" aria-hidden="true"></i>
                     <span>Workspace</span>
+                    <kbd class="shortcut-hint">Alt+3</kbd>
                 </a>
-                <a href="#git" class="nav-item" data-view="git">
-                    <i class="fab fa-git-alt"></i>
+                <a href="#git" class="nav-item" data-view="git" role="menuitem"
+                   aria-label="Git - Version control management" tabindex="0">
+                    <i class="fab fa-git-alt" aria-hidden="true"></i>
                     <span>Git</span>
+                    <kbd class="shortcut-hint">Alt+4</kbd>
                 </a>
-                <a href="#orchestrator" class="nav-item" data-view="orchestrator">
-                    <i class="fas fa-project-diagram"></i>
+                <a href="#orchestrator" class="nav-item" data-view="orchestrator" role="menuitem"
+                   aria-label="Orchestrator - Agent orchestration and workflow" tabindex="0">
+                    <i class="fas fa-project-diagram" aria-hidden="true"></i>
                     <span>Orchestrator</span>
+                    <kbd class="shortcut-hint">Alt+5</kbd>
                 </a>
-                <a href="#agents" class="nav-item" data-view="agents">
-                    <i class="fas fa-robot"></i>
+                <a href="#agents" class="nav-item" data-view="agents" role="menuitem"
+                   aria-label="Agents - Configure and manage AI agents" tabindex="0">
+                    <i class="fas fa-robot" aria-hidden="true"></i>
                     <span>Agents</span>
+                    <kbd class="shortcut-hint">Alt+6</kbd>
                 </a>
-                <a href="#roles" class="nav-item" data-view="roles">
-                    <i class="fas fa-users-cog"></i>
+                <a href="#roles" class="nav-item" data-view="roles" role="menuitem"
+                   aria-label="Roles - Assign agents to workflow roles" tabindex="0">
+                    <i class="fas fa-users-cog" aria-hidden="true"></i>
                     <span>Roles</span>
+                    <kbd class="shortcut-hint">Alt+7</kbd>
                 </a>
-                <a href="#boss-chat" class="nav-item" data-view="boss-chat">
-                    <i class="fas fa-robot"></i>
+                <a href="#boss-chat" class="nav-item" data-view="boss-chat" role="menuitem"
+                   aria-label="Boss Chat - Chat with the AI orchestrator" tabindex="0">
+                    <i class="fas fa-robot" aria-hidden="true"></i>
                     <span>Boss Chat</span>
+                    <kbd class="shortcut-hint">Alt+8</kbd>
                 </a>
-                <a href="#updates" class="nav-item" data-view="updates">
-                    <i class="fas fa-sync-alt"></i>
+                <a href="#updates" class="nav-item" data-view="updates" role="menuitem"
+                   aria-label="Updates - Check and install updates" tabindex="0">
+                    <i class="fas fa-sync-alt" aria-hidden="true"></i>
                     <span>Updates</span>
+                    <kbd class="shortcut-hint">Alt+9</kbd>
                 </a>
-                <a href="#settings" class="nav-item" data-view="settings">
-                    <i class="fas fa-cog"></i>
+                <a href="#settings" class="nav-item" data-view="settings" role="menuitem"
+                   aria-label="Settings - Configure your environment" tabindex="0">
+                    <i class="fas fa-cog" aria-hidden="true"></i>
                     <span>Settings</span>
+                    <kbd class="shortcut-hint">Alt+0</kbd>
                 </a>
             </nav>
             
             <div class="sidebar-footer">
-                <div class="connection-status" id="connection-status">
-                    <span class="status-dot"></span>
+                <div class="connection-status" id="connection-status" role="status" aria-live="polite">
+                    <span class="status-dot" aria-hidden="true"></span>
                     <span class="status-text">Connected</span>
                 </div>
                 <div class="version">v0.1.0</div>
@@ -73,84 +101,99 @@
         <!-- Main Content -->
         <main class="main-content">
             <!-- Top Bar -->
-            <header class="top-bar">
-                <button class="sidebar-toggle" id="sidebar-toggle">
-                    <i class="fas fa-bars"></i>
+            <header class="top-bar" role="banner">
+                <button class="sidebar-toggle" id="sidebar-toggle" 
+                        aria-label="Toggle sidebar navigation" title="Toggle Sidebar (Alt+B)">
+                    <i class="fas fa-bars" aria-hidden="true"></i>
                 </button>
-                <div class="breadcrumb" id="breadcrumb">
+                <div class="breadcrumb" id="breadcrumb" aria-label="Breadcrumb">
                     <span>Dashboard</span>
                 </div>
                 <div class="top-bar-actions">
-                    <button class="btn-icon" id="notifications-btn">
-                        <i class="fas fa-bell"></i>
-                        <span class="badge" id="notification-badge">0</span>
+                    <button class="btn-icon" id="keyboard-shortcuts-btn" 
+                            aria-label="Keyboard shortcuts" title="Keyboard Shortcuts (?)">
+                        <i class="fas fa-keyboard" aria-hidden="true"></i>
+                    </button>
+                    <button class="btn-icon" id="notifications-btn"
+                            aria-label="Notifications" title="Notifications (Alt+N)">
+                        <i class="fas fa-bell" aria-hidden="true"></i>
+                        <span class="badge" id="notification-badge" aria-label="0 unread notifications">0</span>
                     </button>
                 </div>
             </header>
 
             <!-- Notifications Panel -->
-            <div class="notifications-panel" id="notifications-panel">
+            <div class="notifications-panel" id="notifications-panel" role="complementary" aria-label="Notifications Panel">
                 <div class="notifications-header">
-                    <h3><i class="fas fa-bell"></i> Notifications</h3>
-                    <button class="btn-icon btn-clear-notifications" id="clear-notifications" title="Clear all">
-                        <i class="fas fa-trash-alt"></i>
+                    <h3><i class="fas fa-bell" aria-hidden="true"></i> Notifications</h3>
+                    <button class="btn-icon btn-clear-notifications" id="clear-notifications" 
+                            title="Clear all notifications" aria-label="Clear all notifications">
+                        <i class="fas fa-trash-alt" aria-hidden="true"></i>
                     </button>
                 </div>
-                <div class="notifications-list" id="notifications-list">
+                <div class="notifications-list" id="notifications-list" role="list">
                     <!-- Notifications will be rendered here -->
                 </div>
                 <div class="notifications-empty" id="notifications-empty">
-                    <i class="fas fa-bell-slash"></i>
+                    <i class="fas fa-bell-slash" aria-hidden="true"></i>
                     <span>No notifications</span>
+                    <p class="empty-hint">You're all caught up!</p>
                 </div>
             </div>
 
             <!-- View Container -->
             <div class="view-container" id="view-container">
                 <!-- Dashboard View -->
-                <div class="view active" id="view-dashboard">
+                <div class="view active" id="view-dashboard" role="tabpanel" aria-label="Dashboard">
                     <div class="view-header">
-                        <h1>Dashboard</h1>
-                        <p class="subtitle">Overview of your coding environment</p>
+                        <div>
+                            <h1>Dashboard</h1>
+                            <p class="subtitle">Overview of your coding environment</p>
+                        </div>
+                        <div class="view-actions">
+                            <button class="btn btn-secondary btn-sm" id="dashboard-refresh" 
+                                    title="Refresh dashboard data (Ctrl+R)">
+                                <i class="fas fa-sync-alt" aria-hidden="true"></i>
+                                <span>Refresh</span>
+                            </button>
+                        </div>
                     </div>
                     
                     <!-- Dashboard Tabs -->
-                    <div class="dashboard-tabs">
-                        <button class="dashboard-tab active" data-tab="overview">
-                            <i class="fas fa-th-large"></i> Overview
+                    <div class="dashboard-tabs" role="tablist" aria-label="Dashboard Tabs">
+                        <button class="dashboard-tab active" data-tab="overview" role="tab" aria-selected="true" tabindex="0">
+                            <i class="fas fa-th-large" aria-hidden="true"></i> Overview
                         </button>
-                        <button class="dashboard-tab" data-tab="metrics">
-                            <i class="fas fa-chart-line"></i> Metrics
+                        <button class="dashboard-tab" data-tab="metrics" role="tab" aria-selected="false" tabindex="-1">
+                            <i class="fas fa-chart-line" aria-hidden="true"></i> Metrics
                         </button>
-                        <button class="dashboard-tab" data-tab="system">
-                            <i class="fas fa-server"></i> System
+                        <button class="dashboard-tab" data-tab="system" role="tab" aria-selected="false" tabindex="-1">
+                            <i class="fas fa-server" aria-hidden="true"></i> System
                         </button>
-                        <button class="dashboard-tab" data-tab="logs">
-                            <i class="fas fa-terminal"></i> Logs
-                        </button>
-                        <button class="btn btn-secondary btn-sm" id="dashboard-refresh" style="margin-left: auto;">
-                            <i class="fas fa-sync-alt"></i> Refresh
+                        <button class="dashboard-tab" data-tab="logs" role="tab" aria-selected="false" tabindex="-1">
+                            <i class="fas fa-terminal" aria-hidden="true"></i> Logs
                         </button>
                     </div>
                     
                     <!-- Dashboard Panels -->
                     <div class="dashboard-panels">
                         <!-- Overview Panel -->
-                        <div class="dashboard-panel active" data-panel="overview">
+                        <div class="dashboard-panel active" data-panel="overview" role="tabpanel" aria-labelledby="overview-tab">
                             <div class="dashboard-grid">
-                                <div class="card stats-card">
-                                    <div class="card-header">
-                                        <i class="fas fa-folder"></i>
-                                        <h3>Projects</h3>
+                                <!-- Skeleton Loading Cards -->
+                                <div class="card stats-card skeleton-card" id="stat-projects-skeleton">
+                                    <div class="skeleton-header">
+                                        <div class="skeleton-icon"></div>
+                                        <div class="skeleton-text short"></div>
                                     </div>
-                                    <div class="card-body">
-                                        <div class="stat-value" id="stat-projects">-</div>
-                                        <div class="stat-label">Active Projects</div>
+                                    <div class="skeleton-body">
+                                        <div class="skeleton-value"></div>
+                                        <div class="skeleton-label"></div>
                                     </div>
                                 </div>
-                                <div class="card stats-card">
+                                <div class="card stats-card skeleton-card" id="stat-agents-skeleton" style="display: none;">
                                     <div class="card-header">
-                                        <i class="fas fa-robot"></i>
+                                        <i class="fas fa-robot" aria-hidden="true"></i>
                                         <h3>Agents</h3>
                                     </div>
                                     <div class="card-body">
@@ -158,23 +201,51 @@
                                         <div class="stat-label">Running Agents</div>
                                     </div>
                                 </div>
-                                <div class="card stats-card">
+                                <div class="card stats-card" id="stat-projects-card">
                                     <div class="card-header">
-                                        <i class="fas fa-tasks"></i>
+                                        <i class="fas fa-folder" aria-hidden="true"></i>
+                                        <h3>Projects</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="stat-value" id="stat-projects">
+                                            <span class="skeleton-text-inline">--</span>
+                                        </div>
+                                        <div class="stat-label">Active Projects</div>
+                                    </div>
+                                </div>
+                                <div class="card stats-card" id="stat-agents-card">
+                                    <div class="card-header">
+                                        <i class="fas fa-robot" aria-hidden="true"></i>
+                                        <h3>Agents</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="stat-value" id="stat-agents">
+                                            <span class="skeleton-text-inline">--</span>
+                                        </div>
+                                        <div class="stat-label">Running Agents</div>
+                                    </div>
+                                </div>
+                                <div class="card stats-card" id="stat-tasks-card">
+                                    <div class="card-header">
+                                        <i class="fas fa-tasks" aria-hidden="true"></i>
                                         <h3>Tasks</h3>
                                     </div>
                                     <div class="card-body">
-                                        <div class="stat-value" id="stat-tasks">-</div>
+                                        <div class="stat-value" id="stat-tasks">
+                                            <span class="skeleton-text-inline">--</span>
+                                        </div>
                                         <div class="stat-label">Pending Tasks</div>
                                     </div>
                                 </div>
-                                <div class="card stats-card">
+                                <div class="card stats-card" id="stat-git-card">
                                     <div class="card-header">
-                                        <i class="fas fa-code-branch"></i>
+                                        <i class="fas fa-code-branch" aria-hidden="true"></i>
                                         <h3>Git</h3>
                                     </div>
                                     <div class="card-body">
-                                        <div class="stat-value" id="stat-git">-</div>
+                                        <div class="stat-value" id="stat-git">
+                                            <span class="skeleton-text-inline">--</span>
+                                        </div>
                                         <div class="stat-label">Uncommitted Changes</div>
                                     </div>
                                 </div>
@@ -183,52 +254,52 @@
                             <div class="dashboard-layout">
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-folder-open"></i>
+                                        <i class="fas fa-folder-open" aria-hidden="true"></i>
                                         <h3>Active Project</h3>
                                     </div>
                                     <div class="card-body" id="active-project-card">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
-                                            <span>Loading...</span>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
+                                            <span>Loading project information...</span>
                                         </div>
                                     </div>
                                 </div>
                                 
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-robot"></i>
+                                        <i class="fas fa-robot" aria-hidden="true"></i>
                                         <h3>Agent Status</h3>
                                     </div>
                                     <div class="card-body" id="agent-status-card">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
-                                            <span>Loading...</span>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
+                                            <span>Loading agent status...</span>
                                         </div>
                                     </div>
                                 </div>
                                 
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-chart-pie"></i>
+                                        <i class="fas fa-chart-pie" aria-hidden="true"></i>
                                         <h3>System Stats</h3>
                                     </div>
                                     <div class="card-body" id="system-stats-card">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
-                                            <span>Loading...</span>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
+                                            <span>Loading system stats...</span>
                                         </div>
                                     </div>
                                 </div>
                                 
                                 <div class="card full-width">
                                     <div class="card-header">
-                                        <i class="fas fa-history"></i>
+                                        <i class="fas fa-history" aria-hidden="true"></i>
                                         <h3>Recent Activity</h3>
                                     </div>
                                     <div class="card-body">
                                         <div class="activity-list" id="activity-list">
-                                            <div class="activity-item loading">
-                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                            <div class="activity-item loading" role="status" aria-live="polite">
+                                                <div class="loading-spinner small"></div>
                                                 <span>Loading activity...</span>
                                             </div>
                                         </div>
@@ -238,26 +309,26 @@
                         </div>
                         
                         <!-- Metrics Panel -->
-                        <div class="dashboard-panel" data-panel="metrics">
+                        <div class="dashboard-panel" data-panel="metrics" role="tabpanel" aria-labelledby="metrics-tab" hidden>
                             <div id="metrics-panel">
-                                <div class="loading-state">
-                                    <i class="fas fa-circle-notch fa-spin"></i>
+                                <div class="loading-state" role="status" aria-live="polite">
+                                    <div class="loading-spinner"></div>
                                     <span>Loading metrics...</span>
                                 </div>
                             </div>
                         </div>
                         
                         <!-- System Panel -->
-                        <div class="dashboard-panel" data-panel="system">
+                        <div class="dashboard-panel" data-panel="system" role="tabpanel" aria-labelledby="system-tab" hidden>
                             <div class="dashboard-layout">
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-info-circle"></i>
+                                        <i class="fas fa-info-circle" aria-hidden="true"></i>
                                         <h3>System Information</h3>
                                     </div>
                                     <div class="card-body" id="system-info-panel">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
                                             <span>Loading system info...</span>
                                         </div>
                                     </div>
@@ -265,12 +336,12 @@
                                 
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-cog"></i>
+                                        <i class="fas fa-cog" aria-hidden="true"></i>
                                         <h3>Configuration</h3>
                                     </div>
                                     <div class="card-body" id="config-panel">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
                                             <span>Loading configuration...</span>
                                         </div>
                                     </div>
@@ -279,16 +350,26 @@
                         </div>
                         
                         <!-- Logs Panel -->
-                        <div class="dashboard-panel" data-panel="logs">
+                        <div class="dashboard-panel" data-panel="logs" role="tabpanel" aria-labelledby="logs-tab" hidden>
                             <div class="card">
                                 <div class="card-header">
-                                    <i class="fas fa-terminal"></i>
+                                    <i class="fas fa-terminal" aria-hidden="true"></i>
                                     <h3>System Logs</h3>
+                                    <div class="card-actions">
+                                        <button class="btn btn-sm btn-secondary" id="logs-refresh"
+                                                title="Refresh logs (Ctrl+Shift+R)">
+                                            <i class="fas fa-sync-alt" aria-hidden="true"></i>
+                                        </button>
+                                        <button class="btn btn-sm btn-secondary" id="logs-download"
+                                                title="Download logs">
+                                            <i class="fas fa-download" aria-hidden="true"></i>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div class="card-body">
                                     <div class="logs-container" id="logs-container">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
                                             <span>Loading logs...</span>
                                         </div>
                                     </div>
@@ -299,68 +380,139 @@
                 </div>
 
                 <!-- Projects View -->
-                <div class="view" id="view-projects">
+                <div class="view" id="view-projects" role="tabpanel" aria-label="Projects">
                     <div class="view-header">
-                        <h1>Projects</h1>
-                        <p class="subtitle">Manage your coding projects</p>
+                        <div>
+                            <h1>Projects</h1>
+                            <p class="subtitle">Manage your coding projects</p>
+                        </div>
                     </div>
                     <div class="projects-toolbar">
                         <div class="search-box">
-                            <i class="fas fa-search"></i>
-                            <input type="text" placeholder="Search projects..." id="projects-search">
+                            <i class="fas fa-search" aria-hidden="true"></i>
+                            <input type="text" placeholder="Search projects... (Ctrl+K)" 
+                                   id="projects-search" aria-label="Search projects">
                         </div>
-                        <button class="btn btn-primary" id="btn-add-project">
-                            <i class="fas fa-plus"></i>
+                        <button class="btn btn-primary" id="btn-add-project"
+                                title="Add new project (Ctrl+N)">
+                            <i class="fas fa-plus" aria-hidden="true"></i>
                             Add Project
                         </button>
                     </div>
                     <div class="projects-info-bar">
                         <div class="active-project-indicator" id="active-project-indicator">
-                            <i class="fas fa-check-circle"></i>
+                            <i class="fas fa-check-circle" aria-hidden="true"></i>
                             <span>No active project</span>
                         </div>
                     </div>
-                    <div class="projects-grid" id="projects-grid">
-                        <div class="loading-state">
-                            <i class="fas fa-circle-notch fa-spin"></i>
-                            <span>Loading projects...</span>
+                    <div class="projects-grid" id="projects-grid" role="list" aria-label="Projects list">
+                        <!-- Skeleton Loading State -->
+                        <div class="project-card skeleton-card" role="listitem">
+                            <div class="skeleton-project-header">
+                                <div class="skeleton-icon large"></div>
+                                <div class="skeleton-project-info">
+                                    <div class="skeleton-text"></div>
+                                    <div class="skeleton-text short"></div>
+                                </div>
+                            </div>
+                            <div class="skeleton-project-body">
+                                <div class="skeleton-text"></div>
+                                <div class="skeleton-text short"></div>
+                            </div>
                         </div>
+                        <div class="project-card skeleton-card" role="listitem">
+                            <div class="skeleton-project-header">
+                                <div class="skeleton-icon large"></div>
+                                <div class="skeleton-project-info">
+                                    <div class="skeleton-text"></div>
+                                    <div class="skeleton-text short"></div>
+                                </div>
+                            </div>
+                            <div class="skeleton-project-body">
+                                <div class="skeleton-text"></div>
+                                <div class="skeleton-text short"></div>
+                            </div>
+                        </div>
+                        <div class="project-card skeleton-card" role="listitem">
+                            <div class="skeleton-project-header">
+                                <div class="skeleton-icon large"></div>
+                                <div class="skeleton-project-info">
+                                    <div class="skeleton-text"></div>
+                                    <div class="skeleton-text short"></div>
+                                </div>
+                            </div>
+                            <div class="skeleton-project-body">
+                                <div class="skeleton-text"></div>
+                                <div class="skeleton-text short"></div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Empty State -->
+                    <div class="empty-state-container" id="projects-empty-state" style="display: none;">
+                        <div class="empty-state-illustration">
+                            <i class="fas fa-folder-open" aria-hidden="true"></i>
+                        </div>
+                        <h3>No Projects Yet</h3>
+                        <p>Get started by creating your first project</p>
+                        <button class="btn btn-primary" id="btn-empty-add-project">
+                            <i class="fas fa-plus" aria-hidden="true"></i>
+                            Create Your First Project
+                        </button>
                     </div>
                 </div>
 
                 <!-- Workspace View -->
-                <div class="view" id="view-workspace">
+                <div class="view" id="view-workspace" role="tabpanel" aria-label="Workspace">
                     <div class="view-header">
-                        <h1>Workspace</h1>
-                        <p class="subtitle">File browser and editor</p>
+                        <div>
+                            <h1>Workspace</h1>
+                            <p class="subtitle">File browser and editor</p>
+                        </div>
                     </div>
                     <div class="workspace-layout">
                         <div class="file-explorer">
                             <div class="explorer-header">
                                 <div class="breadcrumb-nav">
-                                    <button class="breadcrumb-btn" id="workspace-up-btn" title="Go Up">
-                                        <i class="fas fa-level-up-alt"></i>
+                                    <button class="breadcrumb-btn" id="workspace-up-btn" 
+                                            title="Go to parent directory (Alt+Up)"
+                                            aria-label="Go to parent directory">
+                                        <i class="fas fa-level-up-alt" aria-hidden="true"></i>
                                     </button>
                                     <span class="breadcrumb-path" id="workspace-breadcrumb">/</span>
                                 </div>
                                 <div class="explorer-actions">
-                                    <button class="btn-icon" title="New File" id="btn-new-file"><i class="fas fa-file-plus"></i></button>
-                                    <button class="btn-icon" title="New Folder" id="btn-new-folder"><i class="fas fa-folder-plus"></i></button>
-                                    <button class="btn-icon" title="Upload" id="btn-upload"><i class="fas fa-upload"></i></button>
-                                    <button class="btn-icon" title="Refresh" id="btn-refresh"><i class="fas fa-sync-alt"></i></button>
+                                    <button class="btn-icon" title="New File (Ctrl+Shift+N)" 
+                                            id="btn-new-file" aria-label="New file">
+                                        <i class="fas fa-file-plus" aria-hidden="true"></i>
+                                    </button>
+                                    <button class="btn-icon" title="New Folder" 
+                                            id="btn-new-folder" aria-label="New folder">
+                                        <i class="fas fa-folder-plus" aria-hidden="true"></i>
+                                    </button>
+                                    <button class="btn-icon" title="Upload files" 
+                                            id="btn-upload" aria-label="Upload files">
+                                        <i class="fas fa-upload" aria-hidden="true"></i>
+                                    </button>
+                                    <button class="btn-icon" title="Refresh (F5)" 
+                                            id="btn-refresh" aria-label="Refresh">
+                                        <i class="fas fa-sync-alt" aria-hidden="true"></i>
+                                    </button>
                                 </div>
                             </div>
-                            <div class="file-tree" id="file-tree">
-                                <div class="loading-state">
-                                    <i class="fas fa-circle-notch fa-spin"></i>
+                            <div class="file-tree" id="file-tree" role="tree" aria-label="File tree">
+                                <div class="loading-state" role="status" aria-live="polite">
+                                    <div class="loading-spinner"></div>
+                                    <span>Loading files...</span>
                                 </div>
                             </div>
                         </div>
                         <div class="editor-area">
                             <div class="editor-tabs" id="editor-tabs">
                                 <div class="empty-state">
-                                    <i class="fas fa-file-code"></i>
+                                    <i class="fas fa-file-code" aria-hidden="true"></i>
                                     <p>Select a file to view or edit</p>
+                                    <span class="empty-hint">Double-click a file in the explorer to open it</span>
                                 </div>
                             </div>
                             <div class="editor-content" id="editor-content"></div>
@@ -369,13 +521,15 @@
                 </div>
 
                 <!-- Git View -->
-                <div class="view" id="view-git">
+                <div class="view" id="view-git" role="tabpanel" aria-label="Git">
                     <div class="view-header">
-                        <h1>Git</h1>
-                        <p class="subtitle">Version control management</p>
+                        <div>
+                            <h1>Git</h1>
+                            <p class="subtitle">Version control management</p>
+                        </div>
                         <div class="view-actions">
-                            <button class="btn btn-secondary" id="git-refresh">
-                                <i class="fas fa-sync-alt"></i>
+                            <button class="btn btn-secondary" id="git-refresh" title="Refresh git status (F5)">
+                                <i class="fas fa-sync-alt" aria-hidden="true"></i>
                                 Refresh
                             </button>
                         </div>
@@ -386,45 +540,46 @@
                                 <div class="git-branch-section">
                                     <label>Current Branch</label>
                                     <div class="git-branch-display">
-                                        <i class="fas fa-code-branch"></i>
+                                        <i class="fas fa-code-branch" aria-hidden="true"></i>
                                         <span id="git-branch-name">-</span>
                                     </div>
-                                    <select id="git-branch-select" class="branch-select">
+                                    <select id="git-branch-select" class="branch-select" aria-label="Select branch">
                                         <option>Loading...</option>
                                     </select>
                                 </div>
                                 <div class="git-stats">
                                     <div class="git-stat">
-                                        <span class="stat-label"><i class="fas fa-arrow-up"></i> Ahead</span>
+                                        <span class="stat-label"><i class="fas fa-arrow-up" aria-hidden="true"></i> Ahead</span>
                                         <span class="stat-value" id="git-ahead">0</span>
                                     </div>
                                     <div class="git-stat">
-                                        <span class="stat-label"><i class="fas fa-arrow-down"></i> Behind</span>
+                                        <span class="stat-label"><i class="fas fa-arrow-down" aria-hidden="true"></i> Behind</span>
                                         <span class="stat-value" id="git-behind">0</span>
                                     </div>
                                 </div>
                             </div>
                             <div class="git-actions-sidebar">
-                                <button class="btn btn-primary btn-block" id="git-create-branch">
-                                    <i class="fas fa-code-branch"></i>
+                                <button class="btn btn-primary btn-block" id="git-create-branch"
+                                        title="Create new branch">
+                                    <i class="fas fa-code-branch" aria-hidden="true"></i>
                                     New Branch
                                 </button>
                                 <div class="git-sync-actions">
-                                    <button class="btn btn-secondary" id="git-pull">
-                                        <i class="fas fa-arrow-down"></i>
+                                    <button class="btn btn-secondary" id="git-pull" title="Pull from remote">
+                                        <i class="fas fa-arrow-down" aria-hidden="true"></i>
                                         Pull
                                     </button>
-                                    <button class="btn btn-secondary" id="git-push">
-                                        <i class="fas fa-arrow-up"></i>
+                                    <button class="btn btn-secondary" id="git-push" title="Push to remote">
+                                        <i class="fas fa-arrow-up" aria-hidden="true"></i>
                                         Push
                                     </button>
                                 </div>
                             </div>
                             <div class="git-commits-section">
-                                <h3><i class="fas fa-history"></i> Recent Commits</h3>
+                                <h3><i class="fas fa-history" aria-hidden="true"></i> Recent Commits</h3>
                                 <div class="commits-list" id="git-commits">
-                                    <div class="loading-state">
-                                        <i class="fas fa-circle-notch fa-spin"></i>
+                                    <div class="loading-state" role="status" aria-live="polite">
+                                        <div class="loading-spinner small"></div>
                                     </div>
                                 </div>
                                 <button class="btn btn-text" id="git-load-more">Load More</button>
@@ -434,16 +589,16 @@
                             <div class="git-panels">
                                 <div class="git-panel">
                                     <div class="git-panel-header">
-                                        <h3><i class="fas fa-edit"></i> Unstaged Changes</h3>
+                                        <h3><i class="fas fa-edit" aria-hidden="true"></i> Unstaged Changes</h3>
                                         <button class="btn btn-sm btn-secondary" id="git-stage-all">
-                                            <i class="fas fa-plus"></i>
+                                            <i class="fas fa-plus" aria-hidden="true"></i>
                                             Stage All
                                         </button>
                                     </div>
                                     <div class="git-panel-body">
                                         <div class="changes-list" id="git-changes">
-                                            <div class="loading-state">
-                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                            <div class="loading-state" role="status" aria-live="polite">
+                                                <div class="loading-spinner"></div>
                                                 <span>Loading git status...</span>
                                             </div>
                                         </div>
@@ -451,25 +606,27 @@
                                 </div>
                                 <div class="git-panel">
                                     <div class="git-panel-header">
-                                        <h3><i class="fas fa-check-circle"></i> Staged Changes</h3>
+                                        <h3><i class="fas fa-check-circle" aria-hidden="true"></i> Staged Changes</h3>
                                         <button class="btn btn-sm btn-secondary" id="git-unstage-all">
-                                            <i class="fas fa-minus"></i>
+                                            <i class="fas fa-minus" aria-hidden="true"></i>
                                             Unstage All
                                         </button>
                                     </div>
                                     <div class="git-panel-body">
                                         <div class="changes-list" id="git-staged">
-                                            <div class="empty-state">
-                                                <i class="fas fa-inbox"></i>
+                                            <div class="empty-state small">
+                                                <i class="fas fa-inbox" aria-hidden="true"></i>
                                                 <p>No staged changes</p>
+                                                <span class="empty-hint">Stage files to prepare for commit</span>
                                             </div>
                                         </div>
                                     </div>
                                 </div>
                             </div>
                             <div class="git-commit-actions">
-                                <button class="btn btn-primary btn-lg" id="git-commit">
-                                    <i class="fas fa-check"></i>
+                                <button class="btn btn-primary btn-lg" id="git-commit"
+                                        title="Create commit (Ctrl+Enter)">
+                                    <i class="fas fa-check" aria-hidden="true"></i>
                                     Commit Changes
                                 </button>
                             </div>
@@ -479,8 +636,9 @@
                     <div class="git-diff-panel" id="git-diff-panel">
                         <div class="diff-panel-header">
                             <h3 id="git-diff-title">Diff</h3>
-                            <button class="btn-icon" id="git-diff-close">
-                                <i class="fas fa-times"></i>
+                            <button class="btn-icon" id="git-diff-close" title="Close diff (Escape)"
+                                    aria-label="Close diff">
+                                <i class="fas fa-times" aria-hidden="true"></i>
                             </button>
                         </div>
                         <div class="diff-panel-content" id="git-diff-content"></div>
@@ -488,10 +646,12 @@
                 </div>
 
                 <!-- Orchestrator View -->
-                <div class="view" id="view-orchestrator">
+                <div class="view" id="view-orchestrator" role="tabpanel" aria-label="Orchestrator">
                     <div class="view-header">
-                        <h1>Orchestrator</h1>
-                        <p class="subtitle">Agent orchestration and workflow management</p>
+                        <div>
+                            <h1>Orchestrator</h1>
+                            <p class="subtitle">Agent orchestration and workflow management</p>
+                        </div>
                     </div>
                     <div class="orchestrator-container">
                         <!-- Control Panel -->
@@ -506,20 +666,20 @@
                                 <span class="orch-duration" id="orch-duration">00:00</span>
                             </div>
                             <div class="orch-controls">
-                                <button class="btn btn-primary" id="orch-start-btn" title="Start Run">
-                                    <i class="fas fa-play"></i>
+                                <button class="btn btn-primary" id="orch-start-btn" title="Start Run (Ctrl+Shift+S)">
+                                    <i class="fas fa-play" aria-hidden="true"></i>
                                     <span>Start</span>
                                 </button>
                                 <button class="btn btn-secondary" id="orch-pause-btn" disabled title="Pause Run">
-                                    <i class="fas fa-pause"></i>
+                                    <i class="fas fa-pause" aria-hidden="true"></i>
                                     <span>Pause</span>
                                 </button>
                                 <button class="btn btn-secondary" id="orch-resume-btn" disabled title="Resume Run">
-                                    <i class="fas fa-play-circle"></i>
+                                    <i class="fas fa-play-circle" aria-hidden="true"></i>
                                     <span>Resume</span>
                                 </button>
                                 <button class="btn btn-danger" id="orch-stop-btn" disabled title="Stop Run">
-                                    <i class="fas fa-stop"></i>
+                                    <i class="fas fa-stop" aria-hidden="true"></i>
                                     <span>Stop</span>
                                 </button>
                             </div>
@@ -528,21 +688,23 @@
                         <!-- Log Viewer -->
                         <div class="orch-log-panel">
                             <div class="orch-log-header">
-                                <h3><i class="fas fa-terminal"></i> Live Logs</h3>
+                                <h3><i class="fas fa-terminal" aria-hidden="true"></i> Live Logs</h3>
                                 <div class="orch-log-controls">
                                     <label class="orch-toggle">
                                         <input type="checkbox" id="orch-auto-scroll" checked>
                                         <span>Auto-scroll</span>
                                     </label>
-                                    <button class="btn-icon" id="orch-clear-logs" title="Clear Logs">
-                                        <i class="fas fa-trash-alt"></i>
+                                    <button class="btn-icon" id="orch-clear-logs" title="Clear Logs"
+                                            aria-label="Clear logs">
+                                        <i class="fas fa-trash-alt" aria-hidden="true"></i>
                                     </button>
                                 </div>
                             </div>
                             <div class="orch-log-container" id="orch-log-container">
                                 <div class="orch-log-empty">
-                                    <i class="fas fa-terminal"></i>
+                                    <i class="fas fa-terminal" aria-hidden="true"></i>
                                     <p>Start a run to see logs here</p>
+                                    <span class="empty-hint">Click the Start button to begin a workflow run</span>
                                 </div>
                             </div>
                         </div>
@@ -550,85 +712,140 @@
                 </div>
 
                 <!-- Agents View -->
-                <div class="view" id="view-agents">
+                <div class="view" id="view-agents" role="tabpanel" aria-label="Agents">
                     <div class="view-header">
-                        <h1>Agents</h1>
-                        <p class="subtitle">Configure and manage AI agents</p>
+                        <div>
+                            <h1>Agents</h1>
+                            <p class="subtitle">Configure and manage AI agents</p>
+                        </div>
                     </div>
                     <div class="agents-toolbar">
                         <div class="search-box">
-                            <i class="fas fa-search"></i>
-                            <input type="text" placeholder="Search agents..." id="agents-search">
+                            <i class="fas fa-search" aria-hidden="true"></i>
+                            <input type="text" placeholder="Search agents..." id="agents-search" 
+                                   aria-label="Search agents">
                         </div>
-                        <select class="filter-select" id="agents-filter">
+                        <select class="filter-select" id="agents-filter" aria-label="Filter agents">
                             <option value="all">All Agents</option>
                             <option value="configured">Configured</option>
                             <option value="available">Available</option>
                             <option value="ready">Ready</option>
                             <option value="catalog">Not Configured</option>
                         </select>
-                        <button class="btn btn-primary" id="btn-add-agent">
-                            <i class="fas fa-plus"></i>
+                        <button class="btn btn-primary" id="btn-add-agent" title="Add new agent">
+                            <i class="fas fa-plus" aria-hidden="true"></i>
                             Add Agent
                         </button>
                     </div>
                     <div class="agents-layout">
                         <div class="agents-list-container">
-                            <div class="agents-grid" id="agents-grid">
-                                <div class="loading-state">
-                                    <i class="fas fa-circle-notch fa-spin"></i>
-                                    <span>Loading agents...</span>
+                            <div class="agents-grid" id="agents-grid" role="list" aria-label="Agents list">
+                                <!-- Skeleton Loading -->
+                                <div class="agent-card skeleton-card" role="listitem">
+                                    <div class="skeleton-agent-header">
+                                        <div class="skeleton-icon"></div>
+                                        <div class="skeleton-agent-info">
+                                            <div class="skeleton-text"></div>
+                                            <div class="skeleton-text short"></div>
+                                        </div>
+                                    </div>
+                                    <div class="skeleton-agent-body">
+                                        <div class="skeleton-text"></div>
+                                    </div>
+                                </div>
+                                <div class="agent-card skeleton-card" role="listitem">
+                                    <div class="skeleton-agent-header">
+                                        <div class="skeleton-icon"></div>
+                                        <div class="skeleton-agent-info">
+                                            <div class="skeleton-text"></div>
+                                            <div class="skeleton-text short"></div>
+                                        </div>
+                                    </div>
+                                    <div class="skeleton-agent-body">
+                                        <div class="skeleton-text"></div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
                         <div class="agent-detail-panel" id="agent-detail-panel">
                             <div class="detail-panel-header">
                                 <h3>Agent Details</h3>
-                                <button class="btn-icon" id="close-agent-detail">
-                                    <i class="fas fa-times"></i>
+                                <button class="btn-icon" id="close-agent-detail" title="Close details"
+                                        aria-label="Close details panel">
+                                    <i class="fas fa-times" aria-hidden="true"></i>
                                 </button>
                             </div>
                             <div class="detail-panel-content" id="agent-detail-content">
                                 <div class="empty-state">
-                                    <i class="fas fa-mouse-pointer"></i>
+                                    <i class="fas fa-mouse-pointer" aria-hidden="true"></i>
                                     <p>Select an agent to view details</p>
+                                    <span class="empty-hint">Click on any agent in the list to see its configuration</span>
                                 </div>
                             </div>
                         </div>
                     </div>
+                    
+                    <!-- Empty State -->
+                    <div class="empty-state-container" id="agents-empty-state" style="display: none;">
+                        <div class="empty-state-illustration">
+                            <i class="fas fa-robot" aria-hidden="true"></i>
+                        </div>
+                        <h3>No Agents Found</h3>
+                        <p>There are no agents matching your criteria</p>
+                        <button class="btn btn-primary" id="btn-clear-agent-filter">
+                            <i class="fas fa-filter" aria-hidden="true"></i>
+                            Clear Filter
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Roles View -->
-                <div class="view" id="view-roles">
+                <div class="view" id="view-roles" role="tabpanel" aria-label="Roles">
                     <div class="view-header">
-                        <h1>Roles</h1>
-                        <p class="subtitle">Assign agents to workflow roles</p>
+                        <div>
+                            <h1>Roles</h1>
+                            <p class="subtitle">Assign agents to workflow roles</p>
+                        </div>
                     </div>
                     <div class="roles-toolbar">
                         <div class="roles-info">
-                            <i class="fas fa-info-circle"></i>
+                            <i class="fas fa-info-circle" aria-hidden="true"></i>
                             <span>Each role requires specific agent capabilities. Only compatible agents are shown.</span>
                         </div>
-                        <button class="btn btn-secondary" id="btn-validate-roles" onclick="RolesViewInstance.showValidationSummary()">
-                            <i class="fas fa-check-circle"></i>
+                        <button class="btn btn-secondary" id="btn-validate-roles" 
+                                onclick="RolesViewInstance.showValidationSummary()"
+                                title="Validate role configuration">
+                            <i class="fas fa-check-circle" aria-hidden="true"></i>
                             Validate Configuration
                         </button>
                     </div>
-                    <div class="roles-grid" id="roles-grid">
-                        <div class="loading-state">
-                            <i class="fas fa-circle-notch fa-spin"></i>
+                    <div class="roles-grid" id="roles-grid" role="list" aria-label="Roles list">
+                        <div class="loading-state" role="status" aria-live="polite">
+                            <div class="loading-spinner"></div>
                             <span>Loading roles...</span>
                         </div>
+                    </div>
+                    
+                    <!-- Empty State -->
+                    <div class="empty-state-container" id="roles-empty-state" style="display: none;">
+                        <div class="empty-state-illustration">
+                            <i class="fas fa-users-cog" aria-hidden="true"></i>
+                        </div>
+                        <h3>No Roles Defined</h3>
+                        <p>Roles are defined in your project configuration</p>
+                        <span class="empty-hint">Make sure your project has a valid .coder/agents.yaml file</span>
                     </div>
                 </div>
 
                 <!-- Boss Chat View -->
-                <div class="view" id="view-boss-chat">
+                <div class="view" id="view-boss-chat" role="tabpanel" aria-label="Boss Chat">
                     <div class="view-header">
-                        <h1>Boss Chat</h1>
-                        <p class="subtitle">Chat with the AI orchestrator</p>
-                        <button class="btn btn-secondary btn-sm" id="boss-chat-clear">
-                            <i class="fas fa-trash-alt"></i>
+                        <div>
+                            <h1>Boss Chat</h1>
+                            <p class="subtitle">Chat with the AI orchestrator</p>
+                        </div>
+                        <button class="btn btn-secondary btn-sm" id="boss-chat-clear" title="Clear chat history">
+                            <i class="fas fa-trash-alt" aria-hidden="true"></i>
                             Clear Chat
                         </button>
                     </div>
@@ -636,9 +853,9 @@
                         <div class="boss-chat-project-bar">
                             <span class="boss-chat-project-label" id="boss-chat-project">No project selected</span>
                         </div>
-                        <div class="chat-messages" id="boss-chat-messages">
+                        <div class="chat-messages" id="boss-chat-messages" role="log" aria-live="polite" aria-label="Chat messages">
                             <div class="chat-message assistant">
-                                <div class="message-avatar">
+                                <div class="message-avatar" aria-hidden="true">
                                     <i class="fas fa-robot"></i>
                                 </div>
                                 <div class="message-content">
@@ -658,9 +875,10 @@
                                     id="boss-chat-input" 
                                     placeholder="Type your message... (Enter to send, Shift+Enter for new line)"
                                     rows="1"
+                                    aria-label="Chat message input"
                                 ></textarea>
-                                <button class="btn btn-primary" id="boss-chat-send">
-                                    <i class="fas fa-paper-plane"></i>
+                                <button class="btn btn-primary" id="boss-chat-send" title="Send message (Enter)">
+                                    <i class="fas fa-paper-plane" aria-hidden="true"></i>
                                 </button>
                             </div>
                         </div>
@@ -668,39 +886,41 @@
                 </div>
 
                 <!-- Updates View -->
-                <div class="view" id="view-updates">
+                <div class="view" id="view-updates" role="tabpanel" aria-label="Updates">
                     <div class="view-header">
-                        <h1>Updates</h1>
-                        <p class="subtitle">Check and install updates for Code-Coder and agents</p>
+                        <div>
+                            <h1>Updates</h1>
+                            <p class="subtitle">Check and install updates for Code-Coder and agents</p>
+                        </div>
                     </div>
                     
                     <!-- Updates Tabs -->
-                    <div class="dashboard-tabs">
-                        <button class="dashboard-tab active" data-tab="codecoder">
-                            <i class="fas fa-code"></i> Code-Coder
+                    <div class="dashboard-tabs" role="tablist" aria-label="Updates Tabs">
+                        <button class="dashboard-tab active" data-tab="codecoder" role="tab" aria-selected="true" tabindex="0">
+                            <i class="fas fa-code" aria-hidden="true"></i> Code-Coder
                         </button>
-                        <button class="dashboard-tab" data-tab="agents">
-                            <i class="fas fa-robot"></i> Agents
+                        <button class="dashboard-tab" data-tab="agents" role="tab" aria-selected="false" tabindex="-1">
+                            <i class="fas fa-robot" aria-hidden="true"></i> Agents
                         </button>
-                        <button class="dashboard-tab" data-tab="webui">
-                            <i class="fas fa-globe"></i> WebUI
+                        <button class="dashboard-tab" data-tab="webui" role="tab" aria-selected="false" tabindex="-1">
+                            <i class="fas fa-globe" aria-hidden="true"></i> WebUI
                         </button>
                     </div>
                     
                     <!-- Updates Panels -->
                     <div class="dashboard-panels">
                         <!-- Code-Coder Panel -->
-                        <div class="dashboard-panel active" data-panel="codecoder">
+                        <div class="dashboard-panel active" data-panel="codecoder" role="tabpanel" aria-labelledby="codecoder-tab">
                             <div class="dashboard-layout">
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-code"></i>
+                                        <i class="fas fa-code" aria-hidden="true"></i>
                                         <h3>Code-Coder Update</h3>
                                     </div>
                                     <div class="card-body">
                                         <div id="codecoder-update-card">
-                                            <div class="loading-state">
-                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                            <div class="loading-state" role="status" aria-live="polite">
+                                                <div class="loading-spinner"></div>
                                                 <span>Checking for updates...</span>
                                             </div>
                                         </div>
@@ -709,21 +929,21 @@
                                 
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-info-circle"></i>
+                                        <i class="fas fa-info-circle" aria-hidden="true"></i>
                                         <h3>Update Information</h3>
                                     </div>
                                     <div class="card-body">
                                         <div class="update-info-list">
                                             <div class="info-item">
-                                                <i class="fas fa-folder"></i>
+                                                <i class="fas fa-folder" aria-hidden="true"></i>
                                                 <span>Repository location is auto-detected</span>
                                             </div>
                                             <div class="info-item">
-                                                <i class="fas fa-shield-alt"></i>
+                                                <i class="fas fa-shield-alt" aria-hidden="true"></i>
                                                 <span>Local changes will be preserved (stashed)</span>
                                             </div>
                                             <div class="info-item">
-                                                <i class="fas fa-undo"></i>
+                                                <i class="fas fa-undo" aria-hidden="true"></i>
                                                 <span>You can restore stashed changes after update</span>
                                             </div>
                                         </div>
@@ -733,26 +953,26 @@
                         </div>
                         
                         <!-- Agents Panel -->
-                        <div class="dashboard-panel" data-panel="agents">
+                        <div class="dashboard-panel" data-panel="agents" role="tabpanel" aria-labelledby="agents-tab" hidden>
                             <div class="card">
                                 <div class="card-header">
-                                    <i class="fas fa-robot"></i>
+                                    <i class="fas fa-robot" aria-hidden="true"></i>
                                     <h3>Agent Installation Status</h3>
                                     <div class="card-actions">
-                                        <button class="btn btn-sm btn-secondary" id="btn-refresh-agents">
-                                            <i class="fas fa-sync-alt"></i>
+                                        <button class="btn btn-sm btn-secondary" id="btn-refresh-agents" title="Refresh">
+                                            <i class="fas fa-sync-alt" aria-hidden="true"></i>
                                             Refresh
                                         </button>
                                         <button class="btn btn-sm btn-primary" id="btn-install-all-agents">
-                                            <i class="fas fa-download"></i>
+                                            <i class="fas fa-download" aria-hidden="true"></i>
                                             Install All Missing
                                         </button>
                                     </div>
                                 </div>
                                 <div class="card-body">
                                     <div id="agents-update-list">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                        <div class="loading-state" role="status" aria-live="polite">
+                                            <div class="loading-spinner"></div>
                                             <span>Checking agents...</span>
                                         </div>
                                     </div>
@@ -761,17 +981,17 @@
                         </div>
                         
                         <!-- WebUI Panel -->
-                        <div class="dashboard-panel" data-panel="webui">
+                        <div class="dashboard-panel" data-panel="webui" role="tabpanel" aria-labelledby="webui-tab" hidden>
                             <div class="dashboard-layout">
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-globe"></i>
+                                        <i class="fas fa-globe" aria-hidden="true"></i>
                                         <h3>WebUI Status</h3>
                                     </div>
                                     <div class="card-body">
                                         <div id="webui-status-card">
-                                            <div class="loading-state">
-                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                            <div class="loading-state" role="status" aria-live="polite">
+                                                <div class="loading-spinner"></div>
                                                 <span>Checking WebUI status...</span>
                                             </div>
                                         </div>
@@ -780,21 +1000,21 @@
                                 
                                 <div class="card">
                                     <div class="card-header">
-                                        <i class="fas fa-book"></i>
+                                        <i class="fas fa-book" aria-hidden="true"></i>
                                         <h3>WebUI Information</h3>
                                     </div>
                                     <div class="card-body">
                                         <div class="update-info-list">
                                             <div class="info-item">
-                                                <i class="fas fa-info-circle"></i>
+                                                <i class="fas fa-info-circle" aria-hidden="true"></i>
                                                 <span>The WebUI is bundled with Code-Coder</span>
                                             </div>
                                             <div class="info-item">
-                                                <i class="fas fa-sync"></i>
+                                                <i class="fas fa-sync" aria-hidden="true"></i>
                                                 <span>Updates are installed with Code-Coder updates</span>
                                             </div>
                                             <div class="info-item">
-                                                <i class="fas fa-terminal"></i>
+                                                <i class="fas fa-terminal" aria-hidden="true"></i>
                                                 <span>Run with: coder webui</span>
                                             </div>
                                         </div>
@@ -806,35 +1026,37 @@
                 </div>
 
                 <!-- Settings View -->
-                <div class="view" id="view-settings">
+                <div class="view" id="view-settings" role="tabpanel" aria-label="Settings">
                     <div class="view-header">
-                        <h1>Settings</h1>
-                        <p class="subtitle">Configure your Code-Coder environment</p>
+                        <div>
+                            <h1>Settings</h1>
+                            <p class="subtitle">Configure your Code-Coder environment</p>
+                        </div>
                     </div>
                     <div class="settings-layout">
-                        <div class="settings-sidebar">
-                            <button class="settings-nav-item active" data-settings="general">
-                                <i class="fas fa-sliders-h"></i>
+                        <div class="settings-sidebar" role="tablist" aria-label="Settings Categories">
+                            <button class="settings-nav-item active" data-settings="general" role="tab" aria-selected="true" tabindex="0">
+                                <i class="fas fa-sliders-h" aria-hidden="true"></i>
                                 General
                             </button>
-                            <button class="settings-nav-item" data-settings="appearance">
-                                <i class="fas fa-palette"></i>
+                            <button class="settings-nav-item" data-settings="appearance" role="tab" aria-selected="false" tabindex="-1">
+                                <i class="fas fa-palette" aria-hidden="true"></i>
                                 Appearance
                             </button>
-                            <button class="settings-nav-item" data-settings="api">
-                                <i class="fas fa-plug"></i>
+                            <button class="settings-nav-item" data-settings="api" role="tab" aria-selected="false" tabindex="-1">
+                                <i class="fas fa-plug" aria-hidden="true"></i>
                                 API Configuration
                             </button>
-                            <button class="settings-nav-item" data-settings="agents">
-                                <i class="fas fa-robot"></i>
+                            <button class="settings-nav-item" data-settings="agents" role="tab" aria-selected="false" tabindex="-1">
+                                <i class="fas fa-robot" aria-hidden="true"></i>
                                 Agent Settings
                             </button>
                         </div>
                         <div class="settings-content">
-                            <div class="settings-section active" id="settings-general">
+                            <div class="settings-section active" id="settings-general" role="tabpanel" aria-labelledby="general-tab">
                                 <h2>General Settings</h2>
                                 <div class="form-group">
-                                    <label>Default Project</label>
+                                    <label for="setting-default-project">Default Project</label>
                                     <select id="setting-default-project">
                                         <option>None</option>
                                     </select>
@@ -842,15 +1064,15 @@
                                 <div class="form-group">
                                     <label>Auto-save</label>
                                     <label class="toggle">
-                                        <input type="checkbox" checked>
+                                        <input type="checkbox" checked aria-label="Enable auto-save">
                                         <span class="toggle-slider"></span>
                                     </label>
                                 </div>
                             </div>
-                            <div class="settings-section" id="settings-appearance">
+                            <div class="settings-section" id="settings-appearance" role="tabpanel" aria-labelledby="appearance-tab" hidden>
                                 <h2>Appearance</h2>
                                 <div class="form-group">
-                                    <label>Theme</label>
+                                    <label for="setting-theme">Theme</label>
                                     <select id="setting-theme">
                                         <option value="dark" selected>Dark</option>
                                         <option value="light">Light</option>
@@ -858,18 +1080,18 @@
                                     </select>
                                 </div>
                             </div>
-                            <div class="settings-section" id="settings-api">
+                            <div class="settings-section" id="settings-api" role="tabpanel" aria-labelledby="api-tab" hidden>
                                 <h2>API Configuration</h2>
                                 <div class="form-group">
-                                    <label>API Base URL</label>
+                                    <label for="setting-api-url">API Base URL</label>
                                     <input type="text" value="http://localhost:8000" id="setting-api-url">
                                 </div>
                             </div>
-                            <div class="settings-section" id="settings-agents">
+                            <div class="settings-section" id="settings-agents" role="tabpanel" aria-labelledby="agents-tab" hidden>
                                 <h2>Agent Settings</h2>
                                 <div class="form-group">
-                                    <label>Max Concurrent Agents</label>
-                                    <input type="number" value="5" min="1" max="20">
+                                    <label for="setting-max-agents">Max Concurrent Agents</label>
+                                    <input type="number" id="setting-max-agents" value="5" min="1" max="20">
                                 </div>
                             </div>
                         </div>
@@ -878,10 +1100,123 @@
             </div>
         </main>
 
-        <!-- Notification Container -->
+        <!-- Toast Notification Container -->
+        <div class="toast-container" id="toast-container" role="region" aria-label="Notifications"></div>
+        
+        <!-- Legacy Notification Container (for compatibility) -->
         <div class="notification-container" id="notification-container"></div>
+
+        <!-- Tooltip Container -->
+        <div class="tooltip-container" id="tooltip-container" role="tooltip"></div>
+
+        <!-- Keyboard Shortcuts Modal -->
+        <div class="modal" id="keyboard-shortcuts-modal" role="dialog" aria-labelledby="shortcuts-title" aria-modal="true">
+            <div class="modal-overlay" data-close-modal></div>
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h3 id="shortcuts-title"><i class="fas fa-keyboard" aria-hidden="true"></i> Keyboard Shortcuts</h3>
+                    <button class="modal-close" data-close-modal aria-label="Close keyboard shortcuts">
+                        <i class="fas fa-times" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <div class="shortcuts-section">
+                        <h4>Navigation</h4>
+                        <div class="shortcut-item">
+                            <kbd>Alt + 1-9</kbd>
+                            <span>Switch to view 1-9</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Alt + 0</kbd>
+                            <span>Settings</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Alt + B</kbd>
+                            <span>Toggle sidebar</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Alt + N</kbd>
+                            <span>Notifications</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>?</kbd>
+                            <span>Show keyboard shortcuts</span>
+                        </div>
+                    </div>
+                    <div class="shortcuts-section">
+                        <h4>Actions</h4>
+                        <div class="shortcut-item">
+                            <kbd>Ctrl + K</kbd>
+                            <span>Search/Focus search</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Ctrl + N</kbd>
+                            <span>New project</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Ctrl + R</kbd>
+                            <span>Refresh</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>F5</kbd>
+                            <span>Refresh</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Esc</kbd>
+                            <span>Close modal/panel</span>
+                        </div>
+                    </div>
+                    <div class="shortcuts-section">
+                        <h4>Git</h4>
+                        <div class="shortcut-item">
+                            <kbd>Ctrl + Enter</kbd>
+                            <span>Commit changes</span>
+                        </div>
+                    </div>
+                    <div class="shortcuts-section">
+                        <h4>Chat</h4>
+                        <div class="shortcut-item">
+                            <kbd>Enter</kbd>
+                            <span>Send message</span>
+                        </div>
+                        <div class="shortcut-item">
+                            <kbd>Shift + Enter</kbd>
+                            <span>New line</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" data-close-modal>Close</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Confirmation Modal -->
+        <div class="modal" id="confirm-modal" role="dialog" aria-labelledby="confirm-title" aria-modal="true">
+            <div class="modal-overlay" data-close-modal></div>
+            <div class="modal-content modal-small">
+                <div class="modal-header">
+                    <h3 id="confirm-title"><i class="fas fa-question-circle" aria-hidden="true"></i> Confirm Action</h3>
+                    <button class="modal-close" data-close-modal aria-label="Close confirmation">
+                        <i class="fas fa-times" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <p id="confirm-message">Are you sure you want to proceed?</p>
+                    <div id="confirm-warning" class="confirm-warning" style="display: none;">
+                        <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+                        <span>This action cannot be undone.</span>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button class="btn btn-secondary" data-close-modal>Cancel</button>
+                    <button class="btn btn-primary" id="confirm-action-btn">Confirm</button>
+                </div>
+            </div>
+        </div>
     </div>
 
+    <!-- Scripts -->
     <script src="js/api.js"></script>
     <script src="js/dashboard.js"></script>
     <script src="js/projects.js"></script>
@@ -895,23 +1230,25 @@
     <script src="js/app.js"></script>
 
     <!-- Add Project Modal -->
-    <div class="modal" id="add-project-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="add-project-modal" role="dialog" aria-labelledby="add-project-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i class="fas fa-folder-plus"></i> Add New Project</h3>
-                <button class="modal-close" id="modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="add-project-title"><i class="fas fa-folder-plus" aria-hidden="true"></i> Add New Project</h3>
+                <button class="modal-close" data-close-modal aria-label="Close add project modal">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label for="project-name">Project Name</label>
-                    <input type="text" id="project-name" placeholder="Enter project name...">
+                    <label for="project-name">Project Name *</label>
+                    <input type="text" id="project-name" placeholder="Enter project name..." required
+                           aria-required="true">
                 </div>
                 <div class="form-group">
-                    <label for="project-path">Project Path</label>
-                    <input type="text" id="project-path" placeholder="/path/to/project">
+                    <label for="project-path">Project Path *</label>
+                    <input type="text" id="project-path" placeholder="/path/to/project" required
+                           aria-required="true">
                 </div>
                 <div class="form-group">
                     <label for="project-description">Description (optional)</label>
@@ -919,22 +1256,23 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="modal-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-primary" id="modal-confirm">
-                    <i class="fas fa-plus"></i> Add Project
+                    <i class="fas fa-plus" aria-hidden="true"></i> 
+                    <span>Add Project</span>
                 </button>
             </div>
         </div>
     </div>
 
     <!-- Agent Modal (Add/Edit) -->
-    <div class="modal" id="agent-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="agent-modal" role="dialog" aria-labelledby="agent-modal-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3 id="agent-modal-title"><i class="fas fa-robot"></i> Configure Agent</h3>
-                <button class="modal-close" id="agent-modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="agent-modal-title"><i class="fas fa-robot" aria-hidden="true"></i> Configure Agent</h3>
+                <button class="modal-close" data-close-modal aria-label="Close agent modal">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
@@ -943,22 +1281,23 @@
                 </form>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="agent-modal-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-primary" id="agent-modal-confirm">
-                    <i class="fas fa-save"></i> Save
+                    <i class="fas fa-save" aria-hidden="true"></i> 
+                    <span>Save</span>
                 </button>
             </div>
         </div>
     </div>
 
     <!-- Agent Test Modal -->
-    <div class="modal" id="agent-test-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="agent-test-modal" role="dialog" aria-labelledby="agent-test-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i class="fas fa-plug"></i> Test Agent Connection</h3>
-                <button class="modal-close" id="agent-test-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="agent-test-title"><i class="fas fa-plug" aria-hidden="true"></i> Test Agent Connection</h3>
+                <button class="modal-close" data-close-modal aria-label="Close test modal">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
@@ -967,19 +1306,19 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="agent-test-cancel">Close</button>
+                <button class="btn btn-secondary" data-close-modal>Close</button>
             </div>
         </div>
     </div>
 
     <!-- Role Assign Modal -->
-    <div class="modal" id="role-assign-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="role-assign-modal" role="dialog" aria-labelledby="role-modal-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3 id="role-modal-title"><i class="fas fa-user-plus"></i> Assign Agent</h3>
-                <button class="modal-close" id="role-modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="role-modal-title"><i class="fas fa-user-plus" aria-hidden="true"></i> Assign Agent</h3>
+                <button class="modal-close" data-close-modal aria-label="Close role assignment">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
@@ -988,22 +1327,23 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="role-modal-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-primary" id="role-modal-confirm">
-                    <i class="fas fa-save"></i> Save Assignment
+                    <i class="fas fa-save" aria-hidden="true"></i> 
+                    <span>Save Assignment</span>
                 </button>
             </div>
         </div>
     </div>
 
     <!-- Role Validation Modal -->
-    <div class="modal" id="role-validation-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="role-validation-modal" role="dialog" aria-labelledby="role-validation-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i class="fas fa-check-circle"></i> Configuration Check</h3>
-                <button class="modal-close" id="role-validation-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="role-validation-title"><i class="fas fa-check-circle" aria-hidden="true"></i> Configuration Check</h3>
+                <button class="modal-close" data-close-modal aria-label="Close validation">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
@@ -1012,100 +1352,104 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" onclick="RolesViewInstance.hideValidationModal()">Close</button>
+                <button class="btn btn-secondary" onclick="RolesViewInstance.hideValidationModal()" data-close-modal>Close</button>
             </div>
         </div>
     </div>
 
     <!-- Delete Project Confirmation Modal -->
-    <div class="modal" id="delete-project-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="delete-project-modal" role="dialog" aria-labelledby="delete-project-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content modal-small">
             <div class="modal-header">
-                <h3><i class="fas fa-exclamation-triangle"></i> Delete Project</h3>
-                <button class="modal-close" id="delete-modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="delete-project-title"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i> Delete Project</h3>
+                <button class="modal-close" data-close-modal aria-label="Close delete confirmation">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
                 <p>Are you sure you want to delete <strong id="delete-project-name"></strong>?</p>
-                <p class="modal-warning">This action cannot be undone.</p>
+                <p class="modal-warning"><i class="fas fa-exclamation-circle" aria-hidden="true"></i> This action cannot be undone.</p>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="delete-modal-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-danger" id="delete-modal-confirm">
-                    <i class="fas fa-trash"></i> Delete
+                    <i class="fas fa-trash" aria-hidden="true"></i> 
+                    <span>Delete</span>
                 </button>
             </div>
         </div>
     </div>
 
     <!-- Commit Modal -->
-    <div class="modal" id="commit-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="commit-modal" role="dialog" aria-labelledby="commit-modal-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i class="fas fa-check-circle"></i> Create Commit</h3>
-                <button class="modal-close" id="commit-modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="commit-modal-title"><i class="fas fa-check-circle" aria-hidden="true"></i> Create Commit</h3>
+                <button class="modal-close" data-close-modal aria-label="Close commit modal">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label for="commit-message">Commit Message</label>
-                    <textarea id="commit-message" rows="4" placeholder="Enter a descriptive commit message..."></textarea>
+                    <label for="commit-message">Commit Message *</label>
+                    <textarea id="commit-message" rows="4" placeholder="Enter a descriptive commit message..." 
+                              aria-required="true"></textarea>
                     <small class="form-hint">Describe the changes you're committing</small>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="commit-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-primary" id="commit-confirm">
-                    <i class="fas fa-check"></i> Commit
+                    <i class="fas fa-check" aria-hidden="true"></i> 
+                    <span>Commit</span>
                 </button>
             </div>
         </div>
     </div>
 
     <!-- Create Branch Modal -->
-    <div class="modal" id="branch-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="branch-modal" role="dialog" aria-labelledby="branch-modal-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i class="fas fa-code-branch"></i> Create Branch</h3>
-                <button class="modal-close" id="branch-modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="branch-modal-title"><i class="fas fa-code-branch" aria-hidden="true"></i> Create Branch</h3>
+                <button class="modal-close" data-close-modal aria-label="Close branch modal">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body">
                 <div class="form-group">
-                    <label for="branch-name">Branch Name</label>
-                    <input type="text" id="branch-name" placeholder="feature/new-feature">
+                    <label for="branch-name">Branch Name *</label>
+                    <input type="text" id="branch-name" placeholder="feature/new-feature" aria-required="true">
                     <small class="form-hint">Use lowercase letters, numbers, and hyphens</small>
                 </div>
                 <div class="form-group">
                     <label class="checkbox-label">
-                        <input type="checkbox" id="branch-checkout" checked>
+                        <input type="checkbox" id="branch-checkout" checked aria-label="Checkout new branch">
                         <span>Checkout new branch</span>
                     </label>
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="branch-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-primary" id="branch-confirm">
-                    <i class="fas fa-code-branch"></i> Create Branch
+                    <i class="fas fa-code-branch" aria-hidden="true"></i> 
+                    <span>Create Branch</span>
                 </button>
             </div>
         </div>
     </div>
 
     <!-- Install Update Modal -->
-    <div class="modal" id="install-modal">
-        <div class="modal-overlay"></div>
+    <div class="modal" id="install-modal" role="dialog" aria-labelledby="install-modal-title" aria-modal="true">
+        <div class="modal-overlay" data-close-modal></div>
         <div class="modal-content modal-large">
             <div class="modal-header">
-                <h3><i class="fas fa-download"></i> Install Update</h3>
-                <button class="modal-close" id="install-modal-close">
-                    <i class="fas fa-times"></i>
+                <h3 id="install-modal-title"><i class="fas fa-download" aria-hidden="true"></i> Install Update</h3>
+                <button class="modal-close" data-close-modal aria-label="Close install modal">
+                    <i class="fas fa-times" aria-hidden="true"></i>
                 </button>
             </div>
             <div class="modal-body" id="install-modal-content">
@@ -1114,9 +1458,10 @@
                 </div>
             </div>
             <div class="modal-footer">
-                <button class="btn btn-secondary" id="install-modal-cancel">Cancel</button>
+                <button class="btn btn-secondary" data-close-modal>Cancel</button>
                 <button class="btn btn-primary" id="install-modal-confirm">
-                    <i class="fas fa-download"></i> Install Update
+                    <i class="fas fa-download" aria-hidden="true"></i> 
+                    <span>Install Update</span>
                 </button>
             </div>
         </div>

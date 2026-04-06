@@ -1,6 +1,7 @@
 /**
  * Code-Coder WebUI - Main Application
  * SPA Router, Event Handling, and UI Management
+ * Enhanced UX Features: Toast notifications, loading overlays, keyboard shortcuts, tooltips
  */
 
 // ============================================
@@ -22,7 +23,708 @@ const AppState = {
         messages: [],
         isStreaming: false,
     },
+    isLoading: false,
 };
+
+// ============================================
+// Toast Notification System
+// ============================================
+class ToastNotificationSystem {
+    constructor() {
+        this.container = document.getElementById('toast-container');
+        this.toasts = new Map();
+        this.defaultDuration = 5000;
+        this.maxToasts = 5;
+    }
+
+    /**
+     * Show a toast notification
+     * @param {string} message - The message to display
+     * @param {Object} options - Configuration options
+     * @param {string} options.type - Toast type: 'success', 'error', 'warning', 'info'
+     * @param {string} options.title - Optional title
+     * @param {number} options.duration - Duration in milliseconds (0 for persistent)
+     * @param {boolean} options.showClose - Show close button
+     * @param {Function} options.onClose - Callback when toast is closed
+     */
+    show(message, options = {}) {
+        const {
+            type = 'info',
+            title = null,
+            duration = this.defaultDuration,
+            showClose = true,
+            onClose = null
+        } = options;
+
+        // Limit number of toasts
+        if (this.toasts.size >= this.maxToasts) {
+            const oldestToast = this.toasts.keys().next().value;
+            this.dismiss(oldestToast);
+        }
+
+        const id = `toast-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+        const toast = document.createElement('div');
+        toast.className = `toast ${type}`;
+        toast.id = id;
+        toast.setAttribute('role', 'alert');
+        toast.setAttribute('aria-live', 'polite');
+
+        const icons = {
+            success: 'check-circle',
+            error: 'times-circle',
+            warning: 'exclamation-triangle',
+            info: 'info-circle',
+        };
+
+        const titles = {
+            success: 'Success',
+            error: 'Error',
+            warning: 'Warning',
+            info: 'Info',
+        };
+
+        const displayTitle = title || titles[type];
+
+        toast.innerHTML = `
+            <i class="fas fa-${icons[type]} toast-icon" aria-hidden="true"></i>
+            <div class="toast-content">
+                <div class="toast-title">${this.escapeHtml(displayTitle)}</div>
+                <div class="toast-message">${this.escapeHtml(message)}</div>
+            </div>
+            ${showClose ? `
+                <button class="toast-close" aria-label="Close notification" onclick="Toasts.dismiss('${id}')">
+                    <i class="fas fa-times" aria-hidden="true"></i>
+                </button>
+            ` : ''}
+        `;
+
+        this.container.appendChild(toast);
+        this.toasts.set(id, { element: toast, onClose });
+
+        // Auto-dismiss
+        if (duration > 0) {
+            setTimeout(() => this.dismiss(id), duration);
+        }
+
+        return id;
+    }
+
+    success(message, options = {}) {
+        return this.show(message, { ...options, type: 'success' });
+    }
+
+    error(message, options = {}) {
+        return this.show(message, { ...options, type: 'error', duration: 8000 });
+    }
+
+    warning(message, options = {}) {
+        return this.show(message, { ...options, type: 'warning', duration: 6000 });
+    }
+
+    info(message, options = {}) {
+        return this.show(message, { ...options, type: 'info' });
+    }
+
+    dismiss(id) {
+        const toastData = this.toasts.get(id);
+        if (!toastData) return;
+
+        const { element, onClose } = toastData;
+        element.classList.add('removing');
+
+        setTimeout(() => {
+            element.remove();
+            this.toasts.delete(id);
+            if (onClose) onClose();
+        }, 300);
+    }
+
+    dismissAll() {
+        this.toasts.forEach((_, id) => this.dismiss(id));
+    }
+
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+}
+
+// ============================================
+// Loading Overlay
+// ============================================
+class LoadingOverlay {
+    constructor() {
+        this.overlay = document.getElementById('loading-overlay');
+        this.textElement = document.getElementById('loading-text');
+        this.loadingStack = [];
+    }
+
+    /**
+     * Show loading overlay
+     * @param {string} message - Loading message
+     * @param {Object} options - Configuration options
+     * @param {boolean} options.cancelable - Whether to show cancel button
+     * @param {Function} options.onCancel - Callback when cancelled
+     */
+    show(message = 'Loading...', options = {}) {
+        const { cancelable = false, onCancel = null } = options;
+
+        this.loadingStack.push({ message, cancelable, onCancel });
+        this.updateOverlay();
+
+        return {
+            update: (newMessage) => this.updateMessage(newMessage),
+            hide: () => this.hide()
+        };
+    }
+
+    hide() {
+        this.loadingStack.pop();
+        this.updateOverlay();
+    }
+
+    updateMessage(message) {
+        if (this.loadingStack.length > 0) {
+            this.loadingStack[this.loadingStack.length - 1].message = message;
+            this.textElement.textContent = message;
+        }
+    }
+
+    updateOverlay() {
+        if (this.loadingStack.length === 0) {
+            this.overlay.classList.remove('active');
+            AppState.isLoading = false;
+            return;
+        }
+
+        const current = this.loadingStack[this.loadingStack.length - 1];
+        this.textElement.textContent = current.message;
+        this.overlay.classList.add('active');
+        AppState.isLoading = true;
+    }
+
+    /**
+     * Execute a function with loading overlay
+     * @param {Function} fn - Async function to execute
+     * @param {string} message - Loading message
+     * @param {Object} options - Configuration options
+     */
+    async withLoading(fn, message = 'Loading...', options = {}) {
+        this.show(message, options);
+        try {
+            return await fn();
+        } finally {
+            this.hide();
+        }
+    }
+}
+
+// ============================================
+// Confirmation Dialog
+// ============================================
+class ConfirmationDialog {
+    constructor() {
+        this.modal = document.getElementById('confirm-modal');
+        this.titleElement = document.getElementById('confirm-title');
+        this.messageElement = document.getElementById('confirm-message');
+        this.warningElement = document.getElementById('confirm-warning');
+        this.actionBtn = document.getElementById('confirm-action-btn');
+        this.currentResolve = null;
+
+        this.init();
+    }
+
+    init() {
+        // Close on overlay click
+        this.modal.querySelector('.modal-overlay').addEventListener('click', () => {
+            this.close(false);
+        });
+
+        // Close buttons
+        this.modal.querySelectorAll('[data-close-modal]').forEach(btn => {
+            btn.addEventListener('click', () => this.close(false));
+        });
+
+        // Action button
+        this.actionBtn.addEventListener('click', () => this.close(true));
+
+        // Escape key
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && this.modal.classList.contains('active')) {
+                this.close(false);
+            }
+        });
+    }
+
+    /**
+     * Show confirmation dialog
+     * @param {string} message - Confirmation message
+     * @param {Object} options - Configuration options
+     * @param {string} options.title - Dialog title
+     * @param {string} options.confirmText - Text for confirm button
+     * @param {string} options.confirmClass - CSS class for confirm button
+     * @param {boolean} options.isDanger - Whether this is a dangerous action
+     * @returns {Promise<boolean>} - User's choice
+     */
+    confirm(message, options = {}) {
+        const {
+            title = 'Confirm Action',
+            confirmText = 'Confirm',
+            confirmClass = 'btn-primary',
+            isDanger = false
+        } = options;
+
+        return new Promise((resolve) => {
+            this.currentResolve = resolve;
+
+            this.titleElement.innerHTML = `<i class="fas fa-${isDanger ? 'exclamation-triangle' : 'question-circle'}" aria-hidden="true"></i> ${this.escapeHtml(title)}`;
+            this.messageElement.textContent = message;
+            this.actionBtn.textContent = confirmText;
+            this.actionBtn.className = `btn ${isDanger ? 'btn-danger' : confirmClass}`;
+            this.warningElement.style.display = isDanger ? 'flex' : 'none';
+
+            this.modal.classList.add('active');
+            this.actionBtn.focus();
+        });
+    }
+
+    /**
+     * Show delete confirmation dialog
+     * @param {string} itemName - Name of item to delete
+     * @returns {Promise<boolean>} - User's choice
+     */
+    async confirmDelete(itemName) {
+        return this.confirm(`Are you sure you want to delete "${itemName}"?`, {
+            title: 'Delete Confirmation',
+            confirmText: 'Delete',
+            isDanger: true
+        });
+    }
+
+    close(result) {
+        this.modal.classList.remove('active');
+        if (this.currentResolve) {
+            this.currentResolve(result);
+            this.currentResolve = null;
+        }
+    }
+
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+}
+
+// ============================================
+// Keyboard Shortcuts Manager
+// ============================================
+class KeyboardShortcutsManager {
+    constructor() {
+        this.shortcuts = new Map();
+        this.isModalOpen = false;
+        this.init();
+    }
+
+    init() {
+        document.addEventListener('keydown', (e) => this.handleKeydown(e));
+
+        // Modal shortcuts
+        document.querySelectorAll('.modal').forEach(modal => {
+            modal.addEventListener('click', () => {
+                this.isModalOpen = document.querySelector('.modal.active') !== null;
+            });
+        });
+
+        // Register default shortcuts
+        this.registerDefaults();
+    }
+
+    registerDefaults() {
+        // Navigation shortcuts
+        this.register('Alt+1', () => router.navigate('dashboard'), 'Dashboard');
+        this.register('Alt+2', () => router.navigate('projects'), 'Projects');
+        this.register('Alt+3', () => router.navigate('workspace'), 'Workspace');
+        this.register('Alt+4', () => router.navigate('git'), 'Git');
+        this.register('Alt+5', () => router.navigate('orchestrator'), 'Orchestrator');
+        this.register('Alt+6', () => router.navigate('agents'), 'Agents');
+        this.register('Alt+7', () => router.navigate('roles'), 'Roles');
+        this.register('Alt+8', () => router.navigate('boss-chat'), 'Boss Chat');
+        this.register('Alt+9', () => router.navigate('updates'), 'Updates');
+        this.register('Alt+0', () => router.navigate('settings'), 'Settings');
+
+        // General shortcuts
+        this.register('Alt+b', () => this.toggleSidebar(), 'Toggle Sidebar');
+        this.register('Alt+n', () => this.toggleNotifications(), 'Toggle Notifications');
+        this.register('?', () => this.showShortcutsModal(), 'Show Shortcuts');
+        this.register('Escape', () => this.handleEscape(), 'Close modal/panel');
+
+        // Refresh shortcuts
+        this.register('F5', (e) => {
+            e.preventDefault();
+            this.refreshCurrentView();
+        }, 'Refresh');
+        this.register('Ctrl+r', (e) => {
+            e.preventDefault();
+            this.refreshCurrentView();
+        }, 'Refresh');
+        this.register('Ctrl+Shift+r', (e) => {
+            e.preventDefault();
+            this.refreshCurrentView();
+        }, 'Refresh');
+
+        // Search shortcut
+        this.register('Ctrl+k', (e) => {
+            e.preventDefault();
+            this.focusSearch();
+        }, 'Focus Search');
+
+        // New project shortcut
+        this.register('Ctrl+n', (e) => {
+            e.preventDefault();
+            if (AppState.currentView === 'projects') {
+                AppState.projectsView?.showAddProjectModal?.();
+            }
+        }, 'New Project');
+    }
+
+    register(key, handler, description = '') {
+        const normalizedKey = this.normalizeKey(key);
+        this.shortcuts.set(normalizedKey, { handler, description, key });
+    }
+
+    unregister(key) {
+        const normalizedKey = this.normalizeKey(key);
+        this.shortcuts.delete(normalizedKey);
+    }
+
+    handleKeydown(e) {
+        // Don't trigger shortcuts when typing in input fields (unless it's Escape or specific combos)
+        const target = e.target;
+        const isInput = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+        const isModalOpen = document.querySelector('.modal.active') !== null;
+
+        // Always allow Escape
+        if (e.key === 'Escape') {
+            this.handleEscape();
+            return;
+        }
+
+        // Allow ? shortcut even in inputs (but check for shift)
+        if (e.key === '?' && !e.shiftKey) return;
+
+        // Don't trigger shortcuts in inputs unless it has a modifier
+        if (isInput && !e.ctrlKey && !e.altKey && !e.metaKey) return;
+
+        const normalizedKey = this.normalizeKeyFromEvent(e);
+        const shortcut = this.shortcuts.get(normalizedKey);
+
+        if (shortcut) {
+            e.preventDefault();
+            shortcut.handler(e);
+        }
+    }
+
+    normalizeKey(key) {
+        return key.toLowerCase().replace(/\s+/g, '');
+    }
+
+    normalizeKeyFromEvent(e) {
+        const parts = [];
+        if (e.ctrlKey) parts.push('ctrl');
+        if (e.altKey) parts.push('alt');
+        if (e.shiftKey) parts.push('shift');
+        if (e.metaKey) parts.push('meta');
+
+        let key = e.key;
+        if (key === ' ') key = 'space';
+        parts.push(key.toLowerCase());
+
+        return parts.join('+');
+    }
+
+    toggleSidebar() {
+        document.getElementById('sidebar').classList.toggle('open');
+    }
+
+    toggleNotifications() {
+        const panel = document.getElementById('notifications-panel');
+        panel.classList.toggle('visible');
+    }
+
+    showShortcutsModal() {
+        const modal = document.getElementById('keyboard-shortcuts-modal');
+        modal.classList.add('active');
+    }
+
+    handleEscape() {
+        // Close any open modals first
+        const openModal = document.querySelector('.modal.active');
+        if (openModal) {
+            openModal.classList.remove('active');
+            return;
+        }
+
+        // Close notifications panel
+        const panel = document.getElementById('notifications-panel');
+        if (panel.classList.contains('visible')) {
+            panel.classList.remove('visible');
+            return;
+        }
+
+        // Close diff panel
+        const diffPanel = document.getElementById('git-diff-panel');
+        if (diffPanel.classList.contains('active')) {
+            diffPanel.classList.remove('active');
+            return;
+        }
+    }
+
+    refreshCurrentView() {
+        const refreshBtn = document.querySelector('.view.active .btn [class*="sync"]');
+        if (refreshBtn) {
+            refreshBtn.closest('button').click();
+        } else {
+            // Reload current view data
+            router.handleRoute();
+        }
+    }
+
+    focusSearch() {
+        const searchInput = document.querySelector('.view.active input[type="text"][placeholder*="Search"]');
+        if (searchInput) {
+            searchInput.focus();
+            searchInput.select();
+        }
+    }
+
+    getAllShortcuts() {
+        const grouped = {};
+        this.shortcuts.forEach((value, key) => {
+            if (!grouped[value.description]) {
+                grouped[value.description] = [];
+            }
+            grouped[value.description].push(value.key);
+        });
+        return grouped;
+    }
+}
+
+// ============================================
+// Tooltip Manager
+// ============================================
+class TooltipManager {
+    constructor() {
+        this.container = document.getElementById('tooltip-container');
+        this.currentTooltip = null;
+        this.hoverTimeout = null;
+        this.hideTimeout = null;
+        this.showDelay = 500;
+        this.hideDelay = 100;
+
+        this.init();
+    }
+
+    init() {
+        // Use event delegation for better performance
+        document.addEventListener('mouseover', (e) => this.handleMouseOver(e));
+        document.addEventListener('mouseout', (e) => this.handleMouseOut(e));
+        document.addEventListener('focusin', (e) => this.handleFocus(e));
+        document.addEventListener('focusout', (e) => this.handleBlur(e));
+    }
+
+    handleMouseOver(e) {
+        const target = e.target.closest('[title]');
+        if (!target) return;
+
+        const title = target.getAttribute('title');
+        if (!title) return;
+
+        // Store title and remove to prevent native tooltip
+        target.dataset.tooltip = title;
+        target.removeAttribute('title');
+
+        this.hoverTimeout = setTimeout(() => {
+            this.show(target, title);
+        }, this.showDelay);
+    }
+
+    handleMouseOut(e) {
+        clearTimeout(this.hoverTimeout);
+
+        const target = e.target.closest('[data-tooltip]');
+        if (target) {
+            // Restore title attribute
+            target.setAttribute('title', target.dataset.tooltip);
+            delete target.dataset.tooltip;
+        }
+
+        this.scheduleHide();
+    }
+
+    handleFocus(e) {
+        const target = e.target.closest('[title]');
+        if (!target) return;
+
+        const title = target.getAttribute('title');
+        if (!title) return;
+
+        target.dataset.tooltip = title;
+        target.removeAttribute('title');
+        this.show(target, title);
+    }
+
+    handleBlur(e) {
+        const target = e.target.closest('[data-tooltip]');
+        if (target) {
+            target.setAttribute('title', target.dataset.tooltip);
+            delete target.dataset.tooltip;
+        }
+        this.hide();
+    }
+
+    show(target, text) {
+        this.hide();
+
+        const tooltip = document.createElement('div');
+        tooltip.className = 'tooltip';
+        tooltip.textContent = text;
+        tooltip.setAttribute('role', 'tooltip');
+
+        // Position tooltip
+        const rect = target.getBoundingClientRect();
+        const placement = this.calculatePlacement(rect);
+
+        tooltip.dataset.placement = placement;
+        this.container.appendChild(tooltip);
+
+        // Position after appending to get dimensions
+        const tooltipRect = tooltip.getBoundingClientRect();
+        const position = this.calculatePosition(rect, tooltipRect, placement);
+
+        tooltip.style.left = `${position.x}px`;
+        tooltip.style.top = `${position.y}px`;
+
+        this.currentTooltip = tooltip;
+
+        // Clear hide timeout if mouse is over tooltip
+        tooltip.addEventListener('mouseenter', () => clearTimeout(this.hideTimeout));
+        tooltip.addEventListener('mouseleave', () => this.scheduleHide());
+    }
+
+    calculatePlacement(targetRect) {
+        const spacing = 8;
+        const placements = ['top', 'bottom', 'left', 'right'];
+        const viewport = {
+            width: window.innerWidth,
+            height: window.innerHeight
+        };
+
+        // Prefer top placement
+        if (targetRect.top > 50) return 'top';
+        if (targetRect.bottom < viewport.height - 50) return 'bottom';
+        if (targetRect.left > 100) return 'left';
+        if (targetRect.right < viewport.width - 100) return 'right';
+
+        return 'top';
+    }
+
+    calculatePosition(targetRect, tooltipRect, placement) {
+        const spacing = 8;
+        let x, y;
+
+        switch (placement) {
+            case 'top':
+                x = targetRect.left + (targetRect.width - tooltipRect.width) / 2;
+                y = targetRect.top - tooltipRect.height - spacing;
+                break;
+            case 'bottom':
+                x = targetRect.left + (targetRect.width - tooltipRect.width) / 2;
+                y = targetRect.bottom + spacing;
+                break;
+            case 'left':
+                x = targetRect.left - tooltipRect.width - spacing;
+                y = targetRect.top + (targetRect.height - tooltipRect.height) / 2;
+                break;
+            case 'right':
+                x = targetRect.right + spacing;
+                y = targetRect.top + (targetRect.height - tooltipRect.height) / 2;
+                break;
+        }
+
+        // Keep within viewport
+        x = Math.max(spacing, Math.min(x, window.innerWidth - tooltipRect.width - spacing));
+        y = Math.max(spacing, Math.min(y, window.innerHeight - tooltipRect.height - spacing));
+
+        return { x, y };
+    }
+
+    scheduleHide() {
+        this.hideTimeout = setTimeout(() => this.hide(), this.hideDelay);
+    }
+
+    hide() {
+        if (this.currentTooltip) {
+            this.currentTooltip.remove();
+            this.currentTooltip = null;
+        }
+        clearTimeout(this.hideTimeout);
+    }
+}
+
+// ============================================
+// Retry Manager for Failed Operations
+// ============================================
+class RetryManager {
+    constructor() {
+        this.defaultOptions = {
+            maxAttempts: 3,
+            delay: 1000,
+            backoff: 2,
+            onRetry: null
+        };
+    }
+
+    /**
+     * Execute an async function with retry logic
+     * @param {Function} fn - Async function to execute
+     * @param {Object} options - Retry options
+     * @returns {Promise} - Result of the function
+     */
+    async execute(fn, options = {}) {
+        const opts = { ...this.defaultOptions, ...options };
+        let lastError;
+        let delay = opts.delay;
+
+        for (let attempt = 1; attempt <= opts.maxAttempts; attempt++) {
+            try {
+                return await fn();
+            } catch (error) {
+                lastError = error;
+
+                if (attempt === opts.maxAttempts) {
+                    throw error;
+                }
+
+                if (opts.onRetry) {
+                    opts.onRetry(attempt, error);
+                }
+
+                await this.sleep(delay);
+                delay *= opts.backoff;
+            }
+        }
+
+        throw lastError;
+    }
+
+    sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+}
 
 // ============================================
 // Router
@@ -74,8 +776,12 @@ class Router {
         // Update sidebar navigation
         document.querySelectorAll('.nav-item').forEach(item => {
             item.classList.remove('active');
+            item.setAttribute('aria-selected', 'false');
+            item.setAttribute('tabindex', '-1');
             if (item.dataset.view === viewName) {
                 item.classList.add('active');
+                item.setAttribute('aria-selected', 'true');
+                item.setAttribute('tabindex', '0');
             }
         });
         
@@ -96,6 +802,21 @@ class Router {
         if (window.innerWidth <= 768) {
             document.getElementById('sidebar').classList.remove('open');
         }
+
+        // Update page title
+        const titles = {
+            'dashboard': 'Dashboard',
+            'projects': 'Projects',
+            'workspace': 'Workspace',
+            'git': 'Git',
+            'orchestrator': 'Orchestrator',
+            'agents': 'Agents',
+            'roles': 'Roles',
+            'boss-chat': 'Boss Chat',
+            'updates': 'Updates',
+            'settings': 'Settings',
+        };
+        document.title = `${titles[viewName] || viewName} - Code-Coder WebUI`;
     }
 
     navigate(viewName) {
@@ -129,6 +850,7 @@ class Router {
                 AppState.api.getGitStatus().catch(() => null),
             ]);
 
+            // Remove skeleton states and update with real data
             document.getElementById('stat-projects').textContent = projects.length || 0;
             document.getElementById('stat-agents').textContent = 
                 agents.filter(a => a.status === 'running').length || 0;
@@ -140,16 +862,19 @@ class Router {
             this.loadRecentActivity();
         } catch (error) {
             console.error('Failed to load dashboard:', error);
-            Notifications.error('Failed to load dashboard data');
+            Toasts.error('Failed to load dashboard data. Click to retry.', {
+                onClose: () => this.loadDashboard()
+            });
         }
     }
 
     async loadRecentActivity() {
         const activityList = document.getElementById('activity-list');
         activityList.innerHTML = `
-            <div class="activity-item">
-                <i class="fas fa-info-circle"></i>
-                <span>No recent activity</span>
+            <div class="empty-state small">
+                <i class="fas fa-info-circle" aria-hidden="true"></i>
+                <p>No recent activity</p>
+                <span class="empty-hint">Activity will appear here as you work</span>
             </div>
         `;
     }
@@ -178,8 +903,6 @@ class Router {
         }
     }
 
-    // Note: File tree rendering is now handled by WorkspaceView
-
     async loadGit() {
         // Delegate to GitManager if available
         if (typeof Git !== 'undefined' && Git) {
@@ -188,41 +911,24 @@ class Router {
     }
 
     async loadOrchestrator() {
-        const workflowsList = document.getElementById('workflows-list');
-        const agentsList = document.getElementById('agents-list');
-        
-        workflowsList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading workflows...</span></div>';
-        agentsList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading agents...</span></div>';
-        
-        try {
-            const [workflows, agents] = await Promise.all([
-                AppState.api.getWorkflows(),
-                AppState.api.getAgents(),
-            ]);
-            
-            workflowsList.innerHTML = workflows.length === 0 
-                ? '<div class="empty-state"><p>No active workflows</p></div>'
-                : workflows.map(w => `
-                    <div class="workflow-item">
-                        <div class="workflow-info">
-                            <span class="workflow-name">${this.escapeHtml(w.name)}</span>
-                            <span class="workflow-status ${w.status}">${w.status}</span>
+        // Show loading state briefly then empty state
+        const container = document.querySelector('.orchestrator-container');
+        if (container) {
+            // Content is already in HTML, just ensure proper state
+            const status = document.getElementById('orch-status');
+            if (status && status.textContent === 'Idle') {
+                // Show empty state for logs
+                const logContainer = document.getElementById('orch-log-container');
+                if (logContainer && logContainer.children.length === 0) {
+                    logContainer.innerHTML = `
+                        <div class="orch-log-empty">
+                            <i class="fas fa-terminal" aria-hidden="true"></i>
+                            <p>Start a run to see logs here</p>
+                            <span class="empty-hint">Click the Start button to begin a workflow run</span>
                         </div>
-                    </div>
-                `).join('');
-            
-            agentsList.innerHTML = agents.length === 0
-                ? '<div class="empty-state"><p>No active agents</p></div>'
-                : agents.map(a => `
-                    <div class="agent-item">
-                        <div class="agent-info">
-                            <span class="agent-name">${this.escapeHtml(a.name || a.type)}</span>
-                            <span class="agent-status ${a.status}">${a.status}</span>
-                        </div>
-                    </div>
-                `).join('');
-        } catch (error) {
-            console.error('Failed to load orchestrator:', error);
+                    `;
+                }
+            }
         }
     }
 
@@ -284,7 +990,7 @@ class Router {
 }
 
 // ============================================
-// Notification System
+// Legacy Notification System (for compatibility)
 // ============================================
 class NotificationSystem {
     constructor() {
@@ -293,75 +999,36 @@ class NotificationSystem {
     }
 
     show(message, type = 'info', duration = 5000) {
-        const id = Date.now().toString();
-        const notification = document.createElement('div');
-        notification.className = `notification ${type}`;
-        notification.id = `notification-${id}`;
-        
-        const icons = {
-            success: 'check-circle',
-            error: 'times-circle',
-            warning: 'exclamation-triangle',
-            info: 'info-circle',
-        };
-        
-        notification.innerHTML = `
-            <i class="fas fa-${icons[type]} notification-icon"></i>
-            <div class="notification-content">
-                <div class="notification-message">${message}</div>
-            </div>
-            <button class="notification-close" onclick="Notifications.dismiss('${id}')">
-                <i class="fas fa-times"></i>
-            </button>
-        `;
-        
-        this.container.appendChild(notification);
-        this.notifications.push(id);
-        
-        // Update badge
-        this.updateBadge();
-        
-        // Auto-dismiss
-        if (duration > 0) {
-            setTimeout(() => this.dismiss(id), duration);
-        }
-        
-        return id;
+        // Delegate to new toast system
+        return Toasts.show(message, { type, duration });
     }
 
     success(message, duration) {
-        return this.show(message, 'success', duration);
+        return Toasts.success(message, { duration });
     }
 
     error(message, duration) {
-        return this.show(message, 'error', duration);
+        return Toasts.error(message, { duration });
     }
 
     warning(message, duration) {
-        return this.show(message, 'warning', duration);
+        return Toasts.warning(message, { duration });
     }
 
     info(message, duration) {
-        return this.show(message, 'info', duration);
+        return Toasts.info(message, { duration });
     }
 
     dismiss(id) {
-        const notification = document.getElementById(`notification-${id}`);
-        if (notification) {
-            notification.classList.add('removing');
-            setTimeout(() => {
-                notification.remove();
-                this.notifications = this.notifications.filter(n => n !== id);
-                this.updateBadge();
-            }, 300);
-        }
+        Toasts.dismiss(id);
     }
 
     updateBadge() {
         const badge = document.getElementById('notification-badge');
         if (badge) {
-            badge.textContent = this.notifications.length;
-            badge.style.display = this.notifications.length > 0 ? 'block' : 'none';
+            const count = Toasts.toasts.size;
+            badge.textContent = count;
+            badge.style.display = count > 0 ? 'block' : 'none';
         }
     }
 }
@@ -387,20 +1054,59 @@ class UIHandlers {
                 const sectionId = target.dataset.settings;
                 
                 // Update nav
-                document.querySelectorAll('.settings-nav-item').forEach(nav => nav.classList.remove('active'));
+                document.querySelectorAll('.settings-nav-item').forEach(nav => {
+                    nav.classList.remove('active');
+                    nav.setAttribute('aria-selected', 'false');
+                    nav.setAttribute('tabindex', '-1');
+                });
                 target.classList.add('active');
+                target.setAttribute('aria-selected', 'true');
+                target.setAttribute('tabindex', '0');
                 
                 // Update section
-                document.querySelectorAll('.settings-section').forEach(section => section.classList.remove('active'));
-                document.getElementById(`settings-${sectionId}`).classList.add('active');
+                document.querySelectorAll('.settings-section').forEach(section => {
+                    section.classList.remove('active');
+                    section.hidden = true;
+                });
+                const section = document.getElementById(`settings-${sectionId}`);
+                section.classList.add('active');
+                section.hidden = false;
             });
         });
 
-        // Chat input (legacy - BossChatManager handles this now)
+        // Dashboard tabs
+        document.querySelectorAll('.dashboard-tab').forEach(tab => {
+            tab.addEventListener('click', (e) => {
+                const target = e.currentTarget;
+                const tabId = target.dataset.tab;
+
+                // Update tabs
+                document.querySelectorAll('.dashboard-tab').forEach(t => {
+                    t.classList.remove('active');
+                    t.setAttribute('aria-selected', 'false');
+                    t.setAttribute('tabindex', '-1');
+                });
+                target.classList.add('active');
+                target.setAttribute('aria-selected', 'true');
+                target.setAttribute('tabindex', '0');
+
+                // Update panels
+                document.querySelectorAll('.dashboard-panel').forEach(panel => {
+                    panel.classList.remove('active');
+                    panel.hidden = true;
+                });
+                const panel = document.querySelector(`.dashboard-panel[data-panel="${tabId}"]`);
+                if (panel) {
+                    panel.classList.add('active');
+                    panel.hidden = false;
+                }
+            });
+        });
+
+        // Chat input
         const chatInput = document.getElementById('boss-chat-input');
         const chatSend = document.getElementById('boss-chat-send');
         
-        // Only add listeners if BossChatManager isn't handling them
         if (chatInput && !window.BossChatManager) {
             chatInput.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -425,11 +1131,28 @@ class UIHandlers {
             this.showNewProjectModal();
         });
 
-        // Git actions are handled by GitManager
+        // Empty state add project button
+        document.getElementById('btn-empty-add-project')?.addEventListener('click', () => {
+            this.showNewProjectModal();
+        });
 
-        // Notifications button
+        // Keyboard shortcuts modal
+        document.getElementById('keyboard-shortcuts-btn')?.addEventListener('click', () => {
+            document.getElementById('keyboard-shortcuts-modal').classList.add('active');
+        });
+
+        // Close modal buttons
+        document.querySelectorAll('[data-close-modal]').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const modal = e.target.closest('.modal');
+                if (modal) {
+                    modal.classList.remove('active');
+                }
+            });
+        });
+
+        // Notifications
         this.initNotifications();
-
     }
 
     initNotifications() {
@@ -523,9 +1246,9 @@ class UIHandlers {
         };
         
         list.innerHTML = notifications.map(n => `
-            <div class="notification-item ${n.read ? '' : 'unread'}" data-id="${n.id}">
+            <div class="notification-item ${n.read ? '' : 'unread'}" data-id="${n.id}" role="listitem">
                 <div class="notification-item-icon ${n.type}">
-                    <i class="fas fa-${icons[n.type] || 'info-circle'}"></i>
+                    <i class="fas fa-${icons[n.type] || 'info-circle'}" aria-hidden="true"></i>
                 </div>
                 <div class="notification-item-content">
                     <div class="notification-item-title">${this.escapeHtml(n.title)}</div>
@@ -555,6 +1278,7 @@ class UIHandlers {
     clearNotifications() {
         AppState.notifications = [];
         this.renderNotifications([]);
+        Toasts.info('Notifications cleared');
     }
 
     formatTime(date) {
@@ -596,7 +1320,7 @@ class UIHandlers {
         
         // Show loading
         AppState.chat.isStreaming = true;
-        const loadingId = this.addChatMessage('<i class="fas fa-circle-notch fa-spin"></i> Thinking...', 'system');
+        const loadingId = this.addChatMessage('<div class="loading-spinner small"></div> Thinking...', 'system');
         
         try {
             const response = await AppState.api.sendBossChat(message);
@@ -607,7 +1331,7 @@ class UIHandlers {
         } catch (error) {
             document.getElementById(`msg-${loadingId}`)?.remove();
             this.addChatMessage('Sorry, I encountered an error. Please try again.', 'system');
-            Notifications.error('Failed to send message');
+            Toasts.error('Failed to send message');
         } finally {
             AppState.chat.isStreaming = false;
         }
@@ -624,7 +1348,7 @@ class UIHandlers {
         
         const isUser = role === 'user';
         messageDiv.innerHTML = `
-            <div class="message-avatar">
+            <div class="message-avatar" aria-hidden="true">
                 <i class="fas fa-${isUser ? 'user' : 'robot'}"></i>
             </div>
             <div class="message-content">
@@ -648,8 +1372,6 @@ class UIHandlers {
             AppState.projectsView.showAddProjectModal();
         }
     }
-
-
 }
 
 // ============================================
@@ -660,11 +1382,15 @@ class ConnectionManager {
         this.statusElement = document.getElementById('connection-status');
         this.isConnected = false;
         this.checkInterval = null;
+        this.retryManager = new RetryManager();
     }
 
     async checkConnection() {
         try {
-            const healthy = await AppState.api.healthCheck();
+            const healthy = await this.retryManager.execute(
+                () => AppState.api.healthCheck(),
+                { maxAttempts: 2, delay: 500 }
+            );
             this.setStatus(healthy);
         } catch {
             this.setStatus(false);
@@ -672,6 +1398,7 @@ class ConnectionManager {
     }
 
     setStatus(connected) {
+        const wasConnected = this.isConnected;
         this.isConnected = connected;
         const dot = this.statusElement.querySelector('.status-dot');
         const text = this.statusElement.querySelector('.status-text');
@@ -679,9 +1406,15 @@ class ConnectionManager {
         if (connected) {
             dot.classList.remove('disconnected');
             text.textContent = 'Connected';
+            if (!wasConnected) {
+                Toasts.success('Connected to server');
+            }
         } else {
             dot.classList.add('disconnected');
             text.textContent = 'Disconnected';
+            if (wasConnected) {
+                Toasts.error('Disconnected from server. Retrying...');
+            }
         }
     }
 
@@ -702,9 +1435,21 @@ class ConnectionManager {
 // ============================================
 let router;
 let Notifications;
+let Toasts;
+let Loading;
+let ConfirmDialog;
+let KeyboardShortcuts;
+let Tooltips;
 let connectionManager;
 
 function initApp() {
+    // Initialize utility classes
+    Toasts = new ToastNotificationSystem();
+    Loading = new LoadingOverlay();
+    ConfirmDialog = new ConfirmationDialog();
+    KeyboardShortcuts = new KeyboardShortcutsManager();
+    Tooltips = new TooltipManager();
+
     // Initialize API client
     const apiBaseUrl = localStorage.getItem('api-base-url') || '/api';
     AppState.api = new APIClient(apiBaseUrl);
@@ -716,14 +1461,14 @@ function initApp() {
     
     // Initialize Views
     AppState.projectsView = new ProjectsView();
-    ProjectsViewInstance = AppState.projectsView;
+    window.ProjectsViewInstance = AppState.projectsView;
     
     AppState.agentsView = new AgentsView();
-    AgentsViewInstance = AppState.agentsView;
+    window.AgentsViewInstance = AppState.agentsView;
     AppState.agentsView.startAutoRefresh();
     
     AppState.rolesView = new RolesView();
-    RolesViewInstance = AppState.rolesView;
+    window.RolesViewInstance = AppState.rolesView;
     AppState.rolesView.startAutoRefresh();
     
     // Initialize WorkspaceView (will be assigned when DOM is ready)
@@ -738,13 +1483,21 @@ function initApp() {
     connectionManager.startMonitoring();
     
     // Show welcome notification
-    Notifications.info('Welcome to Code-Coder WebUI', 3000);
+    Toasts.info('Welcome to Code-Coder WebUI! Press ? for keyboard shortcuts.', {
+        duration: 5000
+    });
     
     // Setup SSE connections for real-time updates
     setupRealtimeUpdates();
     
     // Start auto-refresh for projects
     AppState.projectsView.startAutoRefresh();
+
+    // Expose globals for debugging
+    window.AppState = AppState;
+    window.Toasts = Toasts;
+    window.Loading = Loading;
+    window.ConfirmDialog = ConfirmDialog;
 }
 
 function setupRealtimeUpdates() {
@@ -752,10 +1505,10 @@ function setupRealtimeUpdates() {
     try {
         AppState.sse.connectNotifications(
             (data) => {
-                if (data.type === 'info') Notifications.info(data.message);
-                else if (data.type === 'success') Notifications.success(data.message);
-                else if (data.type === 'warning') Notifications.warning(data.message);
-                else if (data.type === 'error') Notifications.error(data.message);
+                if (data.type === 'info') Toasts.info(data.message);
+                else if (data.type === 'success') Toasts.success(data.message);
+                else if (data.type === 'warning') Toasts.warning(data.message);
+                else if (data.type === 'error') Toasts.error(data.message);
             },
             (error) => console.error('SSE error:', error)
         );
@@ -771,6 +1524,21 @@ document.addEventListener('DOMContentLoaded', initApp);
 window.addEventListener('resize', () => {
     if (window.innerWidth > 768) {
         document.getElementById('sidebar').classList.remove('open');
+    }
+});
+
+// Handle visibility change for performance
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        // Pause auto-refresh when tab is hidden
+        AppState.projectsView?.stopAutoRefresh?.();
+        AppState.agentsView?.stopAutoRefresh?.();
+        AppState.rolesView?.stopAutoRefresh?.();
+    } else {
+        // Resume when tab is visible
+        AppState.projectsView?.startAutoRefresh?.();
+        AppState.agentsView?.startAutoRefresh?.();
+        AppState.rolesView?.startAutoRefresh?.();
     }
 });
 
@@ -791,4 +1559,15 @@ window.addEventListener('beforeunload', () => {
     if (AppState.rolesView) {
         AppState.rolesView.stopAutoRefresh();
     }
+});
+
+// Handle errors globally
+window.addEventListener('error', (e) => {
+    console.error('Global error:', e.error);
+    Toasts?.error('An unexpected error occurred. Please refresh the page.');
+});
+
+window.addEventListener('unhandledrejection', (e) => {
+    console.error('Unhandled rejection:', e.reason);
+    Toasts?.error('An unexpected error occurred. Please refresh the page.');
 });
