@@ -35,7 +35,10 @@ class Router {
             'workspace': () => this.loadWorkspace(),
             'git': () => this.loadGit(),
             'orchestrator': () => this.loadOrchestrator(),
+            'agents': () => this.loadAgents(),
+            'roles': () => this.loadRoles(),
             'boss-chat': () => this.loadBossChat(),
+            'updates': () => this.loadUpdates(),
             'settings': () => this.loadSettings(),
         };
         this.init();
@@ -108,6 +111,7 @@ class Router {
             'git': 'Git',
             'orchestrator': 'Orchestrator',
             'boss-chat': 'Boss Chat',
+            'updates': 'Updates',
             'settings': 'Settings',
         };
         breadcrumb.innerHTML = `<span>${titles[viewName] || viewName}</span>`;
@@ -158,18 +162,12 @@ class Router {
     }
 
     async loadWorkspace() {
-        const fileTree = document.getElementById('file-tree');
-        fileTree.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i></div>';
-        
         // Update header with active project name
         this.updateHeaderWithProject();
         
-        try {
-            const workspace = await AppState.api.getWorkspace();
-            this.renderFileTree(workspace, fileTree);
-        } catch (error) {
-            console.error('Failed to load workspace:', error);
-            fileTree.innerHTML = '<div class="empty-state"><p>Failed to load workspace</p></div>';
+        // Delegate to WorkspaceView
+        if (AppState.workspaceView) {
+            await AppState.workspaceView.loadWorkspace();
         }
     }
 
@@ -180,84 +178,12 @@ class Router {
         }
     }
 
-    renderFileTree(items, container, level = 0) {
-        container.innerHTML = '';
-        
-        items.forEach(item => {
-            const element = document.createElement('div');
-            element.className = `file-tree-item ${item.type}`;
-            element.style.paddingLeft = `${level * 16 + 8}px`;
-            element.innerHTML = `
-                <i class="fas fa-${item.type === 'directory' ? 'folder' : 'file'}"></i>
-                <span>${this.escapeHtml(item.name)}</span>
-            `;
-            
-            if (item.type === 'directory') {
-                element.addEventListener('click', () => {
-                    element.classList.toggle('expanded');
-                });
-            } else {
-                element.addEventListener('click', () => {
-                    this.openFile(item.path);
-                });
-            }
-            
-            container.appendChild(element);
-        });
-    }
-
-    openFile(path) {
-        console.log('Opening file:', path);
-        // TODO: Implement file opening
-    }
+    // Note: File tree rendering is now handled by WorkspaceView
 
     async loadGit() {
-        const changesList = document.getElementById('git-changes');
-        changesList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading git status...</span></div>';
-        
-        try {
-            const [status, branches, currentBranch] = await Promise.all([
-                AppState.api.getGitStatus(),
-                AppState.api.getGitBranches(),
-                AppState.api.getCurrentBranch(),
-            ]);
-            
-            // Update branch selector
-            const branchSelect = document.getElementById('git-branch-select');
-            branchSelect.innerHTML = branches.map(b => 
-                `<option value="${b.name}" ${b.name === currentBranch ? 'selected' : ''}>${b.name}</option>`
-            ).join('');
-            
-            // Update stats
-            document.getElementById('git-ahead').textContent = status.ahead || 0;
-            document.getElementById('git-behind').textContent = status.behind || 0;
-            
-            // Render changes
-            const changes = [
-                ...(status.modified || []).map(f => ({ path: f, status: 'modified' })),
-                ...(status.added || []).map(f => ({ path: f, status: 'added' })),
-                ...(status.deleted || []).map(f => ({ path: f, status: 'deleted' })),
-            ];
-            
-            if (changes.length === 0) {
-                changesList.innerHTML = `
-                    <div class="empty-state">
-                        <i class="fas fa-check-circle"></i>
-                        <p>No changes</p>
-                        <small>Working tree is clean</small>
-                    </div>
-                `;
-            } else {
-                changesList.innerHTML = changes.map(c => `
-                    <div class="file-change ${c.status}">
-                        <i class="fas fa-${c.status === 'added' ? 'plus' : c.status === 'deleted' ? 'minus' : 'circle'}"></i>
-                        <span>${this.escapeHtml(c.path)}</span>
-                    </div>
-                `).join('');
-            }
-        } catch (error) {
-            console.error('Failed to load git status:', error);
-            changesList.innerHTML = '<div class="empty-state"><p>Failed to load git status</p></div>';
+        // Delegate to GitManager if available
+        if (typeof Git !== 'undefined' && Git) {
+            await Git.refresh();
         }
     }
 
@@ -303,13 +229,40 @@ class Router {
     loadBossChat() {
         // Focus input when view loads
         setTimeout(() => {
-            const input = document.getElementById('chat-input');
+            const input = document.getElementById('boss-chat-input');
             if (input) input.focus();
         }, 100);
+        
+        // Notify boss chat manager of view change
+        if (window.BossChatManager) {
+            const activeProject = AppState.projectsView?.getActiveProject?.();
+            if (activeProject) {
+                window.BossChatManager.setProject(activeProject.id);
+            }
+        }
     }
 
     loadSettings() {
         // Settings view is static, no dynamic loading needed
+    }
+
+    async loadAgents() {
+        if (AppState.agentsView) {
+            await AppState.agentsView.loadAgents();
+        }
+    }
+
+    async loadRoles() {
+        if (AppState.rolesView) {
+            await AppState.rolesView.loadRoles();
+        }
+    }
+
+    async loadUpdates() {
+        // Delegate to UpdatesManager
+        if (window.updatesManager) {
+            window.updatesManager.checkAllUpdates();
+        }
     }
 
     // ============================================
@@ -443,54 +396,55 @@ class UIHandlers {
             });
         });
 
-        // Chat input
-        const chatInput = document.getElementById('chat-input');
-        const chatSend = document.getElementById('chat-send');
+        // Chat input (legacy - BossChatManager handles this now)
+        const chatInput = document.getElementById('boss-chat-input');
+        const chatSend = document.getElementById('boss-chat-send');
         
-        chatInput?.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                this.sendChatMessage();
-            }
-        });
+        // Only add listeners if BossChatManager isn't handling them
+        if (chatInput && !window.BossChatManager) {
+            chatInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    this.sendChatMessage();
+                }
+            });
+            
+            // Auto-resize chat textarea
+            chatInput.addEventListener('input', function() {
+                this.style.height = 'auto';
+                this.style.height = Math.min(this.scrollHeight, 120) + 'px';
+            });
+        }
         
-        chatSend?.addEventListener('click', () => this.sendChatMessage());
+        if (chatSend && !window.BossChatManager) {
+            chatSend.addEventListener('click', () => this.sendChatMessage());
+        }
 
         // New project button
         document.getElementById('btn-new-project')?.addEventListener('click', () => {
             this.showNewProjectModal();
         });
 
-        // Git actions
-        document.getElementById('git-stage-all')?.addEventListener('click', async () => {
-            try {
-                await AppState.api.stageFiles();
-                Notifications.success('All files staged');
-                router.loadGit();
-            } catch (error) {
-                Notifications.error('Failed to stage files');
-            }
-        });
-
-        document.getElementById('git-commit')?.addEventListener('click', () => {
-            this.showCommitModal();
-        });
+        // Git actions are handled by GitManager
 
         // Notifications button
         document.getElementById('notifications-btn')?.addEventListener('click', () => {
             // TODO: Show notifications panel
         });
 
-        // Auto-resize chat textarea
-        chatInput?.addEventListener('input', function() {
-            this.style.height = 'auto';
-            this.style.height = Math.min(this.scrollHeight, 120) + 'px';
-        });
+
     }
 
     async sendChatMessage() {
-        const input = document.getElementById('chat-input');
-        const message = input.value.trim();
+        // Delegate to BossChatManager if available
+        if (window.BossChatManager) {
+            await window.BossChatManager.sendMessage();
+            return;
+        }
+        
+        // Fallback to legacy implementation
+        const input = document.getElementById('boss-chat-input');
+        const message = input?.value.trim();
         
         if (!message || AppState.chat.isStreaming) return;
         
@@ -519,7 +473,9 @@ class UIHandlers {
     }
 
     addChatMessage(text, role) {
-        const container = document.getElementById('chat-messages');
+        const container = document.getElementById('boss-chat-messages');
+        if (!container) return;
+        
         const id = Date.now();
         const messageDiv = document.createElement('div');
         messageDiv.className = `chat-message ${role}`;
@@ -552,17 +508,7 @@ class UIHandlers {
         }
     }
 
-    showCommitModal() {
-        const message = prompt('Enter commit message:');
-        if (message) {
-            AppState.api.commit(message)
-                .then(() => {
-                    Notifications.success('Changes committed');
-                    router.loadGit();
-                })
-                .catch(() => Notifications.error('Failed to commit'));
-        }
-    }
+
 }
 
 // ============================================
@@ -619,17 +565,30 @@ let connectionManager;
 
 function initApp() {
     // Initialize API client
-    const apiBaseUrl = localStorage.getItem('api-base-url') || 'http://localhost:8000/api/v1';
+    const apiBaseUrl = localStorage.getItem('api-base-url') || '/api';
     AppState.api = new APIClient(apiBaseUrl);
-    AppState.sse = new SSEManager(apiBaseUrl.replace('/api/v1', ''));
+    AppState.sse = new SSEManager('');
     
     // Initialize components
     router = new Router();
     Notifications = new NotificationSystem();
     
-    // Initialize ProjectsView
+    // Initialize Views
     AppState.projectsView = new ProjectsView();
     ProjectsViewInstance = AppState.projectsView;
+    
+    AppState.agentsView = new AgentsView();
+    AgentsViewInstance = AppState.agentsView;
+    AppState.agentsView.startAutoRefresh();
+    
+    AppState.rolesView = new RolesView();
+    RolesViewInstance = AppState.rolesView;
+    AppState.rolesView.startAutoRefresh();
+    
+    // Initialize WorkspaceView (will be assigned when DOM is ready)
+    if (typeof WorkspaceViewInstance !== 'undefined') {
+        AppState.workspaceView = WorkspaceViewInstance;
+    }
     
     const uiHandlers = new UIHandlers();
     connectionManager = new ConnectionManager();
@@ -684,5 +643,11 @@ window.addEventListener('beforeunload', () => {
     }
     if (AppState.projectsView) {
         AppState.projectsView.stopAutoRefresh();
+    }
+    if (AppState.agentsView) {
+        AppState.agentsView.stopAutoRefresh();
+    }
+    if (AppState.rolesView) {
+        AppState.rolesView.stopAutoRefresh();
     }
 });

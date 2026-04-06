@@ -39,9 +39,21 @@
                     <i class="fas fa-project-diagram"></i>
                     <span>Orchestrator</span>
                 </a>
+                <a href="#agents" class="nav-item" data-view="agents">
+                    <i class="fas fa-robot"></i>
+                    <span>Agents</span>
+                </a>
+                <a href="#roles" class="nav-item" data-view="roles">
+                    <i class="fas fa-users-cog"></i>
+                    <span>Roles</span>
+                </a>
                 <a href="#boss-chat" class="nav-item" data-view="boss-chat">
                     <i class="fas fa-robot"></i>
                     <span>Boss Chat</span>
+                </a>
+                <a href="#updates" class="nav-item" data-view="updates">
+                    <i class="fas fa-sync-alt"></i>
+                    <span>Updates</span>
                 </a>
                 <a href="#settings" class="nav-item" data-view="settings">
                     <i class="fas fa-cog"></i>
@@ -84,57 +96,185 @@
                         <h1>Dashboard</h1>
                         <p class="subtitle">Overview of your coding environment</p>
                     </div>
-                    <div class="dashboard-grid">
-                        <div class="card stats-card">
-                            <div class="card-header">
-                                <i class="fas fa-folder"></i>
-                                <h3>Projects</h3>
-                            </div>
-                            <div class="card-body">
-                                <div class="stat-value" id="stat-projects">-</div>
-                                <div class="stat-label">Active Projects</div>
-                            </div>
-                        </div>
-                        <div class="card stats-card">
-                            <div class="card-header">
-                                <i class="fas fa-robot"></i>
-                                <h3>Agents</h3>
-                            </div>
-                            <div class="card-body">
-                                <div class="stat-value" id="stat-agents">-</div>
-                                <div class="stat-label">Running Agents</div>
-                            </div>
-                        </div>
-                        <div class="card stats-card">
-                            <div class="card-header">
-                                <i class="fas fa-tasks"></i>
-                                <h3>Tasks</h3>
-                            </div>
-                            <div class="card-body">
-                                <div class="stat-value" id="stat-tasks">-</div>
-                                <div class="stat-label">Pending Tasks</div>
-                            </div>
-                        </div>
-                        <div class="card stats-card">
-                            <div class="card-header">
-                                <i class="fas fa-code-branch"></i>
-                                <h3>Git</h3>
-                            </div>
-                            <div class="card-body">
-                                <div class="stat-value" id="stat-git">-</div>
-                                <div class="stat-label">Uncommitted Changes</div>
-                            </div>
-                        </div>
+                    
+                    <!-- Dashboard Tabs -->
+                    <div class="dashboard-tabs">
+                        <button class="dashboard-tab active" data-tab="overview">
+                            <i class="fas fa-th-large"></i> Overview
+                        </button>
+                        <button class="dashboard-tab" data-tab="metrics">
+                            <i class="fas fa-chart-line"></i> Metrics
+                        </button>
+                        <button class="dashboard-tab" data-tab="system">
+                            <i class="fas fa-server"></i> System
+                        </button>
+                        <button class="dashboard-tab" data-tab="logs">
+                            <i class="fas fa-terminal"></i> Logs
+                        </button>
+                        <button class="btn btn-secondary btn-sm" id="dashboard-refresh" style="margin-left: auto;">
+                            <i class="fas fa-sync-alt"></i> Refresh
+                        </button>
                     </div>
-                    <div class="card recent-activity">
-                        <div class="card-header">
-                            <h3>Recent Activity</h3>
+                    
+                    <!-- Dashboard Panels -->
+                    <div class="dashboard-panels">
+                        <!-- Overview Panel -->
+                        <div class="dashboard-panel active" data-panel="overview">
+                            <div class="dashboard-grid">
+                                <div class="card stats-card">
+                                    <div class="card-header">
+                                        <i class="fas fa-folder"></i>
+                                        <h3>Projects</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="stat-value" id="stat-projects">-</div>
+                                        <div class="stat-label">Active Projects</div>
+                                    </div>
+                                </div>
+                                <div class="card stats-card">
+                                    <div class="card-header">
+                                        <i class="fas fa-robot"></i>
+                                        <h3>Agents</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="stat-value" id="stat-agents">-</div>
+                                        <div class="stat-label">Running Agents</div>
+                                    </div>
+                                </div>
+                                <div class="card stats-card">
+                                    <div class="card-header">
+                                        <i class="fas fa-tasks"></i>
+                                        <h3>Tasks</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="stat-value" id="stat-tasks">-</div>
+                                        <div class="stat-label">Pending Tasks</div>
+                                    </div>
+                                </div>
+                                <div class="card stats-card">
+                                    <div class="card-header">
+                                        <i class="fas fa-code-branch"></i>
+                                        <h3>Git</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="stat-value" id="stat-git">-</div>
+                                        <div class="stat-label">Uncommitted Changes</div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="dashboard-layout">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-folder-open"></i>
+                                        <h3>Active Project</h3>
+                                    </div>
+                                    <div class="card-body" id="active-project-card">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-robot"></i>
+                                        <h3>Agent Status</h3>
+                                    </div>
+                                    <div class="card-body" id="agent-status-card">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-chart-pie"></i>
+                                        <h3>System Stats</h3>
+                                    </div>
+                                    <div class="card-body" id="system-stats-card">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="card full-width">
+                                    <div class="card-header">
+                                        <i class="fas fa-history"></i>
+                                        <h3>Recent Activity</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="activity-list" id="activity-list">
+                                            <div class="activity-item loading">
+                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                                <span>Loading activity...</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <div class="card-body">
-                            <div class="activity-list" id="activity-list">
-                                <div class="activity-item loading">
+                        
+                        <!-- Metrics Panel -->
+                        <div class="dashboard-panel" data-panel="metrics">
+                            <div id="metrics-panel">
+                                <div class="loading-state">
                                     <i class="fas fa-circle-notch fa-spin"></i>
-                                    <span>Loading activity...</span>
+                                    <span>Loading metrics...</span>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- System Panel -->
+                        <div class="dashboard-panel" data-panel="system">
+                            <div class="dashboard-layout">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-info-circle"></i>
+                                        <h3>System Information</h3>
+                                    </div>
+                                    <div class="card-body" id="system-info-panel">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading system info...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-cog"></i>
+                                        <h3>Configuration</h3>
+                                    </div>
+                                    <div class="card-body" id="config-panel">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading configuration...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Logs Panel -->
+                        <div class="dashboard-panel" data-panel="logs">
+                            <div class="card">
+                                <div class="card-header">
+                                    <i class="fas fa-terminal"></i>
+                                    <h3>System Logs</h3>
+                                </div>
+                                <div class="card-body">
+                                    <div class="logs-container" id="logs-container">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading logs...</span>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -180,11 +320,17 @@
                     <div class="workspace-layout">
                         <div class="file-explorer">
                             <div class="explorer-header">
-                                <span>Explorer</span>
+                                <div class="breadcrumb-nav">
+                                    <button class="breadcrumb-btn" id="workspace-up-btn" title="Go Up">
+                                        <i class="fas fa-level-up-alt"></i>
+                                    </button>
+                                    <span class="breadcrumb-path" id="workspace-breadcrumb">/</span>
+                                </div>
                                 <div class="explorer-actions">
-                                    <button class="btn-icon" title="New File"><i class="fas fa-file-plus"></i></button>
-                                    <button class="btn-icon" title="New Folder"><i class="fas fa-folder-plus"></i></button>
-                                    <button class="btn-icon" title="Refresh"><i class="fas fa-sync-alt"></i></button>
+                                    <button class="btn-icon" title="New File" id="btn-new-file"><i class="fas fa-file-plus"></i></button>
+                                    <button class="btn-icon" title="New Folder" id="btn-new-folder"><i class="fas fa-folder-plus"></i></button>
+                                    <button class="btn-icon" title="Upload" id="btn-upload"><i class="fas fa-upload"></i></button>
+                                    <button class="btn-icon" title="Refresh" id="btn-refresh"><i class="fas fa-sync-alt"></i></button>
                                 </div>
                             </div>
                             <div class="file-tree" id="file-tree">
@@ -210,47 +356,117 @@
                     <div class="view-header">
                         <h1>Git</h1>
                         <p class="subtitle">Version control management</p>
+                        <div class="view-actions">
+                            <button class="btn btn-secondary" id="git-refresh">
+                                <i class="fas fa-sync-alt"></i>
+                                Refresh
+                            </button>
+                        </div>
                     </div>
                     <div class="git-layout">
                         <div class="git-sidebar">
-                            <div class="git-branch-selector">
-                                <label>Branch</label>
-                                <select id="git-branch-select">
-                                    <option>Loading...</option>
-                                </select>
-                            </div>
-                            <div class="git-stats">
-                                <div class="git-stat">
-                                    <span class="stat-label">Commits ahead</span>
-                                    <span class="stat-value" id="git-ahead">-</span>
+                            <div class="git-info-card">
+                                <div class="git-branch-section">
+                                    <label>Current Branch</label>
+                                    <div class="git-branch-display">
+                                        <i class="fas fa-code-branch"></i>
+                                        <span id="git-branch-name">-</span>
+                                    </div>
+                                    <select id="git-branch-select" class="branch-select">
+                                        <option>Loading...</option>
+                                    </select>
                                 </div>
-                                <div class="git-stat">
-                                    <span class="stat-label">Commits behind</span>
-                                    <span class="stat-value" id="git-behind">-</span>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="git-content">
-                            <div class="git-section">
-                                <h3>Changes</h3>
-                                <div class="changes-list" id="git-changes">
-                                    <div class="loading-state">
-                                        <i class="fas fa-circle-notch fa-spin"></i>
-                                        <span>Loading git status...</span>
+                                <div class="git-stats">
+                                    <div class="git-stat">
+                                        <span class="stat-label"><i class="fas fa-arrow-up"></i> Ahead</span>
+                                        <span class="stat-value" id="git-ahead">0</span>
+                                    </div>
+                                    <div class="git-stat">
+                                        <span class="stat-label"><i class="fas fa-arrow-down"></i> Behind</span>
+                                        <span class="stat-value" id="git-behind">0</span>
                                     </div>
                                 </div>
                             </div>
-                            <div class="git-actions">
-                                <button class="btn btn-secondary" id="git-stage-all">
-                                    <i class="fas fa-plus"></i>
-                                    Stage All
+                            <div class="git-actions-sidebar">
+                                <button class="btn btn-primary btn-block" id="git-create-branch">
+                                    <i class="fas fa-code-branch"></i>
+                                    New Branch
                                 </button>
-                                <button class="btn btn-primary" id="git-commit">
+                                <div class="git-sync-actions">
+                                    <button class="btn btn-secondary" id="git-pull">
+                                        <i class="fas fa-arrow-down"></i>
+                                        Pull
+                                    </button>
+                                    <button class="btn btn-secondary" id="git-push">
+                                        <i class="fas fa-arrow-up"></i>
+                                        Push
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="git-commits-section">
+                                <h3><i class="fas fa-history"></i> Recent Commits</h3>
+                                <div class="commits-list" id="git-commits">
+                                    <div class="loading-state">
+                                        <i class="fas fa-circle-notch fa-spin"></i>
+                                    </div>
+                                </div>
+                                <button class="btn btn-text" id="git-load-more">Load More</button>
+                            </div>
+                        </div>
+                        <div class="git-content">
+                            <div class="git-panels">
+                                <div class="git-panel">
+                                    <div class="git-panel-header">
+                                        <h3><i class="fas fa-edit"></i> Unstaged Changes</h3>
+                                        <button class="btn btn-sm btn-secondary" id="git-stage-all">
+                                            <i class="fas fa-plus"></i>
+                                            Stage All
+                                        </button>
+                                    </div>
+                                    <div class="git-panel-body">
+                                        <div class="changes-list" id="git-changes">
+                                            <div class="loading-state">
+                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                                <span>Loading git status...</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="git-panel">
+                                    <div class="git-panel-header">
+                                        <h3><i class="fas fa-check-circle"></i> Staged Changes</h3>
+                                        <button class="btn btn-sm btn-secondary" id="git-unstage-all">
+                                            <i class="fas fa-minus"></i>
+                                            Unstage All
+                                        </button>
+                                    </div>
+                                    <div class="git-panel-body">
+                                        <div class="changes-list" id="git-staged">
+                                            <div class="empty-state">
+                                                <i class="fas fa-inbox"></i>
+                                                <p>No staged changes</p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="git-commit-actions">
+                                <button class="btn btn-primary btn-lg" id="git-commit">
                                     <i class="fas fa-check"></i>
-                                    Commit
+                                    Commit Changes
                                 </button>
                             </div>
                         </div>
+                    </div>
+                    <!-- Diff Panel (Slide-over) -->
+                    <div class="git-diff-panel" id="git-diff-panel">
+                        <div class="diff-panel-header">
+                            <h3 id="git-diff-title">Diff</h3>
+                            <button class="btn-icon" id="git-diff-close">
+                                <i class="fas fa-times"></i>
+                            </button>
+                        </div>
+                        <div class="diff-panel-content" id="git-diff-content"></div>
                     </div>
                 </div>
 
@@ -260,36 +476,131 @@
                         <h1>Orchestrator</h1>
                         <p class="subtitle">Agent orchestration and workflow management</p>
                     </div>
-                    <div class="orchestrator-layout">
-                        <div class="workflow-panel">
-                            <div class="card">
-                                <div class="card-header">
-                                    <h3>Active Workflows</h3>
+                    <div class="orchestrator-container">
+                        <!-- Control Panel -->
+                        <div class="orch-control-panel">
+                            <div class="orch-project-info">
+                                <span class="orch-label">Project:</span>
+                                <span class="orch-project-name" id="orch-current-project">No project selected</span>
+                            </div>
+                            <div class="orch-status-info">
+                                <span class="orch-label">Status:</span>
+                                <span class="orch-status idle" id="orch-status">Idle</span>
+                                <span class="orch-duration" id="orch-duration">00:00</span>
+                            </div>
+                            <div class="orch-controls">
+                                <button class="btn btn-primary" id="orch-start-btn" title="Start Run">
+                                    <i class="fas fa-play"></i>
+                                    <span>Start</span>
+                                </button>
+                                <button class="btn btn-secondary" id="orch-pause-btn" disabled title="Pause Run">
+                                    <i class="fas fa-pause"></i>
+                                    <span>Pause</span>
+                                </button>
+                                <button class="btn btn-secondary" id="orch-resume-btn" disabled title="Resume Run">
+                                    <i class="fas fa-play-circle"></i>
+                                    <span>Resume</span>
+                                </button>
+                                <button class="btn btn-danger" id="orch-stop-btn" disabled title="Stop Run">
+                                    <i class="fas fa-stop"></i>
+                                    <span>Stop</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Log Viewer -->
+                        <div class="orch-log-panel">
+                            <div class="orch-log-header">
+                                <h3><i class="fas fa-terminal"></i> Live Logs</h3>
+                                <div class="orch-log-controls">
+                                    <label class="orch-toggle">
+                                        <input type="checkbox" id="orch-auto-scroll" checked>
+                                        <span>Auto-scroll</span>
+                                    </label>
+                                    <button class="btn-icon" id="orch-clear-logs" title="Clear Logs">
+                                        <i class="fas fa-trash-alt"></i>
+                                    </button>
                                 </div>
-                                <div class="card-body">
-                                    <div class="workflows-list" id="workflows-list">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
-                                            <span>Loading workflows...</span>
-                                        </div>
-                                    </div>
+                            </div>
+                            <div class="orch-log-container" id="orch-log-container">
+                                <div class="orch-log-empty">
+                                    <i class="fas fa-terminal"></i>
+                                    <p>Start a run to see logs here</p>
                                 </div>
                             </div>
                         </div>
-                        <div class="agents-panel">
-                            <div class="card">
-                                <div class="card-header">
-                                    <h3>Active Agents</h3>
-                                </div>
-                                <div class="card-body">
-                                    <div class="agents-list" id="agents-list">
-                                        <div class="loading-state">
-                                            <i class="fas fa-circle-notch fa-spin"></i>
-                                            <span>Loading agents...</span>
-                                        </div>
-                                    </div>
+                    </div>
+                </div>
+
+                <!-- Agents View -->
+                <div class="view" id="view-agents">
+                    <div class="view-header">
+                        <h1>Agents</h1>
+                        <p class="subtitle">Configure and manage AI agents</p>
+                    </div>
+                    <div class="agents-toolbar">
+                        <div class="search-box">
+                            <i class="fas fa-search"></i>
+                            <input type="text" placeholder="Search agents..." id="agents-search">
+                        </div>
+                        <select class="filter-select" id="agents-filter">
+                            <option value="all">All Agents</option>
+                            <option value="configured">Configured</option>
+                            <option value="available">Available</option>
+                            <option value="ready">Ready</option>
+                            <option value="catalog">Not Configured</option>
+                        </select>
+                        <button class="btn btn-primary" id="btn-add-agent">
+                            <i class="fas fa-plus"></i>
+                            Add Agent
+                        </button>
+                    </div>
+                    <div class="agents-layout">
+                        <div class="agents-list-container">
+                            <div class="agents-grid" id="agents-grid">
+                                <div class="loading-state">
+                                    <i class="fas fa-circle-notch fa-spin"></i>
+                                    <span>Loading agents...</span>
                                 </div>
                             </div>
+                        </div>
+                        <div class="agent-detail-panel" id="agent-detail-panel">
+                            <div class="detail-panel-header">
+                                <h3>Agent Details</h3>
+                                <button class="btn-icon" id="close-agent-detail">
+                                    <i class="fas fa-times"></i>
+                                </button>
+                            </div>
+                            <div class="detail-panel-content" id="agent-detail-content">
+                                <div class="empty-state">
+                                    <i class="fas fa-mouse-pointer"></i>
+                                    <p>Select an agent to view details</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Roles View -->
+                <div class="view" id="view-roles">
+                    <div class="view-header">
+                        <h1>Roles</h1>
+                        <p class="subtitle">Assign agents to workflow roles</p>
+                    </div>
+                    <div class="roles-toolbar">
+                        <div class="roles-info">
+                            <i class="fas fa-info-circle"></i>
+                            <span>Each role requires specific agent capabilities. Only compatible agents are shown.</span>
+                        </div>
+                        <button class="btn btn-secondary" id="btn-validate-roles" onclick="RolesViewInstance.showValidationSummary()">
+                            <i class="fas fa-check-circle"></i>
+                            Validate Configuration
+                        </button>
+                    </div>
+                    <div class="roles-grid" id="roles-grid">
+                        <div class="loading-state">
+                            <i class="fas fa-circle-notch fa-spin"></i>
+                            <span>Loading roles...</span>
                         </div>
                     </div>
                 </div>
@@ -299,10 +610,17 @@
                     <div class="view-header">
                         <h1>Boss Chat</h1>
                         <p class="subtitle">Chat with the AI orchestrator</p>
+                        <button class="btn btn-secondary btn-sm" id="boss-chat-clear">
+                            <i class="fas fa-trash-alt"></i>
+                            Clear Chat
+                        </button>
                     </div>
-                    <div class="chat-container">
-                        <div class="chat-messages" id="chat-messages">
-                            <div class="chat-message system">
+                    <div class="boss-chat-container">
+                        <div class="boss-chat-project-bar">
+                            <span class="boss-chat-project-label" id="boss-chat-project">No project selected</span>
+                        </div>
+                        <div class="chat-messages" id="boss-chat-messages">
+                            <div class="chat-message assistant">
                                 <div class="message-avatar">
                                     <i class="fas fa-robot"></i>
                                 </div>
@@ -312,7 +630,7 @@
                                         <span class="message-time">Just now</span>
                                     </div>
                                     <div class="message-text">
-                                        Hello! I'm the Boss Agent. How can I help you today?
+                                        Hello! I'm the Boss Agent. I can help you manage your project and coordinate agents. How can I help you today?
                                     </div>
                                 </div>
                             </div>
@@ -320,13 +638,151 @@
                         <div class="chat-input-area">
                             <div class="chat-input-container">
                                 <textarea 
-                                    id="chat-input" 
-                                    placeholder="Type your message..."
+                                    id="boss-chat-input" 
+                                    placeholder="Type your message... (Enter to send, Shift+Enter for new line)"
                                     rows="1"
                                 ></textarea>
-                                <button class="btn btn-primary" id="chat-send">
+                                <button class="btn btn-primary" id="boss-chat-send">
                                     <i class="fas fa-paper-plane"></i>
                                 </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Updates View -->
+                <div class="view" id="view-updates">
+                    <div class="view-header">
+                        <h1>Updates</h1>
+                        <p class="subtitle">Check and install updates for Code-Coder and agents</p>
+                    </div>
+                    
+                    <!-- Updates Tabs -->
+                    <div class="dashboard-tabs">
+                        <button class="dashboard-tab active" data-tab="codecoder">
+                            <i class="fas fa-code"></i> Code-Coder
+                        </button>
+                        <button class="dashboard-tab" data-tab="agents">
+                            <i class="fas fa-robot"></i> Agents
+                        </button>
+                        <button class="dashboard-tab" data-tab="webui">
+                            <i class="fas fa-globe"></i> WebUI
+                        </button>
+                    </div>
+                    
+                    <!-- Updates Panels -->
+                    <div class="dashboard-panels">
+                        <!-- Code-Coder Panel -->
+                        <div class="dashboard-panel active" data-panel="codecoder">
+                            <div class="dashboard-layout">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-code"></i>
+                                        <h3>Code-Coder Update</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div id="codecoder-update-card">
+                                            <div class="loading-state">
+                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                                <span>Checking for updates...</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-info-circle"></i>
+                                        <h3>Update Information</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="update-info-list">
+                                            <div class="info-item">
+                                                <i class="fas fa-folder"></i>
+                                                <span>Repository location is auto-detected</span>
+                                            </div>
+                                            <div class="info-item">
+                                                <i class="fas fa-shield-alt"></i>
+                                                <span>Local changes will be preserved (stashed)</span>
+                                            </div>
+                                            <div class="info-item">
+                                                <i class="fas fa-undo"></i>
+                                                <span>You can restore stashed changes after update</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Agents Panel -->
+                        <div class="dashboard-panel" data-panel="agents">
+                            <div class="card">
+                                <div class="card-header">
+                                    <i class="fas fa-robot"></i>
+                                    <h3>Agent Installation Status</h3>
+                                    <div class="card-actions">
+                                        <button class="btn btn-sm btn-secondary" id="btn-refresh-agents">
+                                            <i class="fas fa-sync-alt"></i>
+                                            Refresh
+                                        </button>
+                                        <button class="btn btn-sm btn-primary" id="btn-install-all-agents">
+                                            <i class="fas fa-download"></i>
+                                            Install All Missing
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <div id="agents-update-list">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Checking agents...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- WebUI Panel -->
+                        <div class="dashboard-panel" data-panel="webui">
+                            <div class="dashboard-layout">
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-globe"></i>
+                                        <h3>WebUI Status</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div id="webui-status-card">
+                                            <div class="loading-state">
+                                                <i class="fas fa-circle-notch fa-spin"></i>
+                                                <span>Checking WebUI status...</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                
+                                <div class="card">
+                                    <div class="card-header">
+                                        <i class="fas fa-book"></i>
+                                        <h3>WebUI Information</h3>
+                                    </div>
+                                    <div class="card-body">
+                                        <div class="update-info-list">
+                                            <div class="info-item">
+                                                <i class="fas fa-info-circle"></i>
+                                                <span>The WebUI is bundled with Code-Coder</span>
+                                            </div>
+                                            <div class="info-item">
+                                                <i class="fas fa-sync"></i>
+                                                <span>Updates are installed with Code-Coder updates</span>
+                                            </div>
+                                            <div class="info-item">
+                                                <i class="fas fa-terminal"></i>
+                                                <span>Run with: coder webui</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -411,6 +867,13 @@
 
     <script src="js/api.js"></script>
     <script src="js/projects.js"></script>
+    <script src="js/workspace.js"></script>
+    <script src="js/agents.js"></script>
+    <script src="js/roles.js"></script>
+    <script src="js/git.js"></script>
+    <script src="js/orchestrator.js"></script>
+    <script src="js/bosschat.js"></script>
+    <script src="js/updates.js"></script>
     <script src="js/app.js"></script>
 
     <!-- Add Project Modal -->
@@ -446,6 +909,96 @@
         </div>
     </div>
 
+    <!-- Agent Modal (Add/Edit) -->
+    <div class="modal" id="agent-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="agent-modal-title"><i class="fas fa-robot"></i> Configure Agent</h3>
+                <button class="modal-close" id="agent-modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <form id="agent-form">
+                    <!-- Form content populated by JS -->
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="agent-modal-cancel">Cancel</button>
+                <button class="btn btn-primary" id="agent-modal-confirm">
+                    <i class="fas fa-save"></i> Save
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Agent Test Modal -->
+    <div class="modal" id="agent-test-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><i class="fas fa-plug"></i> Test Agent Connection</h3>
+                <button class="modal-close" id="agent-test-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div id="agent-test-content">
+                    <!-- Test result content populated by JS -->
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="agent-test-cancel">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Role Assign Modal -->
+    <div class="modal" id="role-assign-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="role-modal-title"><i class="fas fa-user-plus"></i> Assign Agent</h3>
+                <button class="modal-close" id="role-modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div id="role-modal-content">
+                    <!-- Role assignment content populated by JS -->
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="role-modal-cancel">Cancel</button>
+                <button class="btn btn-primary" id="role-modal-confirm">
+                    <i class="fas fa-save"></i> Save Assignment
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Role Validation Modal -->
+    <div class="modal" id="role-validation-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><i class="fas fa-check-circle"></i> Configuration Check</h3>
+                <button class="modal-close" id="role-validation-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div id="role-validation-content">
+                    <!-- Validation content populated by JS -->
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" onclick="RolesViewInstance.hideValidationModal()">Close</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Delete Project Confirmation Modal -->
     <div class="modal" id="delete-project-modal">
         <div class="modal-overlay"></div>
@@ -464,6 +1017,88 @@
                 <button class="btn btn-secondary" id="delete-modal-cancel">Cancel</button>
                 <button class="btn btn-danger" id="delete-modal-confirm">
                     <i class="fas fa-trash"></i> Delete
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Commit Modal -->
+    <div class="modal" id="commit-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><i class="fas fa-check-circle"></i> Create Commit</h3>
+                <button class="modal-close" id="commit-modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="commit-message">Commit Message</label>
+                    <textarea id="commit-message" rows="4" placeholder="Enter a descriptive commit message..."></textarea>
+                    <small class="form-hint">Describe the changes you're committing</small>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="commit-cancel">Cancel</button>
+                <button class="btn btn-primary" id="commit-confirm">
+                    <i class="fas fa-check"></i> Commit
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Create Branch Modal -->
+    <div class="modal" id="branch-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><i class="fas fa-code-branch"></i> Create Branch</h3>
+                <button class="modal-close" id="branch-modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="branch-name">Branch Name</label>
+                    <input type="text" id="branch-name" placeholder="feature/new-feature">
+                    <small class="form-hint">Use lowercase letters, numbers, and hyphens</small>
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" id="branch-checkout" checked>
+                        <span>Checkout new branch</span>
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="branch-cancel">Cancel</button>
+                <button class="btn btn-primary" id="branch-confirm">
+                    <i class="fas fa-code-branch"></i> Create Branch
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Install Update Modal -->
+    <div class="modal" id="install-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content modal-large">
+            <div class="modal-header">
+                <h3><i class="fas fa-download"></i> Install Update</h3>
+                <button class="modal-close" id="install-modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body" id="install-modal-content">
+                <div class="install-confirm-content">
+                    <p>Are you sure you want to install the update?</p>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="install-modal-cancel">Cancel</button>
+                <button class="btn btn-primary" id="install-modal-confirm">
+                    <i class="fas fa-download"></i> Install Update
                 </button>
             </div>
         </div>

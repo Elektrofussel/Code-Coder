@@ -13,6 +13,9 @@ from flask_cors import CORS
 from . import __version__
 from . import config
 
+# PID file for webui process management
+WEBUI_PID_FILE = Path.home() / '.coder' / 'webui.pid'
+
 
 def create_app() -> Flask:
     """Create and configure the Flask application."""
@@ -156,14 +159,35 @@ def sse_stream(generator: Generator[str, None, None]) -> Response:
     )
 
 
-def main() -> None:
+def main(host: str = None, port: int = None) -> None:
     """Main entry point for the server."""
+    import os
+    import signal
+    
     app = create_app()
-    app.run(
-        host=config.DEFAULT_HOST,
-        port=config.DEFAULT_PORT,
-        debug=config.DEBUG,
-    )
+    
+    # Write PID file
+    WEBUI_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    WEBUI_PID_FILE.write_text(str(os.getpid()))
+    
+    # Clean up PID file on exit
+    def cleanup(signum=None, frame=None):
+        WEBUI_PID_FILE.unlink(missing_ok=True)
+        if signum:
+            sys.exit(0)
+    
+    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGINT, cleanup)
+    
+    try:
+        app.run(
+            host=host or config.DEFAULT_HOST,
+            port=port or config.DEFAULT_PORT,
+            debug=config.DEBUG,
+            use_reloader=False,  # Disable reloader to prevent double PID write
+        )
+    finally:
+        cleanup()
 
 
 if __name__ == "__main__":

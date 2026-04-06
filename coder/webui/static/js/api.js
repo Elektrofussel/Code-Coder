@@ -4,7 +4,7 @@
  */
 
 class APIClient {
-    constructor(baseUrl = '/api/v1') {
+    constructor(baseUrl = '/api') {
         this.baseUrl = baseUrl;
         this.defaultOptions = {
             headers: {
@@ -212,77 +212,146 @@ class APIClient {
 
     /**
      * Get workspace file tree
+     * @param {string} path - Path to list (empty for root)
+     * @param {string} projectId - Optional project ID
      */
-    async getWorkspace(path = '') {
-        const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    async getWorkspace(path = '', projectId = null) {
+        const params = new URLSearchParams();
+        if (path) params.append('path', path);
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
         return this.fetch(`/workspace${query}`);
     }
 
     /**
      * Get file content
+     * @param {string} path - File path
+     * @param {string} projectId - Optional project ID
      */
-    async getFile(path) {
-        const query = `?path=${encodeURIComponent(path)}`;
-        return this.fetch(`/workspace/file${query}`);
+    async getFileContent(path, projectId = null) {
+        const params = new URLSearchParams();
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        return this.fetch(`/workspace/${encodeURIComponent(path)}/content${query}`);
     }
 
     /**
      * Save file content
+     * @param {string} path - File path
+     * @param {string} content - File content
+     * @param {string} projectId - Optional project ID
      */
-    async saveFile(path, content) {
-        return this.fetch('/workspace/file', {
+    async saveFile(path, content, projectId = null) {
+        const params = new URLSearchParams();
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        return this.fetch(`/workspace/${encodeURIComponent(path)}${query}`, {
             method: 'PUT',
-            body: { path, content },
+            body: { content },
         });
     }
 
     /**
-     * Create new file
+     * Create new file or directory
+     * @param {string} path - Path for new item
+     * @param {string} type - 'file' or 'directory'
+     * @param {string} projectId - Optional project ID
      */
-    async createFile(path) {
-        return this.fetch('/workspace/file', {
+    async createFileOrDirectory(path, type = 'file', projectId = null) {
+        const params = new URLSearchParams();
+        params.append('type', type);
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        return this.fetch(`/workspace/${encodeURIComponent(path)}${query}`, {
             method: 'POST',
-            body: { path },
-        });
-    }
-
-    /**
-     * Create new directory
-     */
-    async createDirectory(path) {
-        return this.fetch('/workspace/directory', {
-            method: 'POST',
-            body: { path },
         });
     }
 
     /**
      * Delete file or directory
+     * @param {string} path - Path to delete
+     * @param {boolean} recursive - Delete directories recursively
+     * @param {string} projectId - Optional project ID
      */
-    async deleteItem(path) {
-        const query = `?path=${encodeURIComponent(path)}`;
-        return this.fetch(`/workspace${query}`, {
+    async deleteItem(path, recursive = false, projectId = null) {
+        const params = new URLSearchParams();
+        if (recursive) params.append('recursive', 'true');
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        return this.fetch(`/workspace/${encodeURIComponent(path)}${query}`, {
             method: 'DELETE',
         });
     }
 
     /**
      * Rename file or directory
+     * @param {string} oldPath - Current path
+     * @param {string} newPath - New path
+     * @param {string} projectId - Optional project ID
      */
-    async renameItem(oldPath, newPath) {
+    async renameItem(oldPath, newPath, projectId = null) {
+        const body = { old_path: oldPath, new_path: newPath };
+        if (projectId) body.project = projectId;
         return this.fetch('/workspace/rename', {
             method: 'POST',
-            body: { old_path: oldPath, new_path: newPath },
+            body,
         });
     }
 
     /**
-     * Search in workspace
+     * Upload file
+     * @param {string} path - Target directory or file path
+     * @param {File} file - File to upload
+     * @param {string} projectId - Optional project ID
      */
-    async searchWorkspace(query, pattern = null) {
-        const params = new URLSearchParams({ query });
-        if (pattern) params.append('pattern', pattern);
-        return this.fetch(`/workspace/search?${params.toString()}`);
+    async uploadFile(path, file, projectId = null) {
+        const params = new URLSearchParams();
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        
+        const formData = new FormData();
+        formData.append('file', file);
+        
+        const url = this.buildUrl(`/workspace/${encodeURIComponent(path)}/upload${query}`);
+        
+        const response = await fetch(url, {
+            method: 'POST',
+            body: formData,
+        });
+        
+        if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new APIError(
+                errorData.message || `HTTP ${response.status}: ${response.statusText}`,
+                response.status,
+                errorData
+            );
+        }
+        
+        return await response.json();
+    }
+
+    /**
+     * Download file
+     * @param {string} path - File path
+     * @param {boolean} asAttachment - Force download as attachment
+     * @param {string} projectId - Optional project ID
+     */
+    async downloadFile(path, asAttachment = true, projectId = null) {
+        const params = new URLSearchParams();
+        if (asAttachment) params.append('as_attachment', 'true');
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        
+        const url = this.buildUrl(`/workspace/${encodeURIComponent(path)}/download${query}`);
+        
+        // Create temporary link for download
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = path.split('/').pop();
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     }
 
     // ============================================
@@ -408,26 +477,85 @@ class APIClient {
     /**
      * Get orchestrator status
      */
-    async getOrchestratorStatus() {
-        return this.fetch('/orchestrator/status');
+    async getOrchestratorStatus(projectId = null) {
+        const params = new URLSearchParams();
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        return this.fetch(`/orchestrator/status${query}`);
     }
 
     /**
-     * Get active workflows
+     * Start orchestrator run for a project
+     */
+    async startOrchestrator(projectId, args = []) {
+        return this.fetch(`/orchestrator/run?project=${projectId}`, {
+            method: 'POST',
+            body: { args },
+        });
+    }
+
+    /**
+     * Pause orchestrator run
+     */
+    async pauseOrchestrator(projectId) {
+        return this.fetch(`/orchestrator/pause?project=${projectId}`, {
+            method: 'POST',
+        });
+    }
+
+    /**
+     * Resume orchestrator run
+     */
+    async resumeOrchestrator(projectId) {
+        return this.fetch(`/api/orchestrator/resume?project=${projectId}`, {
+            method: 'POST',
+        });
+    }
+
+    /**
+     * Stop orchestrator run
+     */
+    async stopOrchestrator(projectId, force = false) {
+        const params = new URLSearchParams({ project: projectId });
+        if (force) params.append('force', 'true');
+        return this.fetch(`/orchestrator/stop?${params.toString()}`, {
+            method: 'POST',
+        });
+    }
+
+    /**
+     * Get orchestrator logs
+     */
+    async getOrchestratorLogs(projectId = null, lines = 100) {
+        const params = new URLSearchParams();
+        if (projectId) params.append('project', projectId);
+        params.append('lines', lines.toString());
+        return this.fetch(`/orchestrator/logs?${params.toString()}`);
+    }
+
+    /**
+     * Get orchestrator run history
+     */
+    async getOrchestratorHistory(projectId, limit = 10) {
+        return this.fetch(`/orchestrator/history?project=${projectId}&limit=${limit}`);
+    }
+
+    /**
+     * @deprecated Use startOrchestrator instead
      */
     async getWorkflows() {
         return this.fetch('/orchestrator/workflows');
     }
 
     /**
-     * Get specific workflow
+     * @deprecated Use startOrchestrator instead
      */
     async getWorkflow(workflowId) {
         return this.fetch(`/orchestrator/workflows/${workflowId}`);
     }
 
     /**
-     * Start a workflow
+     * @deprecated Use startOrchestrator instead
      */
     async startWorkflow(type, config = {}) {
         return this.fetch('/orchestrator/workflows', {
@@ -437,7 +565,7 @@ class APIClient {
     }
 
     /**
-     * Stop a workflow
+     * @deprecated Use stopOrchestrator instead
      */
     async stopWorkflow(workflowId) {
         return this.fetch(`/orchestrator/workflows/${workflowId}/stop`, {
@@ -445,19 +573,58 @@ class APIClient {
         });
     }
 
-    /**
-     * Get orchestrator history
-     */
-    async getOrchestratorHistory(limit = 50) {
-        return this.fetch(`/orchestrator/history?limit=${limit}`);
-    }
-
     // ============================================
     // Boss Chat API
     // ============================================
 
     /**
-     * Send message to Boss
+     * Get Boss chat history for a project
+     */
+    async getBossChatHistory(projectId, limit = 50) {
+        return this.fetch(`/boss-chat?project=${projectId}&limit=${limit}`);
+    }
+
+    /**
+     * Send message to Boss (non-streaming)
+     */
+    async sendBossChatMessage(projectId, message) {
+        return this.fetch(`/boss-chat/message?project=${projectId}`, {
+            method: 'POST',
+            body: { message },
+        });
+    }
+
+    /**
+     * Clear Boss chat history for a project
+     */
+    async clearBossChatHistory(projectId) {
+        return this.fetch(`/boss-chat/clear?project=${projectId}`, {
+            method: 'POST',
+        });
+    }
+
+    /**
+     * Get Boss chat status for a project
+     */
+    async getBossChatStatus(projectId) {
+        return this.fetch(`/boss-chat/status?project=${projectId}`);
+    }
+
+    /**
+     * Connect to Boss chat stream
+     */
+    connectBossChatStream(projectId, message = null, onMessage, onError = null) {
+        const params = new URLSearchParams({ project: projectId });
+        if (message) params.append('message', message);
+        return this.connect(
+            `/boss-chat/stream?${params.toString()}`,
+            onMessage,
+            onError
+        );
+    }
+
+    /**
+     * @deprecated Use sendBossChatMessage with project parameter
      */
     async sendBossChat(message, context = null) {
         return this.fetch('/boss/chat', {
@@ -467,23 +634,16 @@ class APIClient {
     }
 
     /**
-     * Get Boss chat history
+     * @deprecated Use clearBossChatHistory with project parameter
      */
-    async getBossChatHistory(limit = 50) {
-        return this.fetch(`/boss/history?limit=${limit}`);
-    }
-
-    /**
-     * Clear Boss chat history
-     */
-    async clearBossChatHistory() {
+    async clearBossChatHistoryLegacy() {
         return this.fetch('/boss/history', {
             method: 'DELETE',
         });
     }
 
     /**
-     * Get Boss status
+     * @deprecated Use getBossChatStatus with project parameter
      */
     async getBossStatus() {
         return this.fetch('/boss/status');
@@ -562,6 +722,53 @@ class APIClient {
             return false;
         }
     }
+
+    // ============================================
+    // Updates API
+    // ============================================
+
+    /**
+     * Check for code-coder updates
+     */
+    async checkCodeCoderUpdates() {
+        return this.fetch('/updates/check');
+    }
+
+    /**
+     * Install code-coder update (returns SSE stream)
+     * Use connect() for streaming response
+     */
+    async installCodeCoderUpdate(method = 'auto', force = false) {
+        return this.fetch('/updates/install', {
+            method: 'POST',
+            body: { method, force },
+        });
+    }
+
+    /**
+     * Check agent updates/status
+     */
+    async checkAgentUpdates() {
+        return this.fetch('/updates/agents');
+    }
+
+    /**
+     * Install agent update (returns SSE stream)
+     * Use connect() for streaming response
+     */
+    async installAgentUpdate(agentName) {
+        return this.fetch('/updates/agents/install', {
+            method: 'POST',
+            body: { agent: agentName },
+        });
+    }
+
+    /**
+     * Check WebUI status
+     */
+    async checkWebUIStatus() {
+        return this.fetch('/updates/webui');
+    }
 }
 
 /**
@@ -589,7 +796,7 @@ class SSEManager {
      * Create SSE connection
      */
     connect(endpoint, onMessage, onError = null, onOpen = null) {
-        const url = `${this.baseUrl}/api/v1${endpoint}`;
+        const url = `${this.baseUrl}${endpoint}`;
         const eventSource = new EventSource(url);
 
         eventSource.onopen = () => {
@@ -656,6 +863,20 @@ class SSEManager {
     connectOrchestratorEvents(onMessage, onError = null) {
         return this.connect(
             '/orchestrator/events',
+            onMessage,
+            onError
+        );
+    }
+
+    /**
+     * Connect to orchestrator log stream
+     */
+    connectOrchestratorLogs(projectId = null, onMessage, onError = null) {
+        const params = new URLSearchParams();
+        if (projectId) params.append('project', projectId);
+        const query = params.toString() ? `?${params.toString()}` : '';
+        return this.connect(
+            `/orchestrator/logs/stream${query}`,
             onMessage,
             onError
         );

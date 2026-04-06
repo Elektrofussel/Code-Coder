@@ -1,0 +1,513 @@
+"""Agents API routes for Code-Coder WebUI."""
+
+from typing import Any
+
+from flask import Blueprint, jsonify, request
+
+from coder.adapters import AgentSpec, is_available, build_env
+from coder.config import load_cfg, save_cfg
+from coder.provider_matrix import (
+    AGENT_CATALOG,
+    agent_default_cmd,
+    agent_default_model,
+    agent_models,
+    agent_capabilities,
+    agent_support_tier,
+    agent_support_notes,
+    agent_execution_mode,
+    agent_capability_flags,
+)
+
+bp = Blueprint("agents", __name__, url_prefix="/api/agents")
+
+
+def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
+    """Get agent status information.
+    
+    Args:
+        agent_name: The agent name
+        agent_config: The agent configuration from config
+        
+    Returns:
+        Dictionary with status info
+    """
+    cmd = agent_config.get('cmd', agent_default_cmd(agent_name))
+    available = is_available(cmd)
+    
+    # Check API key availability for provider-based agents
+    api_key_configured = False
+    catalog_entry = AGENT_CATALOG.get(agent_name)
+    
+    if catalog_entry and catalog_entry.provider_env_key:
+        env = build_env(AgentSpec(name=agent_name, cmd=cmd, **agent_config))
+        api_key = env.get(catalog_entry.provider_env_key, '')
+        api_key_configured = bool(api_key)
+    elif catalog_entry and catalog_entry.auth_kind == 'oauth_or_device_code':
+        # OAuth agents are configured if CLI is available
+        api_key_configured = available
+    else:
+        api_key_configured = True  # Assume configured for other types
+    
+    return {
+        "available": available,
+        "api_key_configured": api_key_configured,
+        "ready": available and api_key_configured,
+    }
+
+
+def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = None) -> dict:
+    """Get agent configuration merged with catalog defaults.
+    
+    Args:
+        agent_name: The agent name
+        user_config: User-provided configuration
+        
+    Returns:
+        Merged configuration dictionary
+    """
+    if user_config is None:
+        user_config = {}
+    
+    catalog_entry = AGENT_CATALOG.get(agent_name)
+    if not catalog_entry:
+        return {
+            "name": agent_name,
+            "cmd": user_config.get('cmd', ''),
+            "model": user_config.get('model', ''),
+            "status": _get_agent_status(agent_name, user_config),
+        }
+    
+    # Merge user config with defaults
+    config = {
+        "name": agent_name,
+        "cmd": user_config.get('cmd', catalog_entry.default_cmd),
+        "model": user_config.get('model', catalog_entry.default_model),
+        "profile": user_config.get('profile', ''),
+        "execution_mode": user_config.get('execution_mode', catalog_entry.execution_mode),
+        "provider_base_url": user_config.get('provider_base_url', catalog_entry.provider_base_url),
+        "provider_env_key": user_config.get('provider_env_key', catalog_entry.provider_env_key),
+        "allowed_roles": user_config.get('allowedRoles', list(catalog_entry.role_capabilities)),
+        "yolo_flags": user_config.get('yolo_flags', ''),
+        "permission_mode": user_config.get('permission_mode', ''),
+        "system_prompt": user_config.get('system_prompt', ''),
+        "system_prompt_file": user_config.get('system_prompt_file', ''),
+        "output_format": user_config.get('output_format', ''),
+        "settings": user_config.get('settings', ''),
+        "tools": user_config.get('tools', ''),
+    }
+    
+    # Add status
+    config["status"] = _get_agent_status(agent_name, config)
+    
+    # Add catalog info
+    config["catalog"] = {
+        "default_model": catalog_entry.default_model,
+        "selectable_models": list(catalog_entry.selectable_models),
+        "auth_kind": catalog_entry.auth_kind,
+        "role_capabilities": list(catalog_entry.role_capabilities),
+        "support_tier": catalog_entry.support_tier,
+        "support_notes": list(catalog_entry.support_notes),
+        "can_orchestrate": catalog_entry.can_orchestrate,
+        "can_generate_code": catalog_entry.can_generate_code,
+        "can_review_code": catalog_entry.can_review_code,
+        "can_access_workspace": catalog_entry.can_access_workspace,
+        "max_context_tokens": catalog_entry.max_context_tokens,
+    }
+    
+    return config
+
+
+@bp.route("", methods=["GET"])
+def list_agents() -> Any:
+    """List all configured and available agents.
+    
+    Returns:
+        JSON response with agents list.
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    agents = []
+    
+    # Add configured agents
+    for name, agent_config in configured_agents.items():
+        agent_info = _get_agent_config_with_defaults(name, agent_config)
+        agent_info["configured"] = True
+        agents.append(agent_info)
+    
+    # Add available agents from catalog that aren't configured
+    for name in AGENT_CATALOG:
+        if name not in configured_agents:
+            agent_info = _get_agent_config_with_defaults(name, {})
+            agent_info["configured"] = False
+            agents.append(agent_info)
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "agents": agents,
+            "total": len(agents),
+            "configured": sum(1 for a in agents if a["configured"]),
+        },
+    })
+
+
+@bp.route("/<name>", methods=["GET"])
+def get_agent(name: str) -> Any:
+    """Get agent details.
+    
+    Args:
+        name: The agent name.
+        
+    Returns:
+        JSON response with agent details.
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    if name not in configured_agents and name not in AGENT_CATALOG:
+        return jsonify({
+            "success": False,
+            "error": f"Agent not found: {name}",
+        }), 404
+    
+    agent_config = configured_agents.get(name, {})
+    agent_info = _get_agent_config_with_defaults(name, agent_config)
+    agent_info["configured"] = name in configured_agents
+    
+    return jsonify({
+        "success": True,
+        "data": agent_info,
+    })
+
+
+@bp.route("", methods=["POST"])
+def add_agent() -> Any:
+    """Add or update an agent configuration.
+    
+    Request Body:
+        - name: Agent name (required)
+        - cmd: Command to run the agent (optional)
+        - model: Model to use (optional)
+        - profile: Profile name (optional)
+        - allowedRoles: List of allowed roles (optional)
+        - yolo_flags: Additional flags (optional)
+        - permission_mode: Permission mode (optional)
+        - provider_base_url: Provider base URL (optional)
+        - provider_env_key: Provider environment key (optional)
+        
+    Returns:
+        JSON response with created/updated agent details.
+    """
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json()
+    
+    if not data or "name" not in data:
+        return jsonify({
+            "success": False,
+            "error": "Missing required field: name",
+        }), 400
+    
+    name = data["name"]
+    
+    if not name or not isinstance(name, str):
+        return jsonify({
+            "success": False,
+            "error": "Invalid agent name",
+        }), 400
+    
+    # Validate against catalog
+    if name not in AGENT_CATALOG:
+        return jsonify({
+            "success": False,
+            "error": f"Unknown agent: {name}. Must be one of: {', '.join(AGENT_CATALOG.keys())}",
+        }), 400
+    
+    cfg = load_cfg()
+    if 'agents' not in cfg:
+        cfg['agents'] = {}
+    
+    # Build agent config from request
+    agent_config = {}
+    
+    if 'cmd' in data:
+        agent_config['cmd'] = data['cmd']
+    if 'model' in data:
+        agent_config['model'] = data['model']
+    if 'profile' in data:
+        agent_config['profile'] = data['profile']
+    if 'allowedRoles' in data:
+        roles = data['allowedRoles']
+        if isinstance(roles, list):
+            agent_config['allowedRoles'] = ','.join(roles)
+        else:
+            agent_config['allowedRoles'] = str(roles)
+    if 'yolo_flags' in data:
+        agent_config['yolo_flags'] = data['yolo_flags']
+    if 'permission_mode' in data:
+        agent_config['permission_mode'] = data['permission_mode']
+    if 'provider_base_url' in data:
+        agent_config['provider_base_url'] = data['provider_base_url']
+    if 'provider_env_key' in data:
+        agent_config['provider_env_key'] = data['provider_env_key']
+    if 'system_prompt' in data:
+        agent_config['system_prompt'] = data['system_prompt']
+    if 'system_prompt_file' in data:
+        agent_config['system_prompt_file'] = data['system_prompt_file']
+    if 'output_format' in data:
+        agent_config['output_format'] = data['output_format']
+    if 'settings' in data:
+        agent_config['settings'] = data['settings']
+    if 'tools' in data:
+        agent_config['tools'] = data['tools']
+    
+    # Set default cmd if not provided
+    if 'cmd' not in agent_config:
+        agent_config['cmd'] = agent_default_cmd(name)
+    
+    # Save to config
+    cfg['agents'][name] = agent_config
+    save_cfg(cfg)
+    
+    agent_info = _get_agent_config_with_defaults(name, agent_config)
+    agent_info["configured"] = True
+    
+    return jsonify({
+        "success": True,
+        "data": agent_info,
+        "message": f"Agent '{name}' added/updated successfully",
+    }), 201
+
+
+@bp.route("/<name>", methods=["PUT"])
+def update_agent(name: str) -> Any:
+    """Update an existing agent configuration.
+    
+    Args:
+        name: The agent name.
+        
+    Request Body:
+        - cmd: Command to run the agent (optional)
+        - model: Model to use (optional)
+        - profile: Profile name (optional)
+        - allowedRoles: List of allowed roles (optional)
+        - yolo_flags: Additional flags (optional)
+        - permission_mode: Permission mode (optional)
+        - provider_base_url: Provider base URL (optional)
+        - provider_env_key: Provider environment key (optional)
+        
+    Returns:
+        JSON response with updated agent details.
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    if name not in configured_agents:
+        return jsonify({
+            "success": False,
+            "error": f"Agent not configured: {name}",
+        }), 404
+    
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json()
+    
+    if not data:
+        return jsonify({
+            "success": False,
+            "error": "No update data provided",
+        }), 400
+    
+    agent_config = configured_agents[name].copy()
+    
+    # Update fields
+    if 'cmd' in data:
+        agent_config['cmd'] = data['cmd']
+    if 'model' in data:
+        agent_config['model'] = data['model']
+    if 'profile' in data:
+        agent_config['profile'] = data['profile']
+    if 'allowedRoles' in data:
+        roles = data['allowedRoles']
+        if isinstance(roles, list):
+            agent_config['allowedRoles'] = ','.join(roles)
+        else:
+            agent_config['allowedRoles'] = str(roles)
+    if 'yolo_flags' in data:
+        agent_config['yolo_flags'] = data['yolo_flags']
+    if 'permission_mode' in data:
+        agent_config['permission_mode'] = data['permission_mode']
+    if 'provider_base_url' in data:
+        agent_config['provider_base_url'] = data['provider_base_url']
+    if 'provider_env_key' in data:
+        agent_config['provider_env_key'] = data['provider_env_key']
+    if 'system_prompt' in data:
+        agent_config['system_prompt'] = data['system_prompt']
+    if 'system_prompt_file' in data:
+        agent_config['system_prompt_file'] = data['system_prompt_file']
+    if 'output_format' in data:
+        agent_config['output_format'] = data['output_format']
+    if 'settings' in data:
+        agent_config['settings'] = data['settings']
+    if 'tools' in data:
+        agent_config['tools'] = data['tools']
+    
+    # Save to config
+    cfg['agents'][name] = agent_config
+    save_cfg(cfg)
+    
+    agent_info = _get_agent_config_with_defaults(name, agent_config)
+    agent_info["configured"] = True
+    
+    return jsonify({
+        "success": True,
+        "data": agent_info,
+        "message": f"Agent '{name}' updated successfully",
+    })
+
+
+@bp.route("/<name>", methods=["DELETE"])
+def delete_agent(name: str) -> Any:
+    """Remove an agent configuration.
+    
+    Args:
+        name: The agent name.
+        
+    Returns:
+        JSON response confirming deletion.
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    if name not in configured_agents:
+        return jsonify({
+            "success": False,
+            "error": f"Agent not configured: {name}",
+        }), 404
+    
+    # Remove from config
+    del cfg['agents'][name]
+    save_cfg(cfg)
+    
+    return jsonify({
+        "success": True,
+        "message": f"Agent '{name}' removed from configuration",
+    })
+
+
+@bp.route("/<name>/test", methods=["POST"])
+def test_agent(name: str) -> Any:
+    """Test agent connectivity.
+    
+    Args:
+        name: The agent name.
+        
+    Returns:
+        JSON response with test results.
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    catalog_entry = AGENT_CATALOG.get(name)
+    if not catalog_entry:
+        return jsonify({
+            "success": False,
+            "error": f"Unknown agent: {name}",
+        }), 404
+    
+    agent_config = configured_agents.get(name, {})
+    cmd = agent_config.get('cmd', catalog_entry.default_cmd)
+    
+    # Test 1: Check if command is available
+    cmd_available = is_available(cmd)
+    
+    # Test 2: Check API key for provider-based agents
+    api_key_status = "not_required"
+    api_key_message = ""
+    
+    if catalog_entry.provider_env_key:
+        env = build_env(AgentSpec(name=name, cmd=cmd, **agent_config))
+        api_key = env.get(catalog_entry.provider_env_key, '')
+        if api_key:
+            # Mask the key for display
+            masked_key = api_key[:8] + "..." + api_key[-4:] if len(api_key) > 12 else "***"
+            api_key_status = "configured"
+            api_key_message = f"API key configured ({masked_key})"
+        else:
+            api_key_status = "missing"
+            api_key_message = f"Missing {catalog_entry.provider_env_key}"
+    elif catalog_entry.auth_kind == 'oauth_or_device_code':
+        api_key_status = "oauth"
+        api_key_message = "OAuth authentication required"
+    
+    # Determine overall status
+    if catalog_entry.provider_env_key:
+        is_ready = cmd_available and api_key_status == "configured"
+    else:
+        is_ready = cmd_available
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "agent": name,
+            "ready": is_ready,
+            "tests": {
+                "command": {
+                    "passed": cmd_available,
+                    "cmd": cmd,
+                    "message": "Command found" if cmd_available else f"Command not found: {cmd}",
+                },
+                "api_key": {
+                    "status": api_key_status,
+                    "message": api_key_message,
+                    "required": bool(catalog_entry.provider_env_key),
+                },
+            },
+            "model": agent_config.get('model', catalog_entry.default_model),
+            "provider": catalog_entry.provider_base_url or "native",
+            "execution_mode": catalog_entry.execution_mode,
+        },
+    })
+
+
+@bp.route("/catalog", methods=["GET"])
+def list_catalog() -> Any:
+    """List all available agents in the catalog.
+    
+    Returns:
+        JSON response with catalog entries.
+    """
+    catalog = []
+    for name, entry in AGENT_CATALOG.items():
+        catalog.append({
+            "name": entry.name,
+            "default_cmd": entry.default_cmd,
+            "default_model": entry.default_model,
+            "selectable_models": list(entry.selectable_models),
+            "auth_kind": entry.auth_kind,
+            "role_capabilities": list(entry.role_capabilities),
+            "execution_mode": entry.execution_mode,
+            "support_tier": entry.support_tier,
+            "support_notes": list(entry.support_notes),
+            "provider_base_url": entry.provider_base_url,
+            "provider_env_key": entry.provider_env_key,
+            "can_orchestrate": entry.can_orchestrate,
+            "can_generate_code": entry.can_generate_code,
+            "can_review_code": entry.can_review_code,
+            "can_access_workspace": entry.can_access_workspace,
+            "max_context_tokens": entry.max_context_tokens,
+        })
+    
+    return jsonify({
+        "success": True,
+        "data": catalog,
+    })

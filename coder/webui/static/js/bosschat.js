@@ -1,0 +1,554 @@
+/**
+ * Code-Coder WebUI - Boss Chat Module
+ * Handles Boss chat interface, messaging, and streaming responses
+ */
+
+class BossChatManager {
+    constructor() {
+        this.currentProject = null;
+        this.messages = [];
+        this.isStreaming = false;
+        this.sseConnection = null;
+        this.messageIdCounter = 0;
+        
+        // Initialize when DOM is ready
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', () => this.init());
+        } else {
+            this.init();
+        }
+    }
+
+    /**
+     * Initialize the Boss chat manager
+     */
+    init() {
+        this.setupEventListeners();
+        this.setupChatInterface();
+    }
+
+    /**
+     * Setup event listeners
+     */
+    setupEventListeners() {
+        // Project change
+        document.addEventListener('projectChanged', (e) => {
+            this.setProject(e.detail.projectId);
+        });
+
+        // Send message
+        const sendBtn = document.getElementById('boss-chat-send');
+        const input = document.getElementById('boss-chat-input');
+
+        if (sendBtn) {
+            sendBtn.addEventListener('click', () => this.sendMessage());
+        }
+
+        if (input) {
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    this.sendMessage();
+                }
+            });
+
+            // Auto-resize textarea
+            input.addEventListener('input', () => {
+                this.autoResizeTextarea(input);
+            });
+        }
+
+        // Clear chat
+        const clearBtn = document.getElementById('boss-chat-clear');
+        if (clearBtn) {
+            clearBtn.addEventListener('click', () => this.clearChat());
+        }
+    }
+
+    /**
+     * Setup chat interface
+     */
+    setupChatInterface() {
+        this.messagesContainer = document.getElementById('boss-chat-messages');
+        this.inputField = document.getElementById('boss-chat-input');
+        this.sendButton = document.getElementById('boss-chat-send');
+        this.projectLabel = document.getElementById('boss-chat-project');
+    }
+
+    /**
+     * Set the current project
+     */
+    setProject(projectId) {
+        this.currentProject = projectId;
+
+        // Update project label
+        if (this.projectLabel) {
+            if (projectId) {
+                const project = window.AppState?.projects?.find(p => p.id === projectId);
+                this.projectLabel.textContent = project ? `Chat: ${project.name}` : 'No project selected';
+            } else {
+                this.projectLabel.textContent = 'No project selected';
+            }
+        }
+
+        // Clear and reload messages
+        this.clearMessages();
+        if (projectId) {
+            this.loadChatHistory();
+        }
+    }
+
+    /**
+     * Load chat history from server
+     */
+    async loadChatHistory() {
+        if (!this.currentProject) return;
+
+        try {
+            const response = await fetch(`/api/boss-chat?project=${this.currentProject}`);
+            const result = await response.json();
+
+            if (result.success && result.data && result.data.messages) {
+                this.messages = result.data.messages;
+                this.renderMessages();
+            }
+        } catch (error) {
+            console.error('Failed to load chat history:', error);
+        }
+    }
+
+    /**
+     * Send a message to Boss
+     */
+    async sendMessage() {
+        if (!this.currentProject) {
+            Notifications?.error('Please select a project first');
+            return;
+        }
+
+        if (!this.inputField) return;
+
+        const message = this.inputField.value.trim();
+        if (!message || this.isStreaming) return;
+
+        // Add user message to UI
+        this.addMessage({
+            role: 'user',
+            content: message,
+            timestamp: Date.now() / 1000,
+        });
+
+        // Clear input
+        this.inputField.value = '';
+        this.autoResizeTextarea(this.inputField);
+
+        // Send message
+        try {
+            // Option 1: Use streaming (SSE)
+            if (typeof EventSource !== 'undefined') {
+                this.sendMessageStreaming(message);
+            } else {
+                // Option 2: Use regular POST
+                this.sendMessageRegular(message);
+            }
+        } catch (error) {
+            console.error('Failed to send message:', error);
+            Notifications?.error('Failed to send message');
+            this.setStreaming(false);
+        }
+    }
+
+    /**
+     * Send message using SSE streaming
+     */
+    sendMessageStreaming(message) {
+        if (this.sseConnection) {
+            this.sseConnection.close();
+        }
+
+        this.setStreaming(true);
+
+        // Create placeholder for assistant response
+        const responseId = `msg-${++this.messageIdCounter}`;
+        this.addMessage({
+            id: responseId,
+            role: 'assistant',
+            content: '',
+            timestamp: Date.now() / 1000,
+            isStreaming: true,
+        });
+
+        const params = new URLSearchParams({
+            project: this.currentProject,
+            message: message,
+        });
+
+        const url = `/api/boss-chat/stream?${params.toString()}`;
+        this.sseConnection = new EventSource(url);
+
+        let fullContent = '';
+
+        this.sseConnection.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+
+                switch (data.type) {
+                    case 'user_message':
+                        // User message confirmed
+                        break;
+
+                    case 'chunk':
+                        // Response chunk
+                        fullContent += data.content;
+                        this.updateMessage(responseId, {
+                            content: fullContent,
+                            isStreaming: true,
+                        });
+                        break;
+
+                    case 'complete':
+                        // Response complete
+                        this.updateMessage(responseId, {
+                            content: data.message?.content || fullContent,
+                            isStreaming: false,
+                            timestamp: data.message?.timestamp,
+                        });
+                        this.setStreaming(false);
+                        this.closeSSE();
+                        break;
+
+                    case 'error':
+                        // Error occurred
+                        console.error('Chat error:', data.message);
+                        this.updateMessage(responseId, {
+                            content: fullContent + `\n\n[Error: ${data.message}]`,
+                            isStreaming: false,
+                        });
+                        this.setStreaming(false);
+                        this.closeSSE();
+                        break;
+
+                    default:
+                        if (event.data === '[DONE]') {
+                            this.setStreaming(false);
+                            this.closeSSE();
+                        }
+                }
+            } catch (error) {
+                // Handle non-JSON messages
+                if (event.data === '[DONE]') {
+                    this.setStreaming(false);
+                    this.closeSSE();
+                }
+            }
+        };
+
+        this.sseConnection.onerror = (error) => {
+            console.error('SSE error:', error);
+            this.updateMessage(responseId, {
+                content: fullContent + '\n\n[Connection error]',
+                isStreaming: false,
+            });
+            this.setStreaming(false);
+            this.closeSSE();
+        };
+    }
+
+    /**
+     * Send message using regular POST request
+     */
+    async sendMessageRegular(message) {
+        this.setStreaming(true);
+
+        // Show loading indicator
+        const loadingId = `msg-${++this.messageIdCounter}`;
+        this.addMessage({
+            id: loadingId,
+            role: 'assistant',
+            content: '<i class="fas fa-circle-notch fa-spin"></i> Thinking...',
+            timestamp: Date.now() / 1000,
+            isStreaming: true,
+        });
+
+        try {
+            const response = await fetch(`/api/boss-chat/message?project=${this.currentProject}`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ message }),
+            });
+
+            const result = await response.json();
+
+            // Remove loading message
+            this.removeMessage(loadingId);
+
+            if (result.success && result.data) {
+                this.addMessage({
+                    id: result.data.message?.id,
+                    role: 'assistant',
+                    content: result.data.message?.content || 'No response',
+                    timestamp: result.data.message?.timestamp || Date.now() / 1000,
+                });
+            } else {
+                this.addMessage({
+                    role: 'assistant',
+                    content: `Error: ${result.error || 'Failed to get response'}`,
+                    timestamp: Date.now() / 1000,
+                });
+            }
+        } catch (error) {
+            console.error('Failed to send message:', error);
+            this.removeMessage(loadingId);
+            this.addMessage({
+                role: 'assistant',
+                content: 'Sorry, I encountered an error. Please try again.',
+                timestamp: Date.now() / 1000,
+            });
+        } finally {
+            this.setStreaming(false);
+        }
+    }
+
+    /**
+     * Close SSE connection
+     */
+    closeSSE() {
+        if (this.sseConnection) {
+            this.sseConnection.close();
+            this.sseConnection = null;
+        }
+    }
+
+    /**
+     * Set streaming state
+     */
+    setStreaming(isStreaming) {
+        this.isStreaming = isStreaming;
+        if (this.sendButton) {
+            this.sendButton.disabled = isStreaming;
+            this.sendButton.innerHTML = isStreaming 
+                ? '<i class="fas fa-spinner fa-spin"></i>' 
+                : '<i class="fas fa-paper-plane"></i>';
+        }
+    }
+
+    /**
+     * Add a message to the UI
+     */
+    addMessage(message) {
+        if (!this.messagesContainer) return;
+
+        // Add to local array
+        this.messages.push(message);
+
+        // Create message element
+        const msgEl = this.createMessageElement(message);
+        this.messagesContainer.appendChild(msgEl);
+
+        // Scroll to bottom
+        this.scrollToBottom();
+
+        return message.id;
+    }
+
+    /**
+     * Update an existing message
+     */
+    updateMessage(id, updates) {
+        const msg = this.messages.find(m => m.id === id);
+        if (msg) {
+            Object.assign(msg, updates);
+            this.renderMessage(msg);
+        }
+    }
+
+    /**
+     * Remove a message
+     */
+    removeMessage(id) {
+        const index = this.messages.findIndex(m => m.id === id);
+        if (index !== -1) {
+            this.messages.splice(index, 1);
+            const el = document.getElementById(id);
+            if (el) el.remove();
+        }
+    }
+
+    /**
+     * Create a message DOM element
+     */
+    createMessageElement(message) {
+        const isUser = message.role === 'user';
+        const id = message.id || `msg-${++this.messageIdCounter}`;
+
+        const el = document.createElement('div');
+        el.id = id;
+        el.className = `chat-message ${isUser ? 'user' : 'assistant'}`;
+
+        const avatar = isUser ? 'user' : 'robot';
+        const author = isUser ? 'You' : 'Boss';
+        const time = this.formatTime(message.timestamp);
+        const content = message.isStreaming 
+            ? message.content || '<span class="typing-indicator">...</span>'
+            : this.formatContent(message.content);
+
+        el.innerHTML = `
+            <div class="message-avatar">
+                <i class="fas fa-${avatar}"></i>
+            </div>
+            <div class="message-content">
+                <div class="message-header">
+                    <span class="message-author">${author}</span>
+                    <span class="message-time">${time}</span>
+                </div>
+                <div class="message-text">${content}</div>
+            </div>
+        `;
+
+        return el;
+    }
+
+    /**
+     * Render a single message
+     */
+    renderMessage(message) {
+        const el = document.getElementById(message.id);
+        if (el) {
+            const contentEl = el.querySelector('.message-text');
+            if (contentEl) {
+                contentEl.innerHTML = message.isStreaming 
+                    ? message.content || '<span class="typing-indicator">...</span>'
+                    : this.formatContent(message.content);
+            }
+        }
+        this.scrollToBottom();
+    }
+
+    /**
+     * Render all messages
+     */
+    renderMessages() {
+        if (!this.messagesContainer) return;
+
+        this.messagesContainer.innerHTML = '';
+        this.messages.forEach(msg => {
+            const el = this.createMessageElement(msg);
+            this.messagesContainer.appendChild(el);
+        });
+        this.scrollToBottom();
+    }
+
+    /**
+     * Format message content (handle markdown, code blocks, etc.)
+     */
+    formatContent(content) {
+        if (!content) return '';
+
+        // Escape HTML
+        let formatted = this.escapeHtml(content);
+
+        // Code blocks
+        formatted = formatted.replace(/```(\w+)?\n([\s\S]*?)```/g, (match, lang, code) => {
+            return `<pre class="code-block${lang ? ` language-${lang}` : ''}"><code>${code}</code></pre>`;
+        });
+
+        // Inline code
+        formatted = formatted.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+
+        // Bold
+        formatted = formatted.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+        // Italic
+        formatted = formatted.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+        // Line breaks
+        formatted = formatted.replace(/\n/g, '<br>');
+
+        return formatted;
+    }
+
+    /**
+     * Clear all messages
+     */
+    clearMessages() {
+        this.messages = [];
+        if (this.messagesContainer) {
+            this.messagesContainer.innerHTML = '';
+        }
+    }
+
+    /**
+     * Clear chat (with server request)
+     */
+    async clearChat() {
+        if (!this.currentProject) return;
+
+        if (!confirm('Clear all chat history?')) return;
+
+        try {
+            const response = await fetch(`/api/boss-chat/clear?project=${this.currentProject}`, {
+                method: 'POST',
+            });
+
+            const result = await response.json();
+
+            if (result.success) {
+                this.clearMessages();
+                Notifications?.success('Chat history cleared');
+            } else {
+                Notifications?.error(result.error || 'Failed to clear chat');
+            }
+        } catch (error) {
+            console.error('Failed to clear chat:', error);
+            Notifications?.error('Failed to clear chat');
+        }
+    }
+
+    /**
+     * Auto-resize textarea
+     */
+    autoResizeTextarea(textarea) {
+        textarea.style.height = 'auto';
+        textarea.style.height = Math.min(textarea.scrollHeight, 200) + 'px';
+    }
+
+    /**
+     * Scroll messages to bottom
+     */
+    scrollToBottom() {
+        if (this.messagesContainer) {
+            this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+        }
+    }
+
+    /**
+     * Format timestamp
+     */
+    formatTime(timestamp) {
+        if (!timestamp) return '';
+        const date = new Date(timestamp * 1000);
+        return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    /**
+     * Escape HTML special characters
+     */
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    /**
+     * Cleanup resources
+     */
+    destroy() {
+        this.closeSSE();
+    }
+}
+
+// Initialize global instance
+window.BossChatManager = new BossChatManager();

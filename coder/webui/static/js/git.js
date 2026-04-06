@@ -1,0 +1,684 @@
+/**
+ * Code-Coder WebUI - Git Integration Module
+ * Handles Git UI interactions and API communication
+ */
+
+class GitManager {
+    constructor() {
+        this.currentStatus = null;
+        this.currentBranch = '';
+        this.branches = [];
+        this.commits = [];
+        this.selectedFiles = new Set();
+        this.diffViewMode = 'list'; // 'list' or 'split'
+        
+        this.init();
+    }
+
+    /**
+     * Initialize the Git manager
+     */
+    init() {
+        this.bindEvents();
+    }
+
+    /**
+     * Bind event handlers
+     */
+    bindEvents() {
+        // Branch selector change
+        const branchSelect = document.getElementById('git-branch-select');
+        if (branchSelect) {
+            branchSelect.addEventListener('change', (e) => {
+                this.switchBranch(e.target.value);
+            });
+        }
+
+        // Stage all button
+        const stageAllBtn = document.getElementById('git-stage-all');
+        if (stageAllBtn) {
+            stageAllBtn.addEventListener('click', () => this.stageAll());
+        }
+
+        // Unstage all button
+        const unstageAllBtn = document.getElementById('git-unstage-all');
+        if (unstageAllBtn) {
+            unstageAllBtn.addEventListener('click', () => this.unstageAll());
+        }
+
+        // Commit button
+        const commitBtn = document.getElementById('git-commit');
+        if (commitBtn) {
+            commitBtn.addEventListener('click', () => this.showCommitModal());
+        }
+
+        // Push button
+        const pushBtn = document.getElementById('git-push');
+        if (pushBtn) {
+            pushBtn.addEventListener('click', () => this.push());
+        }
+
+        // Pull button
+        const pullBtn = document.getElementById('git-pull');
+        if (pullBtn) {
+            pullBtn.addEventListener('click', () => this.pull());
+        }
+
+        // Refresh button
+        const refreshBtn = document.getElementById('git-refresh');
+        if (refreshBtn) {
+            refreshBtn.addEventListener('click', () => this.refresh());
+        }
+
+        // Create branch button
+        const createBranchBtn = document.getElementById('git-create-branch');
+        if (createBranchBtn) {
+            createBranchBtn.addEventListener('click', () => this.showCreateBranchModal());
+        }
+
+        // Fetch more commits button
+        const loadMoreBtn = document.getElementById('git-load-more');
+        if (loadMoreBtn) {
+            loadMoreBtn.addEventListener('click', () => this.loadMoreCommits());
+        }
+
+        // Commit modal handlers
+        const commitModal = document.getElementById('commit-modal');
+        if (commitModal) {
+            const confirmBtn = document.getElementById('commit-confirm');
+            const cancelBtn = document.getElementById('commit-cancel');
+            const closeBtn = document.getElementById('commit-modal-close');
+
+            if (confirmBtn) confirmBtn.addEventListener('click', () => this.doCommit());
+            if (cancelBtn) cancelBtn.addEventListener('click', () => this.hideCommitModal());
+            if (closeBtn) closeBtn.addEventListener('click', () => this.hideCommitModal());
+        }
+
+        // Branch modal handlers
+        const branchModal = document.getElementById('branch-modal');
+        if (branchModal) {
+            const confirmBtn = document.getElementById('branch-confirm');
+            const cancelBtn = document.getElementById('branch-cancel');
+            const closeBtn = document.getElementById('branch-modal-close');
+
+            if (confirmBtn) confirmBtn.addEventListener('click', () => this.doCreateBranch());
+            if (cancelBtn) cancelBtn.addEventListener('click', () => this.hideCreateBranchModal());
+            if (closeBtn) closeBtn.addEventListener('click', () => this.hideCreateBranchModal());
+        }
+
+        // Diff panel close button
+        const diffCloseBtn = document.getElementById('git-diff-close');
+        if (diffCloseBtn) {
+            diffCloseBtn.addEventListener('click', () => {
+                const diffPanel = document.getElementById('git-diff-panel');
+                if (diffPanel) {
+                    diffPanel.classList.remove('active');
+                }
+            });
+        }
+    }
+
+    /**
+     * Load git status and update UI
+     */
+    async refresh() {
+        const changesList = document.getElementById('git-changes');
+        const stagedList = document.getElementById('git-staged');
+        const commitsList = document.getElementById('git-commits');
+
+        if (changesList) {
+            changesList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading...</span></div>';
+        }
+
+        try {
+            const [status, branches, currentBranch, log] = await Promise.all([
+                AppState.api.getGitStatus(),
+                AppState.api.getGitBranches(),
+                AppState.api.getCurrentBranch(),
+                AppState.api.getGitLog(10, 0),
+            ]);
+
+            this.currentStatus = status.data || status;
+            this.branches = branches.data?.branches || branches.branches || [];
+            this.currentBranch = currentBranch.data?.branch || currentBranch.branch || '';
+            this.commits = log.data?.commits || log.commits || [];
+
+            this.updateUI();
+        } catch (error) {
+            console.error('Failed to load git status:', error);
+            if (changesList) {
+                const isNotRepo = error.message?.includes('Not a git repository');
+                changesList.innerHTML = `
+                    <div class="empty-state">
+                        <i class="fas fa-${isNotRepo ? 'folder-open' : 'exclamation-circle'}"></i>
+                        <p>${isNotRepo ? 'Not a Git Repository' : 'Failed to load git status'}</p>
+                        ${isNotRepo ? '<small>Initialize a git repository to track changes</small>' : ''}
+                    </div>
+                `;
+            }
+        }
+    }
+
+    /**
+     * Update all UI elements with current data
+     */
+    updateUI() {
+        this.updateBranchSelector();
+        this.updateStats();
+        this.updateChangesList();
+        this.updateStagedList();
+        this.updateCommitsList();
+    }
+
+    /**
+     * Update branch selector dropdown
+     */
+    updateBranchSelector() {
+        const branchSelect = document.getElementById('git-branch-select');
+        if (!branchSelect) return;
+
+        const localBranches = this.branches.filter(b => !b.remote);
+        
+        branchSelect.innerHTML = localBranches.map(b => 
+            `<option value="${this.escapeHtml(b.name)}" ${b.current ? 'selected' : ''}>${this.escapeHtml(b.name)}</option>`
+        ).join('');
+    }
+
+    /**
+     * Update git stats (ahead/behind)
+     */
+    updateStats() {
+        const aheadEl = document.getElementById('git-ahead');
+        const behindEl = document.getElementById('git-behind');
+        const branchNameEl = document.getElementById('git-branch-name');
+
+        if (aheadEl) aheadEl.textContent = this.currentStatus?.ahead || 0;
+        if (behindEl) behindEl.textContent = this.currentStatus?.behind || 0;
+        if (branchNameEl) branchNameEl.textContent = this.currentBranch;
+    }
+
+    /**
+     * Update the unstaged changes list
+     */
+    updateChangesList() {
+        const changesList = document.getElementById('git-changes');
+        if (!changesList) return;
+
+        const modified = this.currentStatus?.modified || [];
+        const untracked = this.currentStatus?.untracked || [];
+        const deleted = this.currentStatus?.deleted || [];
+
+        const allChanges = [
+            ...modified.map(f => ({ path: f, status: 'modified' })),
+            ...untracked.map(f => ({ path: f, status: 'untracked' })),
+            ...deleted.map(f => ({ path: f, status: 'deleted' })),
+        ];
+
+        if (allChanges.length === 0) {
+            changesList.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-check-circle"></i>
+                    <p>No unstaged changes</p>
+                </div>
+            `;
+            return;
+        }
+
+        changesList.innerHTML = allChanges.map(c => `
+            <div class="file-change ${c.status}" data-path="${this.escapeHtml(c.path)}">
+                <input type="checkbox" class="file-checkbox" data-path="${this.escapeHtml(c.path)}">
+                <i class="fas fa-${this.getStatusIcon(c.status)}"></i>
+                <span class="file-path" title="${this.escapeHtml(c.path)}">${this.escapeHtml(c.path)}</span>
+                <div class="file-actions">
+                    <button class="btn-icon btn-stage-file" title="Stage file" data-path="${this.escapeHtml(c.path)}">
+                        <i class="fas fa-plus"></i>
+                    </button>
+                    <button class="btn-icon btn-diff-file" title="View diff" data-path="${this.escapeHtml(c.path)}">
+                        <i class="fas fa-code"></i>
+                    </button>
+                </div>
+            </div>
+        `).join('');
+
+        // Bind file action handlers
+        changesList.querySelectorAll('.btn-stage-file').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const path = e.currentTarget.dataset.path;
+                this.stageFile(path);
+            });
+        });
+
+        changesList.querySelectorAll('.btn-diff-file').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const path = e.currentTarget.dataset.path;
+                this.showDiff(path);
+            });
+        });
+
+        changesList.querySelectorAll('.file-checkbox').forEach(cb => {
+            cb.addEventListener('change', (e) => {
+                const path = e.target.dataset.path;
+                if (e.target.checked) {
+                    this.selectedFiles.add(path);
+                } else {
+                    this.selectedFiles.delete(path);
+                }
+            });
+        });
+    }
+
+    /**
+     * Update the staged changes list
+     */
+    updateStagedList() {
+        const stagedList = document.getElementById('git-staged');
+        if (!stagedList) return;
+
+        const staged = this.currentStatus?.staged || [];
+        const renamed = this.currentStatus?.renamed || [];
+
+        const allStaged = [
+            ...staged.map(f => ({ path: f, status: 'staged' })),
+            ...renamed.map(f => ({ path: f, status: 'renamed' })),
+        ];
+
+        if (allStaged.length === 0) {
+            stagedList.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-inbox"></i>
+                    <p>No staged changes</p>
+                    <small>Stage files to prepare for commit</small>
+                </div>
+            `;
+            return;
+        }
+
+        stagedList.innerHTML = allStaged.map(c => `
+            <div class="file-change ${c.status}" data-path="${this.escapeHtml(c.path)}">
+                <i class="fas fa-${this.getStatusIcon(c.status)}"></i>
+                <span class="file-path" title="${this.escapeHtml(c.path)}">${this.escapeHtml(c.path)}</span>
+                <div class="file-actions">
+                    <button class="btn-icon btn-unstage-file" title="Unstage file" data-path="${this.escapeHtml(c.path)}">
+                        <i class="fas fa-minus"></i>
+                    </button>
+                    <button class="btn-icon btn-diff-staged" title="View staged diff" data-path="${this.escapeHtml(c.path)}">
+                        <i class="fas fa-code"></i>
+                    </button>
+                </div>
+            </div>
+        `).join('');
+
+        // Bind unstage handlers
+        stagedList.querySelectorAll('.btn-unstage-file').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const path = e.currentTarget.dataset.path;
+                this.unstageFile(path);
+            });
+        });
+
+        stagedList.querySelectorAll('.btn-diff-staged').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const path = e.currentTarget.dataset.path;
+                this.showDiff(path, true);
+            });
+        });
+    }
+
+    /**
+     * Update the commits list
+     */
+    updateCommitsList() {
+        const commitsList = document.getElementById('git-commits');
+        if (!commitsList) return;
+
+        if (this.commits.length === 0) {
+            commitsList.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-history"></i>
+                    <p>No commits yet</p>
+                </div>
+            `;
+            return;
+        }
+
+        commitsList.innerHTML = this.commits.map(commit => {
+            const date = new Date(commit.timestamp * 1000);
+            const dateStr = date.toLocaleDateString();
+            const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            
+            return `
+                <div class="commit-item" data-hash="${commit.hash}">
+                    <div class="commit-avatar">
+                        <span class="commit-hash">${commit.shortHash}</span>
+                    </div>
+                    <div class="commit-content">
+                        <div class="commit-message" title="${this.escapeHtml(commit.message)}">
+                            ${this.escapeHtml(commit.message.split('\n')[0])}
+                        </div>
+                        <div class="commit-meta">
+                            <span class="commit-author">${this.escapeHtml(commit.author)}</span>
+                            <span class="commit-date">${dateStr} ${timeStr}</span>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    /**
+     * Get icon class for file status
+     */
+    getStatusIcon(status) {
+        const icons = {
+            'modified': 'edit',
+            'added': 'plus',
+            'deleted': 'minus',
+            'untracked': 'question',
+            'staged': 'check',
+            'renamed': 'arrow-right',
+        };
+        return icons[status] || 'circle';
+    }
+
+    /**
+     * Stage a single file
+     */
+    async stageFile(path) {
+        try {
+            await AppState.api.stageFiles([path]);
+            Notifications.success(`Staged ${path}`);
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to stage ${path}`);
+        }
+    }
+
+    /**
+     * Stage all changes
+     */
+    async stageAll() {
+        try {
+            await AppState.api.stageFiles([]);
+            Notifications.success('All changes staged');
+            this.refresh();
+        } catch (error) {
+            Notifications.error('Failed to stage changes');
+        }
+    }
+
+    /**
+     * Unstage a single file
+     */
+    async unstageFile(path) {
+        try {
+            await AppState.api.unstageFiles([path]);
+            Notifications.success(`Unstaged ${path}`);
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to unstage ${path}`);
+        }
+    }
+
+    /**
+     * Unstage all changes
+     */
+    async unstageAll() {
+        try {
+            await AppState.api.unstageFiles([]);
+            Notifications.success('All changes unstaged');
+            this.refresh();
+        } catch (error) {
+            Notifications.error('Failed to unstage changes');
+        }
+    }
+
+    /**
+     * Switch to a different branch
+     */
+    async switchBranch(branchName) {
+        try {
+            await AppState.api.switchBranch(branchName);
+            Notifications.success(`Switched to branch ${branchName}`);
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to switch branch: ${error.message}`);
+        }
+    }
+
+    /**
+     * Show diff for a file
+     */
+    async showDiff(path, staged = false) {
+        const diffPanel = document.getElementById('git-diff-panel');
+        const diffContent = document.getElementById('git-diff-content');
+        const diffTitle = document.getElementById('git-diff-title');
+
+        if (!diffPanel || !diffContent) return;
+
+        diffPanel.classList.add('active');
+        if (diffTitle) diffTitle.textContent = `Diff: ${path}`;
+        
+        diffContent.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i></div>';
+
+        try {
+            const diff = await AppState.api.getGitDiff(path, staged);
+            this.renderDiff(diffContent, diff.data || diff);
+        } catch (error) {
+            diffContent.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-exclamation-circle"></i>
+                    <p>Failed to load diff</p>
+                </div>
+            `;
+        }
+    }
+
+    /**
+     * Render diff content
+     */
+    renderDiff(container, diffData) {
+        if (!diffData.files || diffData.files.length === 0) {
+            container.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-file-alt"></i>
+                    <p>No changes</p>
+                </div>
+            `;
+            return;
+        }
+
+        const file = diffData.files[0];
+        let html = '<div class="diff-view">';
+
+        file.hunks.forEach(hunk => {
+            html += '<div class="diff-hunk">';
+            hunk.lines.forEach(line => {
+                const lineClass = line.type === 'hunk' ? 'hunk-header' : 
+                                  line.type === 'addition' ? 'addition' :
+                                  line.type === 'deletion' ? 'deletion' : 'context';
+                html += `<div class="diff-line ${lineClass}"><pre>${this.escapeHtml(line.content)}</pre></div>`;
+            });
+            html += '</div>';
+        });
+
+        html += '</div>';
+        container.innerHTML = html;
+    }
+
+    /**
+     * Show commit modal
+     */
+    showCommitModal() {
+        const modal = document.getElementById('commit-modal');
+        const textarea = document.getElementById('commit-message');
+        
+        if (modal) {
+            modal.classList.add('active');
+            if (textarea) {
+                textarea.value = '';
+                textarea.focus();
+            }
+        }
+    }
+
+    /**
+     * Hide commit modal
+     */
+    hideCommitModal() {
+        const modal = document.getElementById('commit-modal');
+        if (modal) {
+            modal.classList.remove('active');
+        }
+    }
+
+    /**
+     * Perform commit
+     */
+    async doCommit() {
+        const messageInput = document.getElementById('commit-message');
+        const message = messageInput?.value?.trim();
+
+        if (!message) {
+            Notifications.warning('Please enter a commit message');
+            return;
+        }
+
+        this.hideCommitModal();
+
+        try {
+            const result = await AppState.api.commit(message);
+            Notifications.success('Changes committed successfully');
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to commit: ${error.message}`);
+        }
+    }
+
+    /**
+     * Show create branch modal
+     */
+    showCreateBranchModal() {
+        const modal = document.getElementById('branch-modal');
+        const input = document.getElementById('branch-name');
+        
+        if (modal) {
+            modal.classList.add('active');
+            if (input) {
+                input.value = '';
+                input.focus();
+            }
+        }
+    }
+
+    /**
+     * Hide create branch modal
+     */
+    hideCreateBranchModal() {
+        const modal = document.getElementById('branch-modal');
+        if (modal) {
+            modal.classList.remove('active');
+        }
+    }
+
+    /**
+     * Create new branch
+     */
+    async doCreateBranch() {
+        const nameInput = document.getElementById('branch-name');
+        const checkoutCheck = document.getElementById('branch-checkout');
+        const name = nameInput?.value?.trim();
+        const checkout = checkoutCheck?.checked || false;
+
+        if (!name) {
+            Notifications.warning('Please enter a branch name');
+            return;
+        }
+
+        this.hideCreateBranchModal();
+
+        try {
+            await AppState.api.createBranch(name, null, checkout);
+            Notifications.success(`Branch '${name}' created${checkout ? ' and checked out' : ''}`);
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to create branch: ${error.message}`);
+        }
+    }
+
+    /**
+     * Push changes to remote
+     */
+    async push() {
+        try {
+            await AppState.api.push();
+            Notifications.success('Pushed successfully');
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to push: ${error.message}`);
+        }
+    }
+
+    /**
+     * Pull changes from remote
+     */
+    async pull() {
+        try {
+            await AppState.api.pull();
+            Notifications.success('Pulled successfully');
+            this.refresh();
+        } catch (error) {
+            Notifications.error(`Failed to pull: ${error.message}`);
+        }
+    }
+
+    /**
+     * Load more commits
+     */
+    async loadMoreCommits() {
+        const loadMoreBtn = document.getElementById('git-load-more');
+        if (loadMoreBtn) {
+            loadMoreBtn.disabled = true;
+            loadMoreBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i>';
+        }
+
+        try {
+            const skip = this.commits.length;
+            const log = await AppState.api.getGitLog(10, skip);
+            const newCommits = log.data?.commits || log.commits || [];
+            
+            this.commits.push(...newCommits);
+            this.updateCommitsList();
+
+            if (loadMoreBtn) {
+                loadMoreBtn.disabled = false;
+                loadMoreBtn.innerHTML = 'Load More';
+                
+                if (newCommits.length === 0) {
+                    loadMoreBtn.style.display = 'none';
+                }
+            }
+        } catch (error) {
+            if (loadMoreBtn) {
+                loadMoreBtn.disabled = false;
+                loadMoreBtn.innerHTML = 'Load More';
+            }
+            Notifications.error('Failed to load more commits');
+        }
+    }
+
+    /**
+     * Escape HTML special characters
+     */
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+}
+
+// Initialize GitManager when DOM is ready
+let Git;
+document.addEventListener('DOMContentLoaded', () => {
+    Git = new GitManager();
+});

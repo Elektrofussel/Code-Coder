@@ -1,0 +1,463 @@
+"""Boss Chat API routes for Code-Coder WebUI.
+
+This module provides endpoints for chatting with the Boss agent,
+including message history and streaming responses via SSE.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Generator
+
+from flask import Blueprint, jsonify, request, Response
+
+from ..services.project_registry import get_registry
+
+bp = Blueprint("boss_chat", __name__, url_prefix="/api/boss-chat")
+
+
+@dataclass
+class ChatMessage:
+    """A chat message."""
+    timestamp: float
+    role: str  # 'user' or 'assistant'
+    content: str
+    id: str = field(default_factory=lambda: f"{time.time():.6f}")
+
+
+@dataclass
+class ChatSession:
+    """Chat session for a project."""
+    project_id: str
+    messages: list[ChatMessage] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _response_queue: queue.Queue[str] = field(default_factory=queue.Queue)
+    _is_generating: bool = False
+    
+    def add_message(self, role: str, content: str) -> ChatMessage:
+        """Add a message to the session."""
+        with self._lock:
+            msg = ChatMessage(
+                timestamp=time.time(),
+                role=role,
+                content=content,
+            )
+            self.messages.append(msg)
+            return msg
+    
+    def get_messages(self, limit: int | None = None) -> list[dict[str, Any]]:
+        """Get messages as dictionaries."""
+        with self._lock:
+            msgs = self.messages[-limit:] if limit else self.messages
+            return [
+                {
+                    "id": m.id,
+                    "timestamp": m.timestamp,
+                    "role": m.role,
+                    "content": m.content,
+                }
+                for m in msgs
+            ]
+    
+    def queue_response_chunk(self, chunk: str) -> None:
+        """Queue a response chunk for streaming."""
+        self._response_queue.put(chunk)
+    
+    def get_response_chunk(self, timeout: float = 0.1) -> str | None:
+        """Get a response chunk from the queue."""
+        try:
+            return self._response_queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
+# In-memory chat sessions cache
+_chat_sessions: dict[str, ChatSession] = {}
+_sessions_lock = threading.Lock()
+
+
+def _get_chat_session(project_id: str) -> ChatSession:
+    """Get or create a chat session for a project."""
+    with _sessions_lock:
+        if project_id not in _chat_sessions:
+            _chat_sessions[project_id] = ChatSession(project_id=project_id)
+        return _chat_sessions[project_id]
+
+
+def _load_chat_history_from_registry(project_id: str) -> list[ChatMessage]:
+    """Load chat history from project registry."""
+    registry = get_registry()
+    messages = registry.get_chat_history(project_id)
+    
+    result = []
+    for msg in messages:
+        try:
+            result.append(ChatMessage(
+                timestamp=msg.get("timestamp", time.time()),
+                role=msg.get("role", "user"),
+                content=msg.get("content", ""),
+            ))
+        except Exception:
+            continue
+    
+    return result
+
+
+def _save_chat_message(project_id: str, role: str, content: str) -> None:
+    """Save a chat message to the registry."""
+    registry = get_registry()
+    registry.save_chat_message(project_id, role, content)
+
+
+def _get_boss_response(project_id: str, message: str, session: ChatSession) -> Generator[str, None, None]:
+    """Generate a mock Boss response (placeholder for actual AI integration).
+    
+    In a real implementation, this would:
+    1. Call the actual Boss agent API
+    2. Stream the response chunks
+    3. Handle tool calls if needed
+    """
+    # Placeholder response
+    responses = [
+        "I'm the Boss agent. I can help you manage your project and coordinate other agents.\n\n",
+        "Currently, I'm running in demo mode. In a full implementation, I would:\n",
+        "- Analyze your project structure\n",
+        "- Create and assign tasks to specialized agents\n",
+        "- Monitor progress and coordinate work\n",
+        "- Provide insights and recommendations\n\n",
+        f"You asked about: {message[:50]}{'...' if len(message) > 50 else ''}\n\n",
+        "How would you like to proceed with your project?",
+    ]
+    
+    for chunk in responses:
+        time.sleep(0.1)  # Simulate typing delay
+        yield chunk
+
+
+@bp.route("", methods=["GET"])
+def get_chat_history() -> Any:
+    """Get chat history for a project.
+    
+    Query Parameters:
+        project: Project ID
+        limit: (optional) Maximum number of messages (default: 50)
+        
+    Returns:
+        JSON response with chat messages.
+    """
+    project_id = request.args.get("project")
+    limit = request.args.get("limit", 50, type=int)
+    
+    if not project_id:
+        return jsonify({
+            "success": False,
+            "error": "Missing required parameter: project",
+        }), 400
+    
+    # Verify project exists
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": f"Project not found: {project_id}",
+        }), 404
+    
+    # Get or create session
+    session = _get_chat_session(project_id)
+    
+    # Load history from registry if session is empty
+    if not session.messages:
+        history = _load_chat_history_from_registry(project_id)
+        if history:
+            with session._lock:
+                session.messages = history
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "messages": session.get_messages(limit),
+            "projectId": project_id,
+        },
+    })
+
+
+@bp.route("/message", methods=["POST"])
+def send_message() -> Any:
+    """Send a message to Boss and get response (non-streaming).
+    
+    Query Parameters:
+        project: Project ID
+        
+    Request Body:
+        - message: The message content
+        - context: (optional) Additional context
+        
+    Returns:
+        JSON response with the Boss's reply.
+    """
+    project_id = request.args.get("project")
+    
+    if not project_id:
+        return jsonify({
+            "success": False,
+            "error": "Missing required parameter: project",
+        }), 400
+    
+    # Get request body
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json()
+    message = data.get("message", "").strip()
+    
+    if not message:
+        return jsonify({
+            "success": False,
+            "error": "Message cannot be empty",
+        }), 400
+    
+    # Verify project exists
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": f"Project not found: {project_id}",
+        }), 404
+    
+    # Get session
+    session = _get_chat_session(project_id)
+    
+    # Add user message
+    user_msg = session.add_message("user", message)
+    _save_chat_message(project_id, "user", message)
+    
+    # Generate response (placeholder)
+    response_chunks = []
+    for chunk in _get_boss_response(project_id, message, session):
+        response_chunks.append(chunk)
+    
+    response_text = "".join(response_chunks)
+    
+    # Add assistant message
+    assistant_msg = session.add_message("assistant", response_text)
+    _save_chat_message(project_id, "assistant", response_text)
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "message": {
+                "id": assistant_msg.id,
+                "timestamp": assistant_msg.timestamp,
+                "role": "assistant",
+                "content": response_text,
+            },
+            "projectId": project_id,
+        },
+    })
+
+
+@bp.route("/stream", methods=["GET"])
+def stream_chat() -> Response:
+    """Stream Boss chat response via Server-Sent Events.
+    
+    Query Parameters:
+        project: Project ID
+        message: The message to send (for GET request)
+        
+    Request Body (for POST):
+        - message: The message content
+        
+    Returns:
+        SSE stream of response chunks.
+    """
+    project_id = request.args.get("project")
+    message = request.args.get("message", "").strip()
+    
+    if not project_id:
+        def error_stream() -> Generator[str, None, None]:
+            yield "data: {\"type\": \"error\", \"message\": \"Missing project parameter\"}\n\n"
+            yield "data: [DONE]\n\n"
+        
+        return Response(
+            error_stream(),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    
+    if not message:
+        def error_stream() -> Generator[str, None, None]:
+            yield "data: {\"type\": \"error\", \"message\": \"Message cannot be empty\"}\n\n"
+            yield "data: [DONE]\n\n"
+        
+        return Response(
+            error_stream(),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    
+    # Verify project exists
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        def error_stream() -> Generator[str, None, None]:
+            yield f"data: {{\"type\": \"error\", \"message\": \"Project not found: {project_id}\"}}\n\n"
+            yield "data: [DONE]\n\n"
+        
+        return Response(
+            error_stream(),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+    
+    # Get session
+    session = _get_chat_session(project_id)
+    
+    def event_stream() -> Generator[str, None, None]:
+        """Generate SSE events for chat response."""
+        # Add user message
+        user_msg = session.add_message("user", message)
+        _save_chat_message(project_id, "user", message)
+        
+        # Yield user message confirmation
+        yield f"data: {json.dumps({'type': 'user_message', 'message': {'id': user_msg.id, 'role': 'user', 'content': message}})}\n\n"
+        
+        # Generate and stream response
+        response_chunks = []
+        session._is_generating = True
+        
+        try:
+            for chunk in _get_boss_response(project_id, message, session):
+                response_chunks.append(chunk)
+                yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
+            
+            # Save complete response
+            full_response = "".join(response_chunks)
+            assistant_msg = session.add_message("assistant", full_response)
+            _save_chat_message(project_id, "assistant", full_response)
+            
+            # Yield completion with full message
+            yield f"data: {json.dumps({'type': 'complete', 'message': {'id': assistant_msg.id, 'role': 'assistant', 'content': full_response}})}\n\n"
+            
+        except Exception as e:
+            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+        finally:
+            session._is_generating = False
+            yield "data: [DONE]\n\n"
+    
+    return Response(
+        event_stream(),
+        mimetype="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@bp.route("/clear", methods=["POST"])
+def clear_history() -> Any:
+    """Clear chat history for a project.
+    
+    Query Parameters:
+        project: Project ID
+        
+    Returns:
+        JSON response confirming clear.
+    """
+    project_id = request.args.get("project")
+    
+    if not project_id:
+        return jsonify({
+            "success": False,
+            "error": "Missing required parameter: project",
+        }), 400
+    
+    # Verify project exists
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": f"Project not found: {project_id}",
+        }), 404
+    
+    # Clear session
+    with _sessions_lock:
+        if project_id in _chat_sessions:
+            _chat_sessions[project_id].messages = []
+    
+    # Clear persisted history
+    chat_file = Path.home() / ".coder" / "webui" / "chat_history" / f"{project_id}.jsonl"
+    try:
+        if chat_file.exists():
+            chat_file.unlink()
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": f"Failed to clear history: {e}",
+        }), 500
+    
+    return jsonify({
+        "success": True,
+        "message": "Chat history cleared",
+        "projectId": project_id,
+    })
+
+
+@bp.route("/status", methods=["GET"])
+def get_chat_status() -> Any:
+    """Get chat status for a project.
+    
+    Query Parameters:
+        project: Project ID
+        
+    Returns:
+        JSON response with chat status.
+    """
+    project_id = request.args.get("project")
+    
+    if not project_id:
+        return jsonify({
+            "success": False,
+            "error": "Missing required parameter: project",
+        }), 400
+    
+    # Verify project exists
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": f"Project not found: {project_id}",
+        }), 404
+    
+    # Get session status
+    session = _get_chat_session(project_id)
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "projectId": project_id,
+            "messageCount": len(session.messages),
+            "isGenerating": session._is_generating,
+        },
+    })

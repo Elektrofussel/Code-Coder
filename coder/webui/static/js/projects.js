@@ -86,6 +86,7 @@ class ProjectsView {
             
             // Update AppState
             AppState.currentProject = this.activeProjectId;
+            AppState.projects = this.projects;
             
             this.renderProjectList();
             this.updateActiveIndicator();
@@ -298,6 +299,11 @@ class ProjectsView {
             this.activeProjectId = projectId;
             AppState.currentProject = projectId;
 
+            // Emit project changed event
+            document.dispatchEvent(new CustomEvent('projectChanged', {
+                detail: { projectId, project }
+            }));
+
             Notifications.success(`Switched to project: ${project.name}`);
             
             // Re-render to update UI
@@ -481,6 +487,13 @@ class ProjectsView {
     truncatePath(path, maxLength) {
         if (!path || path.length <= maxLength) return path;
         return '...' + path.slice(-(maxLength - 3));
+    }
+
+    /**
+     * Get the currently active project
+     */
+    getActiveProject() {
+        return this.projects.find(p => p.id === this.activeProjectId) || null;
     }
 }
 

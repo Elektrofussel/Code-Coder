@@ -1,0 +1,712 @@
+/**
+ * Code-Coder WebUI - Updates Manager
+ * Handles update checking and installation UI
+ */
+
+class UpdatesManager {
+    constructor() {
+        this.updateStatus = null;
+        this.agentStatus = null;
+        this.webuiStatus = null;
+        this.isInstalling = false;
+        this.sseConnection = null;
+    }
+
+    /**
+     * Initialize the updates manager
+     */
+    init() {
+        this.bindEvents();
+        this.checkAllUpdates();
+    }
+
+    /**
+     * Bind event handlers
+     */
+    bindEvents() {
+        // Check for updates button
+        document.getElementById('btn-check-updates')?.addEventListener('click', () => {
+            this.checkAllUpdates();
+        });
+
+        // Install code-coder update button
+        document.getElementById('btn-install-update')?.addEventListener('click', () => {
+            this.showInstallConfirmModal();
+        });
+
+        // Force install button (when local changes exist)
+        document.getElementById('btn-force-install')?.addEventListener('click', () => {
+            this.installUpdate(true);
+        });
+
+        // Install all agents button
+        document.getElementById('btn-install-all-agents')?.addEventListener('click', () => {
+            this.installAllAgents();
+        });
+
+        // Refresh agents button
+        document.getElementById('btn-refresh-agents')?.addEventListener('click', () => {
+            this.checkAgentUpdates();
+        });
+
+        // Close install modal
+        document.getElementById('install-modal-close')?.addEventListener('click', () => {
+            this.hideInstallModal();
+        });
+
+        document.getElementById('install-modal-cancel')?.addEventListener('click', () => {
+            this.hideInstallModal();
+        });
+
+        // Confirm install
+        document.getElementById('install-modal-confirm')?.addEventListener('click', () => {
+            this.installUpdate();
+        });
+    }
+
+    /**
+     * Check all update types
+     */
+    async checkAllUpdates() {
+        await Promise.all([
+            this.checkCodeCoderUpdates(),
+            this.checkAgentUpdates(),
+            this.checkWebUIStatus(),
+        ]);
+    }
+
+    /**
+     * Check for code-coder updates
+     */
+    async checkCodeCoderUpdates() {
+        const container = document.getElementById('codecoder-update-card');
+        if (container) {
+            container.innerHTML = this.renderLoadingState();
+        }
+
+        try {
+            const response = await fetch('/api/updates/check');
+            const result = await response.json();
+
+            if (result.success) {
+                this.updateStatus = result.data;
+                this.renderCodeCoderStatus();
+            } else {
+                this.renderError('Failed to check updates: ' + (result.error || 'Unknown error'));
+            }
+        } catch (error) {
+            console.error('Failed to check updates:', error);
+            this.renderError('Failed to check updates: ' + error.message);
+        }
+    }
+
+    /**
+     * Check agent updates
+     */
+    async checkAgentUpdates() {
+        const container = document.getElementById('agents-update-list');
+        if (container) {
+            container.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i> Checking agents...</div>';
+        }
+
+        try {
+            const response = await fetch('/api/updates/agents');
+            const result = await response.json();
+
+            if (result.success) {
+                this.agentStatus = result.data;
+                this.renderAgentStatus();
+            } else {
+                this.renderAgentError('Failed to check agents: ' + (result.error || 'Unknown error'));
+            }
+        } catch (error) {
+            console.error('Failed to check agents:', error);
+            this.renderAgentError('Failed to check agents: ' + error.message);
+        }
+    }
+
+    /**
+     * Check WebUI status
+     */
+    async checkWebUIStatus() {
+        try {
+            const response = await fetch('/api/updates/webui');
+            const result = await response.json();
+
+            if (result.success) {
+                this.webuiStatus = result.data;
+                this.renderWebUIStatus();
+            }
+        } catch (error) {
+            console.error('Failed to check WebUI status:', error);
+        }
+    }
+
+    /**
+     * Render loading state
+     */
+    renderLoadingState() {
+        return `
+            <div class="loading-state">
+                <i class="fas fa-circle-notch fa-spin"></i>
+                <span>Checking for updates...</span>
+            </div>
+        `;
+    }
+
+    /**
+     * Render code-coder update status
+     */
+    renderCodeCoderStatus() {
+        const container = document.getElementById('codecoder-update-card');
+        if (!container || !this.updateStatus) return;
+
+        const {
+            current_version,
+            remote_version,
+            update_available,
+            commits_behind,
+            has_local_changes,
+            error
+        } = this.updateStatus;
+
+        let statusHtml = '';
+        let actionsHtml = '';
+
+        if (error) {
+            statusHtml = `
+                <div class="update-status error">
+                    <i class="fas fa-exclamation-circle"></i>
+                    <div class="status-info">
+                        <span class="status-title">Error checking updates</span>
+                        <span class="status-detail">${this.escapeHtml(error)}</span>
+                    </div>
+                </div>
+            `;
+        } else if (update_available) {
+            statusHtml = `
+                <div class="update-status available">
+                    <i class="fas fa-download"></i>
+                    <div class="status-info">
+                        <span class="status-title">Update available!</span>
+                        <span class="status-detail">
+                            Version ${this.escapeHtml(remote_version)} is available 
+                            (current: ${this.escapeHtml(current_version)})
+                            ${commits_behind > 0 ? `· ${commits_behind} commits behind` : ''}
+                            ${has_local_changes ? '· Local changes detected' : ''}
+                        </span>
+                    </div>
+                </div>
+            `;
+            actionsHtml = `
+                <button class="btn btn-primary" id="btn-install-update">
+                    <i class="fas fa-download"></i>
+                    Install Update
+                </button>
+            `;
+        } else {
+            statusHtml = `
+                <div class="update-status up-to-date">
+                    <i class="fas fa-check-circle"></i>
+                    <div class="status-info">
+                        <span class="status-title">Up to date</span>
+                        <span class="status-detail">
+                            Running version ${this.escapeHtml(current_version)}
+                            ${commits_behind > 0 ? `· ${commits_behind} commits behind (same version)` : ''}
+                        </span>
+                    </div>
+                </div>
+            `;
+        }
+
+        container.innerHTML = `
+            <div class="update-card-content">
+                ${statusHtml}
+                <div class="update-actions">
+                    ${actionsHtml}
+                    <button class="btn btn-secondary" id="btn-check-updates">
+                        <i class="fas fa-sync-alt"></i>
+                        Check Again
+                    </button>
+                </div>
+            </div>
+        `;
+
+        // Re-bind events for new buttons
+        document.getElementById('btn-check-updates')?.addEventListener('click', () => {
+            this.checkCodeCoderUpdates();
+        });
+        document.getElementById('btn-install-update')?.addEventListener('click', () => {
+            this.showInstallConfirmModal();
+        });
+    }
+
+    /**
+     * Render agent status
+     */
+    renderAgentStatus() {
+        const container = document.getElementById('agents-update-list');
+        if (!container || !this.agentStatus) return;
+
+        const { agents, installed, configured, total } = this.agentStatus;
+
+        if (agents.length === 0) {
+            container.innerHTML = '<div class="empty-state">No agents available</div>';
+            return;
+        }
+
+        const agentsHtml = agents.map(agent => {
+            const statusClass = agent.installed ? 'installed' : 'not-installed';
+            const statusIcon = agent.installed ? 'check-circle' : 'circle';
+            const statusText = agent.installed 
+                ? `Installed (${agent.version || 'unknown version'})` 
+                : 'Not installed';
+
+            return `
+                <div class="agent-update-item ${statusClass}">
+                    <div class="agent-update-info">
+                        <span class="agent-name">${this.escapeHtml(agent.display_name || agent.name)}</span>
+                        <span class="agent-status">
+                            <i class="fas fa-${statusIcon}"></i>
+                            ${statusText}
+                            ${agent.configured ? '· <span class="configured-badge">Configured</span>' : ''}
+                        </span>
+                    </div>
+                    <div class="agent-update-actions">
+                        ${!agent.installed ? `
+                            <button class="btn btn-sm btn-primary" 
+                                    onclick="UpdatesManager.installAgent('${agent.name}')">
+                                <i class="fas fa-download"></i>
+                                Install
+                            </button>
+                        ` : `
+                            <button class="btn btn-sm btn-secondary" 
+                                    onclick="UpdatesManager.installAgent('${agent.name}')">
+                                <i class="fas fa-sync-alt"></i>
+                                Update
+                            </button>
+                        `}
+                    </div>
+                </div>
+            `;
+        }).join('');
+
+        container.innerHTML = `
+            <div class="agents-update-header">
+                <span class="agents-summary">
+                    ${installed}/${total} installed · ${configured} configured
+                </span>
+                <button class="btn btn-sm btn-secondary" id="btn-refresh-agents">
+                    <i class="fas fa-sync-alt"></i>
+                    Refresh
+                </button>
+            </div>
+            <div class="agents-update-list">
+                ${agentsHtml}
+            </div>
+        `;
+
+        // Re-bind events
+        document.getElementById('btn-refresh-agents')?.addEventListener('click', () => {
+            this.checkAgentUpdates();
+        });
+    }
+
+    /**
+     * Render WebUI status
+     */
+    renderWebUIStatus() {
+        const container = document.getElementById('webui-status-card');
+        if (!container || !this.webuiStatus) return;
+
+        const { installed, version, running, process, dependencies } = this.webuiStatus;
+
+        if (!installed) {
+            container.innerHTML = `
+                <div class="update-status not-installed">
+                    <i class="fas fa-times-circle"></i>
+                    <div class="status-info">
+                        <span class="status-title">WebUI not installed</span>
+                        <span class="status-detail">Run install-coder.sh --with-webui to install</span>
+                    </div>
+                </div>
+            `;
+            return;
+        }
+
+        const depsStatus = Object.entries(dependencies || {}).map(([dep, status]) => {
+            const icon = status === 'ok' ? 'check' : 'times';
+            const className = status === 'ok' ? 'ok' : 'missing';
+            return `<span class="dep-status ${className}"><i class="fas fa-${icon}"></i> ${dep}</span>`;
+        }).join(' ');
+
+        container.innerHTML = `
+            <div class="update-status ${running ? 'running' : 'stopped'}">
+                <i class="fas fa-${running ? 'play-circle' : 'stop-circle'}"></i>
+                <div class="status-info">
+                    <span class="status-title">WebUI ${running ? 'running' : 'stopped'}</span>
+                    <span class="status-detail">
+                        Version ${version || 'unknown'}
+                        ${process?.pid ? `· PID: ${process.pid}` : ''}
+                    </span>
+                    <div class="dependencies-status">
+                        Dependencies: ${depsStatus}
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    /**
+     * Render error state
+     */
+    renderError(message) {
+        const container = document.getElementById('codecoder-update-card');
+        if (container) {
+            container.innerHTML = `
+                <div class="update-status error">
+                    <i class="fas fa-exclamation-circle"></i>
+                    <div class="status-info">
+                        <span class="status-title">Error</span>
+                        <span class="status-detail">${this.escapeHtml(message)}</span>
+                    </div>
+                </div>
+            `;
+        }
+    }
+
+    /**
+     * Render agent error state
+     */
+    renderAgentError(message) {
+        const container = document.getElementById('agents-update-list');
+        if (container) {
+            container.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    <p>${this.escapeHtml(message)}</p>
+                </div>
+            `;
+        }
+    }
+
+    /**
+     * Show install confirmation modal
+     */
+    showInstallConfirmModal() {
+        const modal = document.getElementById('install-modal');
+        const content = document.getElementById('install-modal-content');
+        
+        if (!modal || !content) return;
+
+        const hasLocalChanges = this.updateStatus?.has_local_changes;
+        
+        content.innerHTML = `
+            <div class="install-confirm-content">
+                <p>Are you sure you want to install the update?</p>
+                ${hasLocalChanges ? `
+                    <div class="warning-box">
+                        <i class="fas fa-exclamation-triangle"></i>
+                        <span>Local changes detected. They will be stashed during update.</span>
+                    </div>
+                ` : ''}
+                <div class="version-info">
+                    <div class="version-row">
+                        <span class="version-label">Current:</span>
+                        <span class="version-value">${this.escapeHtml(this.updateStatus?.current_version || 'unknown')}</span>
+                    </div>
+                    <div class="version-row">
+                        <span class="version-label">New:</span>
+                        <span class="version-value">${this.escapeHtml(this.updateStatus?.remote_version || 'unknown')}</span>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        modal.classList.add('active');
+    }
+
+    /**
+     * Hide install modal
+     */
+    hideInstallModal() {
+        const modal = document.getElementById('install-modal');
+        if (modal) {
+            modal.classList.remove('active');
+        }
+        
+        // Close SSE connection if active
+        if (this.sseConnection) {
+            this.sseConnection.close();
+            this.sseConnection = null;
+        }
+    }
+
+    /**
+     * Install code-coder update
+     */
+    async installUpdate(force = false) {
+        if (this.isInstalling) return;
+        
+        this.isInstalling = true;
+        const confirmBtn = document.getElementById('install-modal-confirm');
+        if (confirmBtn) {
+            confirmBtn.disabled = true;
+            confirmBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Installing...';
+        }
+
+        const content = document.getElementById('install-modal-content');
+        if (content) {
+            content.innerHTML = `
+                <div class="install-progress">
+                    <div class="progress-header">
+                        <i class="fas fa-circle-notch fa-spin"></i>
+                        <span>Installing update...</span>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill" style="width: 0%"></div>
+                    </div>
+                    <div class="progress-percent">0%</div>
+                    <div class="install-output"></div>
+                </div>
+            `;
+        }
+
+        try {
+            const response = await fetch('/api/updates/install', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ method: 'auto', force }),
+            });
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let output = '';
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                const chunk = decoder.decode(value);
+                const lines = chunk.split('\n');
+
+                for (const line of lines) {
+                    if (line.startsWith('data: ')) {
+                        const data = line.slice(6).trim();
+                        if (data === '[DONE]') continue;
+
+                        try {
+                            const event = JSON.parse(data);
+                            this.handleInstallEvent(event);
+                        } catch (e) {
+                            // Ignore parse errors for non-JSON lines
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            console.error('Install failed:', error);
+            this.showInstallError('Installation failed: ' + error.message);
+        } finally {
+            this.isInstalling = false;
+        }
+    }
+
+    /**
+     * Handle install progress event
+     */
+    handleInstallEvent(event) {
+        const outputContainer = document.querySelector('.install-output');
+        const progressFill = document.querySelector('.progress-fill');
+        const progressPercent = document.querySelector('.progress-percent');
+
+        if (event.percent !== undefined && progressFill && progressPercent) {
+            progressFill.style.width = event.percent + '%';
+            progressPercent.textContent = event.percent + '%';
+        }
+
+        if (event.message && outputContainer) {
+            const line = document.createElement('div');
+            line.className = `output-line ${event.type}`;
+            line.textContent = event.message;
+            outputContainer.appendChild(line);
+            outputContainer.scrollTop = outputContainer.scrollHeight;
+        }
+
+        if (event.type === 'success') {
+            const progressHeader = document.querySelector('.progress-header');
+            if (progressHeader) {
+                progressHeader.innerHTML = '<i class="fas fa-check-circle"></i><span>Installation complete!</span>';
+            }
+            
+            if (event.needs_restart) {
+                this.showRestartNotice();
+            }
+        } else if (event.type === 'error') {
+            if (event.requires_force) {
+                this.showForceInstallOption();
+            } else {
+                this.showInstallError(event.message);
+            }
+        }
+    }
+
+    /**
+     * Show restart notice
+     */
+    showRestartNotice() {
+        const content = document.getElementById('install-modal-content');
+        if (content) {
+            const notice = document.createElement('div');
+            notice.className = 'restart-notice';
+            notice.innerHTML = `
+                <i class="fas fa-info-circle"></i>
+                <span>Please restart the WebUI server for changes to take effect.</span>
+            `;
+            content.appendChild(notice);
+        }
+    }
+
+    /**
+     * Show force install option
+     */
+    showForceInstallOption() {
+        const content = document.getElementById('install-modal-content');
+        if (content) {
+            const actions = document.createElement('div');
+            actions.className = 'modal-actions';
+            actions.innerHTML = `
+                <button class="btn btn-danger" id="btn-force-install">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    Force Install (overwrite local changes)
+                </button>
+                <button class="btn btn-secondary" id="install-modal-cancel">
+                    Cancel
+                </button>
+            `;
+            content.appendChild(actions);
+
+            document.getElementById('btn-force-install')?.addEventListener('click', () => {
+                this.installUpdate(true);
+            });
+            document.getElementById('install-modal-cancel')?.addEventListener('click', () => {
+                this.hideInstallModal();
+            });
+        }
+    }
+
+    /**
+     * Show install error
+     */
+    showInstallError(message) {
+        const content = document.getElementById('install-modal-content');
+        if (content) {
+            const error = document.createElement('div');
+            error.className = 'install-error';
+            error.innerHTML = `
+                <i class="fas fa-times-circle"></i>
+                <span>${this.escapeHtml(message)}</span>
+            `;
+            content.appendChild(error);
+        }
+    }
+
+    /**
+     * Install a specific agent
+     */
+    static async installAgent(agentName) {
+        const manager = window.updatesManager;
+        if (!manager) return;
+
+        // Find the button and show loading state
+        const buttons = document.querySelectorAll(`button[onclick*="installAgent('${agentName}')"]`);
+        buttons.forEach(btn => {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i>';
+        });
+
+        try {
+            const response = await fetch('/api/updates/agents/install', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ agent: agentName }),
+            });
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                const chunk = decoder.decode(value);
+                const lines = chunk.split('\n');
+
+                for (const line of lines) {
+                    if (line.startsWith('data: ')) {
+                        const data = line.slice(6).trim();
+                        if (data === '[DONE]') continue;
+
+                        try {
+                            const event = JSON.parse(data);
+                            if (event.type === 'success') {
+                                Notifications.success(`${agentName} installed successfully!`);
+                                manager.checkAgentUpdates();
+                            } else if (event.type === 'error') {
+                                Notifications.error(`Failed to install ${agentName}: ${event.message}`);
+                                buttons.forEach(btn => {
+                                    btn.disabled = false;
+                                    btn.innerHTML = '<i class="fas fa-download"></i> Install';
+                                });
+                            }
+                        } catch (e) {
+                            // Ignore parse errors
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            console.error('Agent install failed:', error);
+            Notifications.error(`Failed to install ${agentName}: ${error.message}`);
+            buttons.forEach(btn => {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fas fa-download"></i> Install';
+            });
+        }
+    }
+
+    /**
+     * Install all missing agents
+     */
+    async installAllAgents() {
+        if (!this.agentStatus) return;
+
+        const notInstalled = this.agentStatus.agents.filter(a => !a.installed);
+        if (notInstalled.length === 0) {
+            Notifications.info('All agents are already installed');
+            return;
+        }
+
+        for (const agent of notInstalled) {
+            await UpdatesManager.installAgent(agent.name);
+            // Small delay between installations
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+    }
+
+    /**
+     * Escape HTML special characters
+     */
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+}
+
+// Initialize updates manager when DOM is ready
+document.addEventListener('DOMContentLoaded', () => {
+    window.updatesManager = new UpdatesManager();
+    window.updatesManager.init();
+});
