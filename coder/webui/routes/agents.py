@@ -39,7 +39,16 @@ def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
     catalog_entry = AGENT_CATALOG.get(agent_name)
     
     if catalog_entry and catalog_entry.provider_env_key:
-        env = build_env(AgentSpec(name=agent_name, cmd=cmd, **agent_config))
+        # Filter agent_config to only include valid AgentSpec fields
+        valid_fields = {'execution_mode', 'yolo_flags', 'model', 'profile', 'provider_base_url',
+                       'provider_key_source', 'provider_env_key', 'permission_mode',
+                       'append_system_prompt', 'append_system_prompt_file', 'system_prompt',
+                       'system_prompt_file', 'output_format', 'setting_sources', 'settings',
+                       'include_partial_messages', 'allow_dangerously_skip_permissions',
+                       'allowed_tools', 'tools', 'cc_provider_id', 'cc_subscription_id',
+                       'cc_credential_ref'}
+        filtered_config = {k: v for k, v in agent_config.items() if k in valid_fields}
+        env = build_env(AgentSpec(name=agent_name, cmd=cmd, **filtered_config))
         api_key = env.get(catalog_entry.provider_env_key, '')
         api_key_configured = bool(api_key)
     elif catalog_entry and catalog_entry.auth_kind == 'oauth_or_device_code':
@@ -435,7 +444,16 @@ def test_agent(name: str) -> Any:
     api_key_message = ""
     
     if catalog_entry.provider_env_key:
-        env = build_env(AgentSpec(name=name, cmd=cmd, **agent_config))
+        # Filter agent_config to only include valid AgentSpec fields
+        valid_fields = {'execution_mode', 'yolo_flags', 'model', 'profile', 'provider_base_url',
+                       'provider_key_source', 'provider_env_key', 'permission_mode',
+                       'append_system_prompt', 'append_system_prompt_file', 'system_prompt',
+                       'system_prompt_file', 'output_format', 'setting_sources', 'settings',
+                       'include_partial_messages', 'allow_dangerously_skip_permissions',
+                       'allowed_tools', 'tools', 'cc_provider_id', 'cc_subscription_id',
+                       'cc_credential_ref'}
+        filtered_config = {k: v for k, v in agent_config.items() if k in valid_fields}
+        env = build_env(AgentSpec(name=name, cmd=cmd, **filtered_config))
         api_key = env.get(catalog_entry.provider_env_key, '')
         if api_key:
             # Mask the key for display
