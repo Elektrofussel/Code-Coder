@@ -428,11 +428,152 @@ class UIHandlers {
         // Git actions are handled by GitManager
 
         // Notifications button
-        document.getElementById('notifications-btn')?.addEventListener('click', () => {
-            // TODO: Show notifications panel
+        this.initNotifications();
+
+    }
+
+    initNotifications() {
+        const btn = document.getElementById('notifications-btn');
+        const panel = document.getElementById('notifications-panel');
+        const clearBtn = document.getElementById('clear-notifications');
+        
+        if (btn && panel) {
+            // Toggle panel on button click
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                panel.classList.toggle('visible');
+                if (panel.classList.contains('visible')) {
+                    this.loadNotifications();
+                }
+            });
+            
+            // Close on outside click
+            document.addEventListener('click', (e) => {
+                if (!btn.contains(e.target) && !panel.contains(e.target)) {
+                    panel.classList.remove('visible');
+                }
+            });
+            
+            // Prevent panel clicks from closing
+            panel.addEventListener('click', (e) => {
+                e.stopPropagation();
+            });
+        }
+        
+        // Clear all notifications
+        if (clearBtn) {
+            clearBtn.addEventListener('click', () => {
+                this.clearNotifications();
+            });
+        }
+        
+        // Load initial notifications
+        this.loadNotifications();
+    }
+
+    loadNotifications() {
+        // Get notifications from AppState or use defaults
+        let notifications = AppState.notifications || [];
+        
+        // Add demo notifications if empty
+        if (notifications.length === 0) {
+            notifications = [
+                {
+                    id: 1,
+                    type: 'info',
+                    title: 'Welcome',
+                    message: 'Code-Coder WebUI is ready! Start by creating a new project.',
+                    time: new Date(),
+                    read: false
+                },
+                {
+                    id: 2,
+                    type: 'success',
+                    title: 'System Ready',
+                    message: 'All systems operational. Connected to backend.',
+                    time: new Date(Date.now() - 60000),
+                    read: true
+                }
+            ];
+            AppState.notifications = notifications;
+        }
+        
+        this.renderNotifications(notifications);
+    }
+
+    renderNotifications(notifications) {
+        const list = document.getElementById('notifications-list');
+        const empty = document.getElementById('notifications-empty');
+        
+        if (!list) return;
+        
+        if (notifications.length === 0) {
+            list.innerHTML = '';
+            empty?.classList.add('visible');
+            return;
+        }
+        
+        empty?.classList.remove('visible');
+        
+        const icons = {
+            info: 'info-circle',
+            success: 'check-circle',
+            warning: 'exclamation-triangle',
+            error: 'times-circle'
+        };
+        
+        list.innerHTML = notifications.map(n => `
+            <div class="notification-item ${n.read ? '' : 'unread'}" data-id="${n.id}">
+                <div class="notification-item-icon ${n.type}">
+                    <i class="fas fa-${icons[n.type] || 'info-circle'}"></i>
+                </div>
+                <div class="notification-item-content">
+                    <div class="notification-item-title">${this.escapeHtml(n.title)}</div>
+                    <div class="notification-item-message">${this.escapeHtml(n.message)}</div>
+                    <div class="notification-item-time">${this.formatTime(n.time)}</div>
+                </div>
+            </div>
+        `).join('');
+        
+        // Mark as read when clicked
+        list.querySelectorAll('.notification-item').forEach(item => {
+            item.addEventListener('click', () => {
+                const id = parseInt(item.dataset.id);
+                this.markAsRead(id);
+            });
         });
+    }
 
+    markAsRead(id) {
+        const notification = AppState.notifications?.find(n => n.id === id);
+        if (notification) {
+            notification.read = true;
+            this.renderNotifications(AppState.notifications);
+        }
+    }
 
+    clearNotifications() {
+        AppState.notifications = [];
+        this.renderNotifications([]);
+    }
+
+    formatTime(date) {
+        if (!date) return 'Unknown';
+        const d = new Date(date);
+        const now = new Date();
+        const diff = now - d;
+        
+        if (diff < 60000) return 'Just now';
+        if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+        if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+        return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
     }
 
     async sendChatMessage() {

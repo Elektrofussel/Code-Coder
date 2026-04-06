@@ -39,6 +39,8 @@ class WorkspaceView {
         this.btnNewFile = document.querySelector('.explorer-actions button[title="New File"]');
         this.btnNewFolder = document.querySelector('.explorer-actions button[title="New Folder"]');
         this.btnRefresh = document.querySelector('.explorer-actions button[title="Refresh"]');
+        this.btnUp = document.getElementById('workspace-up-btn');
+        this.btnUpload = document.getElementById('btn-upload');
     }
     
     bindEvents() {
@@ -46,6 +48,8 @@ class WorkspaceView {
         this.btnNewFile?.addEventListener('click', () => this.showCreateModal('file'));
         this.btnNewFolder?.addEventListener('click', () => this.showCreateModal('directory'));
         this.btnRefresh?.addEventListener('click', () => this.refresh());
+        this.btnUp?.addEventListener('click', () => this.navigateUp());
+        this.btnUpload?.addEventListener('click', () => this.showUploadDialog());
         
         // Drag and drop for file upload
         this.rootElement?.addEventListener('dragover', (e) => this.handleDragOver(e));
@@ -647,6 +651,26 @@ class WorkspaceView {
         } catch (error) {
             Notifications.error(`Failed to upload ${file.name}: ${error.message}`);
         }
+    }
+    
+    navigateUp() {
+        if (!this.currentPath || this.currentPath === '/') return;
+        const parts = this.currentPath.split('/').filter(p => p);
+        parts.pop();
+        this.currentPath = parts.join('/') || '/';
+        this.refresh();
+    }
+    
+    showUploadDialog() {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.onchange = async (e) => {
+            for (const file of e.target.files) {
+                await this.uploadFile(file, this.currentPath);
+            }
+        };
+        input.click();
     }
     
     // ============================================
