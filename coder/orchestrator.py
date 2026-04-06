@@ -4021,6 +4021,45 @@ def _stop_boss_chat_agent() -> None:
 
 
 
+def handle_webui_command(args) -> None:
+    """Handle webui subcommand."""
+    from .webui.server import main as webui_main
+    from .webui.server import WEBUI_PID_FILE
+    
+    if args.status:
+        # Check if running
+        if WEBUI_PID_FILE.exists():
+            pid = int(WEBUI_PID_FILE.read_text().strip())
+            try:
+                os.kill(pid, 0)
+                print(f"WebUI laeuft (PID: {pid})")
+                return
+            except OSError:
+                pass
+        print("WebUI laeuft nicht")
+        return
+    
+    if args.stop:
+        # Stop running instance
+        if WEBUI_PID_FILE.exists():
+            pid = int(WEBUI_PID_FILE.read_text().strip())
+            try:
+                os.kill(pid, signal.SIGTERM)
+                print(f"WebUI (PID: {pid}) gestoppt")
+            except OSError:
+                print("WebUI nicht gefunden")
+            WEBUI_PID_FILE.unlink(missing_ok=True)
+        return
+    
+    # Start webui
+    import webbrowser
+    url = f"http://{args.host}:{args.port}"
+    if not args.no_browser:
+        webbrowser.open(url)
+    print(f"WebUI gestartet auf {url}")
+    webui_main(host=args.host, port=args.port)
+
+
 def main() -> None:
     p = build_parser()
     a = p.parse_args()
@@ -4313,6 +4352,8 @@ def main() -> None:
                         else:
                             print(f"  ✗ Provider '{provider_id}' nicht gefunden.")
         return
+    if a.cmd == 'webui':
+        handle_webui_command(a); return
     p.print_help()
 
 

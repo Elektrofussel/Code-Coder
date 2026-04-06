@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Code-Coder WebUI</title>
+    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Sidebar Navigation -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <div class="logo">
+                    <i class="fas fa-code"></i>
+                    <span>Code-Coder</span>
+                </div>
+            </div>
+            
+            <nav class="sidebar-nav">
+                <a href="#dashboard" class="nav-item active" data-view="dashboard">
+                    <i class="fas fa-tachometer-alt"></i>
+                    <span>Dashboard</span>
+                </a>
+                <a href="#projects" class="nav-item" data-view="projects">
+                    <i class="fas fa-folder-open"></i>
+                    <span>Projects</span>
+                </a>
+                <a href="#workspace" class="nav-item" data-view="workspace">
+                    <i class="fas fa-folder-tree"></i>
+                    <span>Workspace</span>
+                </a>
+                <a href="#git" class="nav-item" data-view="git">
+                    <i class="fab fa-git-alt"></i>
+                    <span>Git</span>
+                </a>
+                <a href="#orchestrator" class="nav-item" data-view="orchestrator">
+                    <i class="fas fa-project-diagram"></i>
+                    <span>Orchestrator</span>
+                </a>
+                <a href="#boss-chat" class="nav-item" data-view="boss-chat">
+                    <i class="fas fa-robot"></i>
+                    <span>Boss Chat</span>
+                </a>
+                <a href="#settings" class="nav-item" data-view="settings">
+                    <i class="fas fa-cog"></i>
+                    <span>Settings</span>
+                </a>
+            </nav>
+            
+            <div class="sidebar-footer">
+                <div class="connection-status" id="connection-status">
+                    <span class="status-dot"></span>
+                    <span class="status-text">Connected</span>
+                </div>
+                <div class="version">v0.1.0</div>
+            </div>
+        </aside>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Top Bar -->
+            <header class="top-bar">
+                <button class="sidebar-toggle" id="sidebar-toggle">
+                    <i class="fas fa-bars"></i>
+                </button>
+                <div class="breadcrumb" id="breadcrumb">
+                    <span>Dashboard</span>
+                </div>
+                <div class="top-bar-actions">
+                    <button class="btn-icon" id="notifications-btn">
+                        <i class="fas fa-bell"></i>
+                        <span class="badge" id="notification-badge">0</span>
+                    </button>
+                </div>
+            </header>
+
+            <!-- View Container -->
+            <div class="view-container" id="view-container">
+                <!-- Dashboard View -->
+                <div class="view active" id="view-dashboard">
+                    <div class="view-header">
+                        <h1>Dashboard</h1>
+                        <p class="subtitle">Overview of your coding environment</p>
+                    </div>
+                    <div class="dashboard-grid">
+                        <div class="card stats-card">
+                            <div class="card-header">
+                                <i class="fas fa-folder"></i>
+                                <h3>Projects</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="stat-value" id="stat-projects">-</div>
+                                <div class="stat-label">Active Projects</div>
+                            </div>
+                        </div>
+                        <div class="card stats-card">
+                            <div class="card-header">
+                                <i class="fas fa-robot"></i>
+                                <h3>Agents</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="stat-value" id="stat-agents">-</div>
+                                <div class="stat-label">Running Agents</div>
+                            </div>
+                        </div>
+                        <div class="card stats-card">
+                            <div class="card-header">
+                                <i class="fas fa-tasks"></i>
+                                <h3>Tasks</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="stat-value" id="stat-tasks">-</div>
+                                <div class="stat-label">Pending Tasks</div>
+                            </div>
+                        </div>
+                        <div class="card stats-card">
+                            <div class="card-header">
+                                <i class="fas fa-code-branch"></i>
+                                <h3>Git</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="stat-value" id="stat-git">-</div>
+                                <div class="stat-label">Uncommitted Changes</div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card recent-activity">
+                        <div class="card-header">
+                            <h3>Recent Activity</h3>
+                        </div>
+                        <div class="card-body">
+                            <div class="activity-list" id="activity-list">
+                                <div class="activity-item loading">
+                                    <i class="fas fa-circle-notch fa-spin"></i>
+                                    <span>Loading activity...</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Projects View -->
+                <div class="view" id="view-projects">
+                    <div class="view-header">
+                        <h1>Projects</h1>
+                        <p class="subtitle">Manage your coding projects</p>
+                    </div>
+                    <div class="projects-toolbar">
+                        <div class="search-box">
+                            <i class="fas fa-search"></i>
+                            <input type="text" placeholder="Search projects..." id="projects-search">
+                        </div>
+                        <button class="btn btn-primary" id="btn-new-project">
+                            <i class="fas fa-plus"></i>
+                            New Project
+                        </button>
+                    </div>
+                    <div class="projects-grid" id="projects-grid">
+                        <div class="loading-state">
+                            <i class="fas fa-circle-notch fa-spin"></i>
+                            <span>Loading projects...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Workspace View -->
+                <div class="view" id="view-workspace">
+                    <div class="view-header">
+                        <h1>Workspace</h1>
+                        <p class="subtitle">File browser and editor</p>
+                    </div>
+                    <div class="workspace-layout">
+                        <div class="file-explorer">
+                            <div class="explorer-header">
+                                <span>Explorer</span>
+                                <div class="explorer-actions">
+                                    <button class="btn-icon" title="New File"><i class="fas fa-file-plus"></i></button>
+                                    <button class="btn-icon" title="New Folder"><i class="fas fa-folder-plus"></i></button>
+                                    <button class="btn-icon" title="Refresh"><i class="fas fa-sync-alt"></i></button>
+                                </div>
+                            </div>
+                            <div class="file-tree" id="file-tree">
+                                <div class="loading-state">
+                                    <i class="fas fa-circle-notch fa-spin"></i>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="editor-area">
+                            <div class="editor-tabs" id="editor-tabs">
+                                <div class="empty-state">
+                                    <i class="fas fa-file-code"></i>
+                                    <p>Select a file to view or edit</p>
+                                </div>
+                            </div>
+                            <div class="editor-content" id="editor-content"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Git View -->
+                <div class="view" id="view-git">
+                    <div class="view-header">
+                        <h1>Git</h1>
+                        <p class="subtitle">Version control management</p>
+                    </div>
+                    <div class="git-layout">
+                        <div class="git-sidebar">
+                            <div class="git-branch-selector">
+                                <label>Branch</label>
+                                <select id="git-branch-select">
+                                    <option>Loading...</option>
+                                </select>
+                            </div>
+                            <div class="git-stats">
+                                <div class="git-stat">
+                                    <span class="stat-label">Commits ahead</span>
+                                    <span class="stat-value" id="git-ahead">-</span>
+                                </div>
+                                <div class="git-stat">
+                                    <span class="stat-label">Commits behind</span>
+                                    <span class="stat-value" id="git-behind">-</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="git-content">
+                            <div class="git-section">
+                                <h3>Changes</h3>
+                                <div class="changes-list" id="git-changes">
+                                    <div class="loading-state">
+                                        <i class="fas fa-circle-notch fa-spin"></i>
+                                        <span>Loading git status...</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="git-actions">
+                                <button class="btn btn-secondary" id="git-stage-all">
+                                    <i class="fas fa-plus"></i>
+                                    Stage All
+                                </button>
+                                <button class="btn btn-primary" id="git-commit">
+                                    <i class="fas fa-check"></i>
+                                    Commit
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Orchestrator View -->
+                <div class="view" id="view-orchestrator">
+                    <div class="view-header">
+                        <h1>Orchestrator</h1>
+                        <p class="subtitle">Agent orchestration and workflow management</p>
+                    </div>
+                    <div class="orchestrator-layout">
+                        <div class="workflow-panel">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h3>Active Workflows</h3>
+                                </div>
+                                <div class="card-body">
+                                    <div class="workflows-list" id="workflows-list">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading workflows...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="agents-panel">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h3>Active Agents</h3>
+                                </div>
+                                <div class="card-body">
+                                    <div class="agents-list" id="agents-list">
+                                        <div class="loading-state">
+                                            <i class="fas fa-circle-notch fa-spin"></i>
+                                            <span>Loading agents...</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Boss Chat View -->
+                <div class="view" id="view-boss-chat">
+                    <div class="view-header">
+                        <h1>Boss Chat</h1>
+                        <p class="subtitle">Chat with the AI orchestrator</p>
+                    </div>
+                    <div class="chat-container">
+                        <div class="chat-messages" id="chat-messages">
+                            <div class="chat-message system">
+                                <div class="message-avatar">
+                                    <i class="fas fa-robot"></i>
+                                </div>
+                                <div class="message-content">
+                                    <div class="message-header">
+                                        <span class="message-author">Boss</span>
+                                        <span class="message-time">Just now</span>
+                                    </div>
+                                    <div class="message-text">
+                                        Hello! I'm the Boss Agent. How can I help you today?
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="chat-input-area">
+                            <div class="chat-input-container">
+                                <textarea 
+                                    id="chat-input" 
+                                    placeholder="Type your message..."
+                                    rows="1"
+                                ></textarea>
+                                <button class="btn btn-primary" id="chat-send">
+                                    <i class="fas fa-paper-plane"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Settings View -->
+                <div class="view" id="view-settings">
+                    <div class="view-header">
+                        <h1>Settings</h1>
+                        <p class="subtitle">Configure your Code-Coder environment</p>
+                    </div>
+                    <div class="settings-layout">
+                        <div class="settings-sidebar">
+                            <button class="settings-nav-item active" data-settings="general">
+                                <i class="fas fa-sliders-h"></i>
+                                General
+                            </button>
+                            <button class="settings-nav-item" data-settings="appearance">
+                                <i class="fas fa-palette"></i>
+                                Appearance
+                            </button>
+                            <button class="settings-nav-item" data-settings="api">
+                                <i class="fas fa-plug"></i>
+                                API Configuration
+                            </button>
+                            <button class="settings-nav-item" data-settings="agents">
+                                <i class="fas fa-robot"></i>
+                                Agent Settings
+                            </button>
+                        </div>
+                        <div class="settings-content">
+                            <div class="settings-section active" id="settings-general">
+                                <h2>General Settings</h2>
+                                <div class="form-group">
+                                    <label>Default Project</label>
+                                    <select id="setting-default-project">
+                                        <option>None</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label>Auto-save</label>
+                                    <label class="toggle">
+                                        <input type="checkbox" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="settings-section" id="settings-appearance">
+                                <h2>Appearance</h2>
+                                <div class="form-group">
+                                    <label>Theme</label>
+                                    <select id="setting-theme">
+                                        <option value="dark" selected>Dark</option>
+                                        <option value="light">Light</option>
+                                        <option value="auto">Auto</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div class="settings-section" id="settings-api">
+                                <h2>API Configuration</h2>
+                                <div class="form-group">
+                                    <label>API Base URL</label>
+                                    <input type="text" value="http://localhost:8000" id="setting-api-url">
+                                </div>
+                            </div>
+                            <div class="settings-section" id="settings-agents">
+                                <h2>Agent Settings</h2>
+                                <div class="form-group">
+                                    <label>Max Concurrent Agents</label>
+                                    <input type="number" value="5" min="1" max="20">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <!-- Notification Container -->
+        <div class="notification-container" id="notification-container"></div>
+    </div>
+
+    <script src="js/api.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

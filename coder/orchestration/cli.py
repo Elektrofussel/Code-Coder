@@ -31,6 +31,7 @@ COMMAND_OPTIONS: dict[str, list[str]] = {
     'control': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
     'admin': ['--setup', '--status', '--dashboard', '--providers', '--subscriptions', '--agents', '--quota', '--sync-quota', '--audit', '--credentials', '--set-credential', '--test-credential', '--set-polling', '-h', '--help'],
     'boss-chat': ['--project-root', '-h', '--help'],
+    'webui': ['--port', '--host', '--no-browser', '--project', '--stop', '--status', '-h', '--help'],
 }
 
 WITH_SECRETS_HELP = (
@@ -374,5 +375,18 @@ def build_parser() -> argparse.ArgumentParser:
         'admin',
         'AI Control Center Admin - Alias fuer control.',
     )
+
+    s_webui = sub.add_parser(
+        'webui',
+        help='Starte die WebUI fuer Code-Coder.',
+        description='Startet den Webserver fuer die Code-Coder Web-Oberflaeche.',
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    s_webui.add_argument('--port', type=int, default=8080, help='Port fuer den Webserver (default: 8080).')
+    s_webui.add_argument('--host', default='0.0.0.0', help='Host fuer den Webserver (default: 0.0.0.0).')
+    s_webui.add_argument('--no-browser', action='store_true', help='Browser nicht automatisch oeffnen.')
+    s_webui.add_argument('--project', help='Pfad zum Projekt mit dem gestartet werden soll.')
+    s_webui.add_argument('--stop', action='store_true', help='Laufende WebUI stoppen.')
+    s_webui.add_argument('--status', action='store_true', help='Status der WebUI anzeigen.')
 
     return parser

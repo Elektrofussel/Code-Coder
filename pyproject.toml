@@ -20,6 +20,11 @@ scripts = [
     "requests>=2.31",
     "beautifulsoup4>=4.12",
 ]
+webui = [
+    "flask>=2.3",
+    "flask-cors>=4.0",
+    "watchdog>=3.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["coder*"]
