@@ -32,6 +32,8 @@ INSTALL_CLAUDE=1
 INSTALL_CODEX=0
 INSTALL_KIMI=0
 INSTALL_GEMINI=0
+INSTALL_WEBUI=0
+WEBUI_AUTO_UPDATE=0  # Set to 1 if WebUI was previously installed
 NON_INTERACTIVE=0
 INTERACTIVE_MODE="auto"
 INTERACTIVE_ENABLED=0
@@ -85,6 +87,7 @@ Optionen:
   --with-codex          Codex CLI per npm -g installieren/aktualisieren
   --with-kimi           Kimi Code CLI per pip installieren/aktualisieren
   --with-gemini         Google Gemini CLI per npm -g installieren/aktualisieren
+  --with-webui          WebUI fuer Code-Coder installieren/aktualisieren
   --skip-claude         Claude Code Install/Update ueberspringen
   --skip-system-deps    System-/Runtime-Dependencies nicht anfassen
   --skip-shell-hook     Bash-Completion-Dateien/Hook nicht schreiben
@@ -520,6 +523,9 @@ parse_args() {
       --with-gemini)
         INSTALL_GEMINI=1
         ;;
+      --with-webui)
+        INSTALL_WEBUI=1
+        ;;
       --skip-claude)
         INSTALL_CLAUDE=0
         ;;
@@ -694,6 +700,13 @@ run_interactive_wizard() {
 
   normalize_requested_actions
 
+  # Ask about WebUI installation
+  if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$INSTALL_WEBUI" -eq 0 ]; then
+    if tty_prompt_confirm INSTALL_WEBUI "WebUI installieren? (Web-Interface fuer Code-Coder)" "y"; then
+      INSTALL_WEBUI=1
+    fi
+  fi
+
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     tty_prompt_text TARGET_USER "Zieluser fuer ~/.bashrc und User-Completion" "$TARGET_USER"
   fi
@@ -819,6 +832,7 @@ show_plan() {
   log "- codex      : $([ "$INSTALL_CODEX" -eq 1 ] && echo yes || echo no)"
   log "- kimi       : $([ "$INSTALL_KIMI" -eq 1 ] && echo yes || echo no)"
   log "- gemini     : $([ "$INSTALL_GEMINI" -eq 1 ] && echo yes || echo no)"
+  log "- webui      : $([ "$INSTALL_WEBUI" -eq 1 ] && echo yes || echo no)"
   log "- system-deps: $([ "$INSTALL_SYSTEM_DEPS" -eq 1 ] && echo yes || echo no)"
   if [ "$INSTALL_SYSTEM_DEPS" -eq 1 ]; then
     log "- pkg-manager: ${PACKAGE_MANAGER:-manual}"
@@ -950,6 +964,31 @@ install_system_dependencies() {
   if ! "${SUDO_CMD[@]}" "${PACKAGE_INSTALL_CMD[@]}" "${packages[@]}"; then
     die "System-Abhaengigkeiten konnten mit $PACKAGE_MANAGER nicht installiert werden."
   fi
+}
+
+install_webui_dependencies() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: Install WebUI dependencies (flask, flask-cors, watchdog)"
+    return 0
+  fi
+  
+  log "Installing WebUI dependencies..."
+  
+  # Install pip packages for WebUI
+  local webui_packages=("flask>=2.3" "flask-cors>=4.0" "watchdog>=3.0")
+  
+  if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages "${webui_packages[@]}" 2>/dev/null; then
+    warn "Some WebUI dependencies may have failed to install"
+  fi
+  
+  # Create WebUI data directory
+  local webui_data_dir="$INSTALL_DIR/data/chat_history"
+  run_privileged_cmd mkdir -p "$webui_data_dir"
+  
+  # Mark WebUI as installed for auto-update
+  run_privileged_cmd touch "$INSTALL_DIR/.webui_installed"
+  
+  log "WebUI dependencies installed."
 }
 
 ensure_claude_runner_user() {
@@ -1469,10 +1508,29 @@ install_python_package() {
     log "DRY-RUN: pip install -e $INSTALL_DIR"
     return 0
   fi
-  log "Installing code-coder Python package..."
-  if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR"[scripts] 2>/dev/null; then
-    warn "pip install -e failed, trying without scripts..."
-    "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR" || true
+  
+  # Check if WebUI should be installed (either explicitly or auto-update)
+  if [ -f "$INSTALL_DIR/.webui_installed" ]; then
+    INSTALL_WEBUI=1
+    WEBUI_AUTO_UPDATE=1
+  fi
+  
+  # Install with webui extras if requested
+  if [ "$INSTALL_WEBUI" -eq 1 ]; then
+    log "Installing with WebUI support..."
+    if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR"[scripts,webui] 2>/dev/null; then
+      warn "pip install with webui failed, trying without extras..."
+      "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR"[scripts] || true
+    fi
+    # Install WebUI deps separately if needed
+    install_webui_dependencies
+  else
+    # Original install without webui
+    log "Installing code-coder Python package..."
+    if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR"[scripts] 2>/dev/null; then
+      warn "pip install -e failed, trying without scripts..."
+      "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages -e "$INSTALL_DIR" || true
+    fi
   fi
   log "Python package installed."
 }
