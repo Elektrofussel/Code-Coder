@@ -772,3 +772,80 @@ def list_workspace_root() -> Any:
             "items": items,
         },
     })
+
+
+@bp.route("", methods=["POST"])
+def create_item_root() -> Any:
+    """Create a new file or directory at workspace root.
+    
+    Query Parameters:
+        project: Project ID (optional).
+        type: 'file' or 'directory' (default: 'file').
+        name: Name for the new item (required when posting to root).
+        
+    Returns:
+        JSON response confirming creation.
+    """
+    project_id = request.args.get("project")
+    project_path = get_project_path(project_id)
+    
+    if project_path is None:
+        return jsonify({
+            "success": False,
+            "error": "Project not found or no active project",
+        }), 404
+    
+    item_type = request.args.get("type", "file")
+    
+    # Get name from query params or JSON body
+    name = request.args.get("name", "").strip()
+    if not name and request.is_json:
+        data = request.get_json() or {}
+        name = data.get("name", "").strip()
+    
+    if not name:
+        return jsonify({
+            "success": False,
+            "error": "Missing required parameter: name (provide via query param or JSON body)",
+        }), 400
+    
+    # Sanitize name to prevent path traversal
+    name = Path(name).name
+    if not name or name == "." or name == "..":
+        return jsonify({
+            "success": False,
+            "error": "Invalid name provided",
+        }), 400
+    
+    full_path = project_path / name
+    
+    if not is_path_within_sandbox(full_path, project_path):
+        return jsonify({
+            "success": False,
+            "error": "Access denied: path outside project root",
+        }), 403
+    
+    if full_path.exists():
+        return jsonify({
+            "success": False,
+            "error": f"Path already exists: {name}",
+        }), 409
+    
+    try:
+        if item_type == "directory":
+            full_path.mkdir(parents=True, exist_ok=False)
+        else:
+            # Create file
+            full_path.parent.mkdir(parents=True, exist_ok=True)
+            full_path.touch()
+        
+        return jsonify({
+            "success": True,
+            "message": f"{item_type.capitalize()} created: {name}",
+            "data": get_file_info(full_path, project_path),
+        }), 201
+    except (OSError, IOError) as e:
+        return jsonify({
+            "success": False,
+            "error": f"Failed to create {item_type}: {e}",
+        }), 500

@@ -266,8 +266,22 @@ def send_message() -> Any:
     })
 
 
-# Alias for POST on root path (for compatibility)
-bp.add_url_rule("", view_func=send_message, methods=["POST"])
+@bp.route("", methods=["POST"])
+def send_message_root() -> Any:
+    """Send a message to Boss via root path (alias for /message).
+    
+    Query Parameters:
+        project: Project ID
+        
+    Request Body:
+        - message: The message content
+        - context: (optional) Additional context
+        
+    Returns:
+        JSON response with the Boss's reply.
+    """
+    # Delegate to the main send_message function
+    return send_message()
 
 
 @bp.route("/stream", methods=["GET"])
