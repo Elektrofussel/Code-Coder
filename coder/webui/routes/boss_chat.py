@@ -266,6 +266,10 @@ def send_message() -> Any:
     })
 
 
+# Alias for POST on root path (for compatibility)
+bp.add_url_rule("", view_func=send_message, methods=["POST"])
+
+
 @bp.route("/stream", methods=["GET"])
 def stream_chat() -> Response:
     """Stream Boss chat response via Server-Sent Events.

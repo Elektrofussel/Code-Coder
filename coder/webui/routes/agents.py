@@ -77,6 +77,15 @@ def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = 
     if user_config is None:
         user_config = {}
     
+    # Guard against empty agent names
+    if not agent_name or not isinstance(agent_name, str):
+        return {
+            "name": agent_name or "unknown",
+            "cmd": user_config.get('cmd', ''),
+            "model": user_config.get('model', ''),
+            "status": {"available": False, "api_key_configured": False, "ready": False},
+        }
+    
     catalog_entry = AGENT_CATALOG.get(agent_name)
     if not catalog_entry:
         return {
@@ -146,6 +155,9 @@ def list_agents() -> Any:
     
     # Add available agents from catalog that aren't configured
     for name in AGENT_CATALOG:
+        # Skip empty agent names
+        if not name or not isinstance(name, str):
+            continue
         if name not in configured_agents:
             agent_info = _get_agent_config_with_defaults(name, {})
             agent_info["configured"] = False

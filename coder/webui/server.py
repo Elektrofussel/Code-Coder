@@ -58,24 +58,39 @@ def create_app() -> Flask:
             "timestamp": time.time(),
         })
 
-    # Static file serving (catch-all for SPA routes)
-    @app.route("/", defaults={"path": ""})
-    @app.route("/<path:path>")
-    def serve_static(path: str) -> Any:
-        """Serve static files, falling back to index.html for SPA routes."""
-        # If requesting a specific file that exists, serve it
-        if path and (config.STATIC_DIR / path).exists():
-            return send_from_directory(config.STATIC_DIR, path)
-        # Otherwise serve index.html (SPA routing)
+    # Register blueprints from routes directory FIRST (before catch-all)
+    _register_blueprints(app)
+
+    # Explicit static file routes (Flask's default static handler can be flaky with catch-all)
+    @app.route("/static/<path:filepath>")
+    def serve_static_files(filepath: str) -> Any:
+        """Serve static files (JS, CSS, images)."""
+        return send_from_directory(config.STATIC_DIR, filepath)
+    
+    # Serve index.html at root
+    @app.route("/")
+    def serve_index() -> Any:
+        """Serve index.html for root path."""
         index_file = config.STATIC_DIR / "index.html"
         if index_file.exists():
             return send_from_directory(config.STATIC_DIR, "index.html")
-        # Fallback if no index.html exists
         return jsonify({
             "status": "ok",
             "message": "Code-Coder WebUI Server",
             "version": __version__,
         })
+    
+    # Catch-all for SPA routes (everything else serves index.html)
+    @app.route("/<path:path>")
+    def serve_spa(path: str) -> Any:
+        """Serve index.html for all non-API routes (SPA routing)."""
+        # Don't catch API or static routes
+        if path.startswith("api/") or path.startswith("static/"):
+            return jsonify({"error": "Not found"}), 404
+        index_file = config.STATIC_DIR / "index.html"
+        if index_file.exists():
+            return send_from_directory(config.STATIC_DIR, "index.html")
+        return jsonify({"error": "Not found"}), 404
 
     # Error handlers
     @app.errorhandler(404)
@@ -99,9 +114,6 @@ def create_app() -> Flask:
         return jsonify({
             "error": "Internal server error",
         }), 500
-
-    # Register blueprints from routes directory
-    _register_blueprints(app)
 
     return app
 
