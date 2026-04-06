@@ -318,6 +318,7 @@ def save_chat_message(project_id: str) -> Any:
     return jsonify({
         "success": True,
         "data": message,
+    })
 
 
 @bp.route("/clone", methods=["POST"])
@@ -417,5 +418,3 @@ def clone_project() -> Any:
             "error": f"Failed to clone project: {str(e)}"
         }), 500
 
-
-    }), 201
