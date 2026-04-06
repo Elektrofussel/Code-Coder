@@ -1,0 +1,488 @@
+/**
+ * Code-Coder WebUI - Projects View
+ * Multi-project support management interface
+ */
+
+// ============================================
+// Projects View Class
+// ============================================
+class ProjectsView {
+    constructor() {
+        this.projects = [];
+        this.activeProjectId = null;
+        this.refreshInterval = null;
+        this.deleteProjectId = null;
+        this.init();
+    }
+
+    init() {
+        this.bindElements();
+        this.bindEvents();
+    }
+
+    bindElements() {
+        // Main elements
+        this.grid = document.getElementById('projects-grid');
+        this.searchInput = document.getElementById('projects-search');
+        this.addButton = document.getElementById('btn-add-project');
+        this.activeIndicator = document.getElementById('active-project-indicator');
+
+        // Add project modal elements
+        this.addModal = document.getElementById('add-project-modal');
+        this.nameInput = document.getElementById('project-name');
+        this.pathInput = document.getElementById('project-path');
+        this.descriptionInput = document.getElementById('project-description');
+        this.modalClose = document.getElementById('modal-close');
+        this.modalCancel = document.getElementById('modal-cancel');
+        this.modalConfirm = document.getElementById('modal-confirm');
+
+        // Delete modal elements
+        this.deleteModal = document.getElementById('delete-project-modal');
+        this.deleteProjectName = document.getElementById('delete-project-name');
+        this.deleteModalClose = document.getElementById('delete-modal-close');
+        this.deleteModalCancel = document.getElementById('delete-modal-cancel');
+        this.deleteModalConfirm = document.getElementById('delete-modal-confirm');
+    }
+
+    bindEvents() {
+        // Add project button
+        this.addButton?.addEventListener('click', () => this.showAddProjectModal());
+
+        // Modal events - Add
+        this.modalClose?.addEventListener('click', () => this.hideAddProjectModal());
+        this.modalCancel?.addEventListener('click', () => this.hideAddProjectModal());
+        this.modalConfirm?.addEventListener('click', () => this.handleAddProject());
+
+        // Modal events - Delete
+        this.deleteModalClose?.addEventListener('click', () => this.hideDeleteModal());
+        this.deleteModalCancel?.addEventListener('click', () => this.hideDeleteModal());
+        this.deleteModalConfirm?.addEventListener('click', () => this.handleDeleteConfirm());
+
+        // Search
+        this.searchInput?.addEventListener('input', (e) => this.handleSearch(e.target.value));
+
+        // Close modals on overlay click
+        this.addModal?.querySelector('.modal-overlay')?.addEventListener('click', () => this.hideAddProjectModal());
+        this.deleteModal?.querySelector('.modal-overlay')?.addEventListener('click', () => this.hideDeleteModal());
+
+        // Enter key in modal inputs
+        this.nameInput?.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') this.handleAddProject();
+        });
+        this.pathInput?.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') this.handleAddProject();
+        });
+    }
+
+    // ============================================
+    // Data Loading
+    // ============================================
+
+    async loadProjects() {
+        try {
+            this.projects = await AppState.api.getProjects();
+            const activeProject = await AppState.api.getActiveProject().catch(() => null);
+            this.activeProjectId = activeProject?.id || null;
+            
+            // Update AppState
+            AppState.currentProject = this.activeProjectId;
+            
+            this.renderProjectList();
+            this.updateActiveIndicator();
+            this.updateHeaderProjectName();
+        } catch (error) {
+            console.error('Failed to load projects:', error);
+            this.showError('Failed to load projects. Please try again.');
+        }
+    }
+
+    startAutoRefresh() {
+        // Refresh every 30 seconds
+        this.refreshInterval = setInterval(() => {
+            if (AppState.currentView === 'projects') {
+                this.loadProjects();
+            }
+        }, 30000);
+    }
+
+    stopAutoRefresh() {
+        if (this.refreshInterval) {
+            clearInterval(this.refreshInterval);
+            this.refreshInterval = null;
+        }
+    }
+
+    // ============================================
+    // Rendering
+    // ============================================
+
+    renderProjectList(filterText = '') {
+        if (!this.grid) return;
+
+        const filteredProjects = this.filterProjects(this.projects, filterText);
+
+        if (filteredProjects.length === 0) {
+            this.renderEmptyState(filterText);
+            return;
+        }
+
+        this.grid.innerHTML = filteredProjects.map(project => this.createProjectCard(project)).join('');
+        
+        // Bind card button events
+        this.bindCardEvents();
+    }
+
+    filterProjects(projects, filterText) {
+        if (!filterText.trim()) return projects;
+        
+        const search = filterText.toLowerCase();
+        return projects.filter(project => 
+            project.name?.toLowerCase().includes(search) ||
+            project.path?.toLowerCase().includes(search) ||
+            project.description?.toLowerCase().includes(search)
+        );
+    }
+
+    createProjectCard(project) {
+        const isActive = project.id === this.activeProjectId;
+        const lastAccessed = this.formatDate(project.last_accessed || project.updated_at);
+        
+        return `
+            <div class="project-card ${isActive ? 'active' : ''}" data-project-id="${project.id}">
+                <div class="project-card-header">
+                    <div class="project-icon">
+                        <i class="fas fa-folder${isActive ? '-open' : ''}"></i>
+                    </div>
+                    <div class="project-info">
+                        <h3 class="project-name">${this.escapeHtml(project.name)}</h3>
+                        ${isActive ? '<span class="project-badge active"><i class="fas fa-check"></i> Active</span>' : ''}
+                    </div>
+                </div>
+                <div class="project-card-body">
+                    <div class="project-path" title="${this.escapeHtml(project.path)}">
+                        <i class="fas fa-map-marker-alt"></i>
+                        <span>${this.escapeHtml(this.truncatePath(project.path, 35))}</span>
+                    </div>
+                    ${project.description ? `
+                        <div class="project-description">
+                            ${this.escapeHtml(project.description)}
+                        </div>
+                    ` : ''}
+                    <div class="project-meta">
+                        <span class="project-last-accessed">
+                            <i class="fas fa-clock"></i>
+                            ${lastAccessed}
+                        </span>
+                    </div>
+                </div>
+                <div class="project-card-footer">
+                    <button class="btn btn-primary btn-switch" data-project-id="${project.id}" ${isActive ? 'disabled' : ''}>
+                        <i class="fas fa-exchange-alt"></i>
+                        ${isActive ? 'Active' : 'Switch'}
+                    </button>
+                    <button class="btn btn-secondary btn-delete" data-project-id="${project.id}" data-project-name="${this.escapeHtml(project.name)}">
+                        <i class="fas fa-trash"></i>
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
+    renderEmptyState(filterText = '') {
+        if (!this.grid) return;
+
+        if (filterText) {
+            this.grid.innerHTML = `
+                <div class="empty-state" style="grid-column: 1 / -1;">
+                    <i class="fas fa-search"></i>
+                    <p>No projects match "${this.escapeHtml(filterText)}"</p>
+                    <button class="btn btn-secondary" onclick="document.getElementById('projects-search').value=''; document.getElementById('projects-search').dispatchEvent(new Event('input'))">
+                        Clear Search
+                    </button>
+                </div>
+            `;
+        } else {
+            this.grid.innerHTML = `
+                <div class="empty-state" style="grid-column: 1 / -1;">
+                    <i class="fas fa-folder-open"></i>
+                    <p>No projects yet</p>
+                    <p class="subtitle">Add your first project to get started</p>
+                    <button class="btn btn-primary" onclick="ProjectsViewInstance.showAddProjectModal()">
+                        <i class="fas fa-plus"></i> Add Project
+                    </button>
+                </div>
+            `;
+        }
+    }
+
+    showError(message) {
+        if (!this.grid) return;
+        this.grid.innerHTML = `
+            <div class="empty-state" style="grid-column: 1 / -1;">
+                <i class="fas fa-exclamation-circle"></i>
+                <p>${this.escapeHtml(message)}</p>
+                <button class="btn btn-secondary" onclick="ProjectsViewInstance.loadProjects()">
+                    <i class="fas fa-redo"></i> Retry
+                </button>
+            </div>
+        `;
+    }
+
+    bindCardEvents() {
+        // Switch buttons
+        this.grid?.querySelectorAll('.btn-switch').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const projectId = e.currentTarget.dataset.projectId;
+                this.switchProject(projectId);
+            });
+        });
+
+        // Delete buttons
+        this.grid?.querySelectorAll('.btn-delete').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                const projectId = e.currentTarget.dataset.projectId;
+                const projectName = e.currentTarget.dataset.projectName;
+                this.showDeleteModal(projectId, projectName);
+            });
+        });
+    }
+
+    updateActiveIndicator() {
+        if (!this.activeIndicator) return;
+
+        const activeProject = this.projects.find(p => p.id === this.activeProjectId);
+        
+        if (activeProject) {
+            this.activeIndicator.innerHTML = `
+                <i class="fas fa-check-circle"></i>
+                <span>Active: <strong>${this.escapeHtml(activeProject.name)}</strong></span>
+            `;
+            this.activeIndicator.classList.add('has-active');
+        } else {
+            this.activeIndicator.innerHTML = `
+                <i class="fas fa-info-circle"></i>
+                <span>No active project</span>
+            `;
+            this.activeIndicator.classList.remove('has-active');
+        }
+    }
+
+    updateHeaderProjectName() {
+        // Update header with active project name if on workspace view
+        const breadcrumb = document.getElementById('breadcrumb');
+        if (!breadcrumb || AppState.currentView !== 'workspace') return;
+
+        const activeProject = this.projects.find(p => p.id === this.activeProjectId);
+        if (activeProject) {
+            breadcrumb.innerHTML = `<span>Workspace</span> <span class="breadcrumb-separator">/</span> <span class="breadcrumb-project">${this.escapeHtml(activeProject.name)}</span>`;
+        }
+    }
+
+    // ============================================
+    // Actions
+    // ============================================
+
+    async switchProject(projectId) {
+        try {
+            const project = this.projects.find(p => p.id === projectId);
+            if (!project) return;
+
+            // Show loading state on the button
+            const btn = this.grid?.querySelector(`.btn-switch[data-project-id="${projectId}"]`);
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Switching...';
+            }
+
+            await AppState.api.setActiveProject(projectId);
+            this.activeProjectId = projectId;
+            AppState.currentProject = projectId;
+
+            Notifications.success(`Switched to project: ${project.name}`);
+            
+            // Re-render to update UI
+            this.renderProjectList(this.searchInput?.value || '');
+            this.updateActiveIndicator();
+            this.updateHeaderProjectName();
+        } catch (error) {
+            console.error('Failed to switch project:', error);
+            Notifications.error('Failed to switch project');
+            this.renderProjectList(this.searchInput?.value || '');
+        }
+    }
+
+    async addProject(name, path, description = '') {
+        try {
+            await AppState.api.createProject(name, description, path);
+            Notifications.success(`Project "${name}" added successfully`);
+            await this.loadProjects();
+            return true;
+        } catch (error) {
+            console.error('Failed to add project:', error);
+            Notifications.error(error.message || 'Failed to add project');
+            return false;
+        }
+    }
+
+    async deleteProject(projectId) {
+        try {
+            await AppState.api.deleteProject(projectId);
+            
+            // If we deleted the active project, clear it
+            if (projectId === this.activeProjectId) {
+                this.activeProjectId = null;
+                AppState.currentProject = null;
+            }
+
+            Notifications.success('Project deleted successfully');
+            await this.loadProjects();
+            return true;
+        } catch (error) {
+            console.error('Failed to delete project:', error);
+            Notifications.error(error.message || 'Failed to delete project');
+            return false;
+        }
+    }
+
+    // ============================================
+    // Modal Handlers
+    // ============================================
+
+    showAddProjectModal() {
+        if (!this.addModal) return;
+        
+        // Clear inputs
+        this.nameInput.value = '';
+        this.pathInput.value = '';
+        this.descriptionInput.value = '';
+        
+        this.addModal.classList.add('active');
+        this.nameInput?.focus();
+    }
+
+    hideAddProjectModal() {
+        this.addModal?.classList.remove('active');
+    }
+
+    async handleAddProject() {
+        const name = this.nameInput?.value.trim();
+        const path = this.pathInput?.value.trim();
+        const description = this.descriptionInput?.value.trim();
+
+        if (!name) {
+            Notifications.warning('Please enter a project name');
+            this.nameInput?.focus();
+            return;
+        }
+
+        if (!path) {
+            Notifications.warning('Please enter a project path');
+            this.pathInput?.focus();
+            return;
+        }
+
+        // Disable button during submission
+        if (this.modalConfirm) {
+            this.modalConfirm.disabled = true;
+            this.modalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Adding...';
+        }
+
+        const success = await this.addProject(name, path, description);
+        
+        // Re-enable button
+        if (this.modalConfirm) {
+            this.modalConfirm.disabled = false;
+            this.modalConfirm.innerHTML = '<i class="fas fa-plus"></i> Add Project';
+        }
+
+        if (success) {
+            this.hideAddProjectModal();
+        }
+    }
+
+    showDeleteModal(projectId, projectName) {
+        if (!this.deleteModal) return;
+        
+        this.deleteProjectId = projectId;
+        if (this.deleteProjectName) {
+            this.deleteProjectName.textContent = projectName;
+        }
+        
+        this.deleteModal.classList.add('active');
+    }
+
+    hideDeleteModal() {
+        this.deleteModal?.classList.remove('active');
+        this.deleteProjectId = null;
+    }
+
+    async handleDeleteConfirm() {
+        if (!this.deleteProjectId) return;
+
+        // Disable button during deletion
+        if (this.deleteModalConfirm) {
+            this.deleteModalConfirm.disabled = true;
+            this.deleteModalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Deleting...';
+        }
+
+        await this.deleteProject(this.deleteProjectId);
+
+        // Re-enable button
+        if (this.deleteModalConfirm) {
+            this.deleteModalConfirm.disabled = false;
+            this.deleteModalConfirm.innerHTML = '<i class="fas fa-trash"></i> Delete';
+        }
+
+        this.hideDeleteModal();
+    }
+
+    // ============================================
+    // Search Handler
+    // ============================================
+
+    handleSearch(value) {
+        this.renderProjectList(value);
+    }
+
+    // ============================================
+    // Utilities
+    // ============================================
+
+    formatDate(dateValue) {
+        if (!dateValue) return 'Never';
+        
+        const date = new Date(dateValue);
+        const now = new Date();
+        const diffMs = now - date;
+        const diffSecs = Math.floor(diffMs / 1000);
+        const diffMins = Math.floor(diffSecs / 60);
+        const diffHours = Math.floor(diffMins / 60);
+        const diffDays = Math.floor(diffHours / 24);
+
+        if (diffSecs < 60) return 'Just now';
+        if (diffMins < 60) return `${diffMins}m ago`;
+        if (diffHours < 24) return `${diffHours}h ago`;
+        if (diffDays < 7) return `${diffDays}d ago`;
+        
+        return date.toLocaleDateString('en-US', { 
+            month: 'short', 
+            day: 'numeric', 
+            year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined
+        });
+    }
+
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    truncatePath(path, maxLength) {
+        if (!path || path.length <= maxLength) return path;
+        return '...' + path.slice(-(maxLength - 3));
+    }
+}
+
+// Global instance for access from inline handlers
+let ProjectsViewInstance = null;

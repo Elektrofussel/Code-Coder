@@ -1,0 +1,482 @@
+"""Project Registry Service for managing multiple projects in Code-Coder WebUI.
+
+This module provides thread-safe project management with persistence to JSON.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class Project:
+    """Represents a single project with metadata."""
+
+    id: str  # noqa: A003
+    name: str
+    path: str
+    root: str
+    last_accessed: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    is_active: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert project to dictionary for JSON serialization."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "path": self.path,
+            "root": self.root,
+            "lastAccessed": self.last_accessed,
+            "isActive": self.is_active,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Project:
+        """Create a Project instance from a dictionary."""
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            path=data["path"],
+            root=data["root"],
+            last_accessed=data.get("lastAccessed", datetime.now(timezone.utc).isoformat()),
+            is_active=data.get("isActive", False),
+        )
+
+
+class ProjectRegistry:
+    """Thread-safe registry for managing multiple projects.
+    
+    Projects are persisted to ~/.coder/webui/projects.json.
+    """
+
+    _instance: ProjectRegistry | None = None
+    _lock: threading.Lock = threading.Lock()
+
+    def __new__(cls) -> ProjectRegistry:
+        """Singleton pattern to ensure single registry instance."""
+        if cls._instance is None:
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self) -> None:
+        """Initialize the registry."""
+        if self._initialized:
+            return
+
+        self._projects: dict[str, Project] = {}
+        self._active_project_id: str | None = None
+        self._data_lock: threading.RLock = threading.RLock()
+        self._storage_path: Path = Path.home() / ".coder" / "webui" / "projects.json"
+        self._initialized = True
+
+        self._load()
+
+    def _load(self) -> None:
+        """Load projects from storage file.
+        
+        Handles missing or corrupted files gracefully.
+        """
+        if not self._storage_path.exists():
+            self._projects = {}
+            self._active_project_id = None
+            return
+
+        try:
+            with open(self._storage_path, encoding="utf-8") as f:
+                data = json.load(f)
+
+            self._projects = {}
+            for proj_data in data.get("projects", []):
+                try:
+                    project = Project.from_dict(proj_data)
+                    self._projects[project.id] = project
+                except (KeyError, TypeError):
+                    # Skip invalid project entries
+                    continue
+
+            self._active_project_id = data.get("activeProjectId")
+            # Validate that active project exists
+            if self._active_project_id and self._active_project_id not in self._projects:
+                self._active_project_id = None
+
+        except (json.JSONDecodeError, OSError):
+            # Handle corrupted or unreadable files gracefully
+            self._projects = {}
+            self._active_project_id = None
+
+    def _save(self) -> None:
+        """Save projects to storage file.
+        
+        Creates parent directories if they don't exist.
+        """
+        self._storage_path.parent.mkdir(parents=True, exist_ok=True)
+
+        data = {
+            "projects": [proj.to_dict() for proj in self._projects.values()],
+            "activeProjectId": self._active_project_id,
+        }
+
+        with open(self._storage_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+
+    def _generate_id(self) -> str:
+        """Generate a unique project ID."""
+        return str(uuid.uuid4())
+
+    def _validate_path(self, path: str) -> bool:
+        """Validate that a project path exists and is a directory."""
+        try:
+            return Path(path).expanduser().resolve().is_dir()
+        except (OSError, ValueError):
+            return False
+
+    def _normalize_path(self, path: str) -> str:
+        """Normalize a path to absolute, resolved form."""
+        return str(Path(path).expanduser().resolve())
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        """Return all projects as a list of dictionaries.
+        
+        Returns:
+            List of project dictionaries, sorted by last accessed time (most recent first).
+        """
+        with self._data_lock:
+            projects = sorted(
+                self._projects.values(),
+                key=lambda p: p.last_accessed,
+                reverse=True,
+            )
+            return [proj.to_dict() for proj in projects]
+
+    def get_project(self, project_id: str) -> dict[str, Any] | None:
+        """Get a single project by ID.
+        
+        Args:
+            project_id: The unique project ID.
+            
+        Returns:
+            Project dictionary or None if not found.
+        """
+        with self._data_lock:
+            project = self._projects.get(project_id)
+            return project.to_dict() if project else None
+
+    def add_project(self, name: str, path: str) -> dict[str, Any]:
+        """Add a new project to the registry.
+        
+        Args:
+            name: Display name for the project.
+            path: Filesystem path to the project root.
+            
+        Returns:
+            The newly created project dictionary.
+            
+        Raises:
+            ValueError: If the path does not exist or is invalid.
+        """
+        if not name or not name.strip():
+            raise ValueError("Project name cannot be empty")
+
+        if not self._validate_path(path):
+            raise ValueError(f"Project path does not exist or is not a directory: {path}")
+
+        normalized_path = self._normalize_path(path)
+
+        with self._data_lock:
+            # Check if project with same path already exists
+            for existing in self._projects.values():
+                if existing.path == normalized_path:
+                    raise ValueError(f"Project with path '{path}' already exists")
+
+            project_id = self._generate_id()
+            project = Project(
+                id=project_id,
+                name=name.strip(),
+                path=normalized_path,
+                root=normalized_path,
+                last_accessed=datetime.now(timezone.utc).isoformat(),
+                is_active=False,
+            )
+
+            self._projects[project_id] = project
+            self._save()
+
+            return project.to_dict()
+
+    def update_project(self, project_id: str, **kwargs: Any) -> dict[str, Any] | None:
+        """Update project metadata.
+        
+        Args:
+            project_id: The unique project ID.
+            **kwargs: Fields to update (name, path).
+            
+        Returns:
+            Updated project dictionary or None if not found.
+            
+        Raises:
+            ValueError: If the new path does not exist.
+        """
+        with self._data_lock:
+            project = self._projects.get(project_id)
+            if not project:
+                return None
+
+            if "name" in kwargs:
+                name = kwargs["name"]
+                if not name or not name.strip():
+                    raise ValueError("Project name cannot be empty")
+                project.name = name.strip()
+
+            if "path" in kwargs:
+                new_path = kwargs["path"]
+                if not self._validate_path(new_path):
+                    raise ValueError(f"Project path does not exist: {new_path}")
+                normalized_path = self._normalize_path(new_path)
+                project.path = normalized_path
+                project.root = normalized_path
+
+            project.last_accessed = datetime.now(timezone.utc).isoformat()
+            self._save()
+
+            return project.to_dict()
+
+    def remove_project(self, project_id: str) -> bool:
+        """Remove a project from the registry.
+        
+        Args:
+            project_id: The unique project ID.
+            
+        Returns:
+            True if project was removed, False if not found.
+        """
+        with self._data_lock:
+            if project_id not in self._projects:
+                return False
+
+            del self._projects[project_id]
+
+            if self._active_project_id == project_id:
+                self._active_project_id = None
+
+            self._save()
+            return True
+
+    def set_active_project(self, project_id: str | None) -> bool:
+        """Set the active project.
+        
+        Args:
+            project_id: The unique project ID, or None to clear active project.
+            
+        Returns:
+            True if active project was set, False if project not found.
+        """
+        with self._data_lock:
+            if project_id is None:
+                # Clear active project
+                if self._active_project_id:
+                    old_active = self._projects.get(self._active_project_id)
+                    if old_active:
+                        old_active.is_active = False
+                self._active_project_id = None
+                self._save()
+                return True
+
+            if project_id not in self._projects:
+                return False
+
+            # Deactivate current active project
+            if self._active_project_id and self._active_project_id != project_id:
+                old_active = self._projects.get(self._active_project_id)
+                if old_active:
+                    old_active.is_active = False
+
+            # Activate new project
+            self._active_project_id = project_id
+            new_active = self._projects[project_id]
+            new_active.is_active = True
+            new_active.last_accessed = datetime.now(timezone.utc).isoformat()
+
+            self._save()
+            return True
+
+    def get_active_project(self) -> dict[str, Any] | None:
+        """Get the currently active project.
+        
+        Returns:
+            Active project dictionary or None if no active project.
+        """
+        with self._data_lock:
+            if not self._active_project_id:
+                return None
+            project = self._projects.get(self._active_project_id)
+            return project.to_dict() if project else None
+
+    def get_storage_path(self) -> Path:
+        """Get the storage file path.
+        
+        Returns:
+            Path to the projects.json file.
+        """
+        return self._storage_path
+
+    def create_project(self, name: str, path: str) -> dict[str, Any]:
+        """Alias for add_project for API compatibility.
+        
+        Args:
+            name: Display name for the project.
+            path: Filesystem path to the project root.
+            
+        Returns:
+            The newly created project dictionary.
+        """
+        return self.add_project(name, path)
+
+    def delete_project(self, project_id: str) -> bool:
+        """Alias for remove_project for API compatibility.
+        
+        Args:
+            project_id: The unique project ID.
+            
+        Returns:
+            True if project was deleted, False if not found.
+        """
+        return self.remove_project(project_id)
+
+    def list_projects_with_active(self) -> dict[str, Any]:
+        """Return all projects with active project ID.
+        
+        Returns:
+            Dictionary with projects list and activeProjectId.
+        """
+        with self._data_lock:
+            projects = sorted(
+                self._projects.values(),
+                key=lambda p: p.last_accessed,
+                reverse=True,
+            )
+            return {
+                "projects": [proj.to_dict() for proj in projects],
+                "activeProjectId": self._active_project_id,
+            }
+
+    def get_chat_history(self, project_id: str) -> list[dict[str, Any]]:
+        """Get chat history for a project.
+        
+        Args:
+            project_id: The unique project ID.
+            
+        Returns:
+            List of chat messages with timestamp, role, and content.
+        """
+        chat_file = self._get_chat_file_path(project_id)
+        messages = []
+        
+        if chat_file.exists():
+            try:
+                with open(chat_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            try:
+                                msg = json.loads(line)
+                                messages.append(msg)
+                            except json.JSONDecodeError:
+                                continue
+            except (IOError, OSError):
+                pass
+        
+        return messages
+
+    def save_chat_message(self, project_id: str, role: str, content: str) -> dict[str, Any] | None:
+        """Save a chat message for a project.
+        
+        Args:
+            project_id: The unique project ID.
+            role: Message role (user/assistant).
+            content: Message content.
+            
+        Returns:
+            The saved message or None if project not found.
+        """
+        # Verify project exists
+        with self._data_lock:
+            if project_id not in self._projects:
+                return None
+
+        message = {
+            "timestamp": time.time(),
+            "role": role,
+            "content": content,
+        }
+        
+        chat_file = self._get_chat_file_path(project_id)
+        chat_file.parent.mkdir(parents=True, exist_ok=True)
+        
+        try:
+            with open(chat_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(message, ensure_ascii=False) + "\n")
+            return message
+        except (IOError, OSError):
+            return None
+
+    def _get_chat_file_path(self, project_id: str) -> Path:
+        """Get the chat history file path for a project.
+        
+        Args:
+            project_id: The unique project ID.
+            
+        Returns:
+            Path to the chat history JSONL file.
+        """
+        return Path.home() / ".coder" / "webui" / "chat_history" / f"{project_id}.jsonl"
+
+
+# Convenience functions for direct use
+def get_registry() -> ProjectRegistry:
+    """Get the singleton ProjectRegistry instance."""
+    return ProjectRegistry()
+
+
+def list_projects() -> list[dict[str, Any]]:
+    """Return all projects."""
+    return get_registry().list_projects()
+
+
+def get_project(project_id: str) -> dict[str, Any] | None:
+    """Get a single project by ID."""
+    return get_registry().get_project(project_id)
+
+
+def add_project(name: str, path: str) -> dict[str, Any]:
+    """Add a new project."""
+    return get_registry().add_project(name, path)
+
+
+def update_project(project_id: str, **kwargs: Any) -> dict[str, Any] | None:
+    """Update project metadata."""
+    return get_registry().update_project(project_id, **kwargs)
+
+
+def remove_project(project_id: str) -> bool:
+    """Remove a project."""
+    return get_registry().remove_project(project_id)
+
+
+def set_active_project(project_id: str | None) -> bool:
+    """Set the active project."""
+    return get_registry().set_active_project(project_id)
+
+
+def get_active_project() -> dict[str, Any] | None:
+    """Get the currently active project."""
+    return get_registry().get_active_project()

@@ -13,6 +13,7 @@ const AppState = {
     notifications: [],
     api: null,
     sse: null,
+    projectsView: null,
     editor: {
         openFiles: [],
         activeFile: null,
@@ -150,64 +151,18 @@ class Router {
     }
 
     async loadProjects() {
-        const grid = document.getElementById('projects-grid');
-        grid.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading projects...</span></div>';
-        
-        try {
-            const projects = await AppState.api.getProjects();
-            
-            if (projects.length === 0) {
-                grid.innerHTML = `
-                    <div class="empty-state" style="grid-column: 1 / -1;">
-                        <i class="fas fa-folder-open"></i>
-                        <p>No projects yet</p>
-                        <button class="btn btn-primary" onclick="document.getElementById('btn-new-project').click()">
-                            Create your first project
-                        </button>
-                    </div>
-                `;
-                return;
-            }
-            
-            grid.innerHTML = projects.map(project => `
-                <div class="card project-card" data-project-id="${project.id}">
-                    <div class="card-header">
-                        <i class="fas fa-folder"></i>
-                        <h3>${this.escapeHtml(project.name)}</h3>
-                    </div>
-                    <div class="card-body">
-                        <p class="project-description">${this.escapeHtml(project.description || 'No description')}</p>
-                        <div class="project-meta">
-                            <span><i class="fas fa-clock"></i> ${this.formatDate(project.updated_at)}</span>
-                        </div>
-                        <div class="project-actions">
-                            <button class="btn btn-primary" onclick="router.openProject('${project.id}')">
-                                <i class="fas fa-folder-open"></i> Open
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            `).join('');
-        } catch (error) {
-            console.error('Failed to load projects:', error);
-            grid.innerHTML = `
-                <div class="empty-state" style="grid-column: 1 / -1;">
-                    <i class="fas fa-exclamation-circle"></i>
-                    <p>Failed to load projects</p>
-                </div>
-            `;
+        // Delegate to ProjectsView if available
+        if (AppState.projectsView) {
+            await AppState.projectsView.loadProjects();
         }
-    }
-
-    openProject(projectId) {
-        AppState.currentProject = projectId;
-        this.navigate('workspace');
-        Notifications.success('Project opened');
     }
 
     async loadWorkspace() {
         const fileTree = document.getElementById('file-tree');
         fileTree.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i></div>';
+        
+        // Update header with active project name
+        this.updateHeaderWithProject();
         
         try {
             const workspace = await AppState.api.getWorkspace();
@@ -215,6 +170,13 @@ class Router {
         } catch (error) {
             console.error('Failed to load workspace:', error);
             fileTree.innerHTML = '<div class="empty-state"><p>Failed to load workspace</p></div>';
+        }
+    }
+
+    updateHeaderWithProject() {
+        // Update breadcrumb with active project name
+        if (AppState.projectsView) {
+            AppState.projectsView.updateHeaderProjectName();
         }
     }
 
@@ -584,15 +546,9 @@ class UIHandlers {
     }
 
     showNewProjectModal() {
-        // TODO: Implement modal
-        const name = prompt('Enter project name:');
-        if (name) {
-            AppState.api.createProject(name)
-                .then(() => {
-                    Notifications.success('Project created successfully');
-                    router.loadProjects();
-                })
-                .catch(() => Notifications.error('Failed to create project'));
+        // Delegate to ProjectsView
+        if (AppState.projectsView) {
+            AppState.projectsView.showAddProjectModal();
         }
     }
 
@@ -670,6 +626,11 @@ function initApp() {
     // Initialize components
     router = new Router();
     Notifications = new NotificationSystem();
+    
+    // Initialize ProjectsView
+    AppState.projectsView = new ProjectsView();
+    ProjectsViewInstance = AppState.projectsView;
+    
     const uiHandlers = new UIHandlers();
     connectionManager = new ConnectionManager();
     
@@ -681,6 +642,9 @@ function initApp() {
     
     // Setup SSE connections for real-time updates
     setupRealtimeUpdates();
+    
+    // Start auto-refresh for projects
+    AppState.projectsView.startAutoRefresh();
 }
 
 function setupRealtimeUpdates() {
@@ -717,5 +681,8 @@ window.addEventListener('beforeunload', () => {
     }
     if (connectionManager) {
         connectionManager.stopMonitoring();
+    }
+    if (AppState.projectsView) {
+        AppState.projectsView.stopAutoRefresh();
     }
 });

@@ -152,10 +152,16 @@
                             <i class="fas fa-search"></i>
                             <input type="text" placeholder="Search projects..." id="projects-search">
                         </div>
-                        <button class="btn btn-primary" id="btn-new-project">
+                        <button class="btn btn-primary" id="btn-add-project">
                             <i class="fas fa-plus"></i>
-                            New Project
+                            Add Project
                         </button>
+                    </div>
+                    <div class="projects-info-bar">
+                        <div class="active-project-indicator" id="active-project-indicator">
+                            <i class="fas fa-check-circle"></i>
+                            <span>No active project</span>
+                        </div>
                     </div>
                     <div class="projects-grid" id="projects-grid">
                         <div class="loading-state">
@@ -404,6 +410,63 @@
     </div>
 
     <script src="js/api.js"></script>
+    <script src="js/projects.js"></script>
     <script src="js/app.js"></script>
+
+    <!-- Add Project Modal -->
+    <div class="modal" id="add-project-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3><i class="fas fa-folder-plus"></i> Add New Project</h3>
+                <button class="modal-close" id="modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label for="project-name">Project Name</label>
+                    <input type="text" id="project-name" placeholder="Enter project name...">
+                </div>
+                <div class="form-group">
+                    <label for="project-path">Project Path</label>
+                    <input type="text" id="project-path" placeholder="/path/to/project">
+                </div>
+                <div class="form-group">
+                    <label for="project-description">Description (optional)</label>
+                    <input type="text" id="project-description" placeholder="Brief project description...">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="modal-cancel">Cancel</button>
+                <button class="btn btn-primary" id="modal-confirm">
+                    <i class="fas fa-plus"></i> Add Project
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Delete Project Confirmation Modal -->
+    <div class="modal" id="delete-project-modal">
+        <div class="modal-overlay"></div>
+        <div class="modal-content modal-small">
+            <div class="modal-header">
+                <h3><i class="fas fa-exclamation-triangle"></i> Delete Project</h3>
+                <button class="modal-close" id="delete-modal-close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <p>Are you sure you want to delete <strong id="delete-project-name"></strong>?</p>
+                <p class="modal-warning">This action cannot be undone.</p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary" id="delete-modal-cancel">Cancel</button>
+                <button class="btn btn-danger" id="delete-modal-confirm">
+                    <i class="fas fa-trash"></i> Delete
+                </button>
+            </div>
+        </div>
+    </div>
 </body>
 </html>
