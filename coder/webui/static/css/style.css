@@ -903,14 +903,17 @@ a { text-decoration: none; color: inherit; }
     position: fixed;
     inset: 0;
     background: var(--bg-primary);
-    display: flex;
+    display: none;
     align-items: center;
     justify-content: center;
     z-index: 9999;
+    opacity: 1;
     transition: opacity var(--t-slow);
 }
 
-.loading-overlay.hidden { opacity: 0; pointer-events: none; }
+.loading-overlay.active {
+    display: flex;
+}
 
 .loading-overlay-content {
     display: flex;
