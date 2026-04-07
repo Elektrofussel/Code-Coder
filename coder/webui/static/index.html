@@ -1029,69 +1029,192 @@
                 <div class="view" id="view-settings" role="tabpanel" aria-label="Settings">
                     <div class="view-header">
                         <div>
-                            <h1>Settings</h1>
-                            <p class="subtitle">Configure your Code-Coder environment</p>
+                            <h1 data-i18n="settings.title">Settings</h1>
+                            <p class="subtitle" data-i18n="settings.subtitle">Configure your Code-Coder environment</p>
                         </div>
                     </div>
                     <div class="settings-layout">
                         <div class="settings-sidebar" role="tablist" aria-label="Settings Categories">
                             <button class="settings-nav-item active" data-settings="general" role="tab" aria-selected="true" tabindex="0">
                                 <i class="fas fa-sliders-h" aria-hidden="true"></i>
-                                General
+                                <span data-i18n="settings.nav.general">General</span>
                             </button>
                             <button class="settings-nav-item" data-settings="appearance" role="tab" aria-selected="false" tabindex="-1">
                                 <i class="fas fa-palette" aria-hidden="true"></i>
-                                Appearance
+                                <span data-i18n="settings.nav.appearance">Appearance</span>
+                            </button>
+                            <button class="settings-nav-item" data-settings="language" role="tab" aria-selected="false" tabindex="-1">
+                                <i class="fas fa-globe" aria-hidden="true"></i>
+                                <span data-i18n="settings.nav.language">Language</span>
                             </button>
                             <button class="settings-nav-item" data-settings="api" role="tab" aria-selected="false" tabindex="-1">
                                 <i class="fas fa-plug" aria-hidden="true"></i>
-                                API Configuration
+                                <span data-i18n="settings.nav.api">API Configuration</span>
                             </button>
-                            <button class="settings-nav-item" data-settings="agents" role="tab" aria-selected="false" tabindex="-1">
+                            <button class="settings-nav-item" data-settings="agentSettings" role="tab" aria-selected="false" tabindex="-1">
                                 <i class="fas fa-robot" aria-hidden="true"></i>
-                                Agent Settings
+                                <span data-i18n="settings.nav.agentSettings">Agent Settings</span>
                             </button>
                         </div>
                         <div class="settings-content">
-                            <div class="settings-section active" id="settings-general" role="tabpanel" aria-labelledby="general-tab">
-                                <h2>General Settings</h2>
-                                <div class="form-group">
-                                    <label for="setting-default-project">Default Project</label>
-                                    <select id="setting-default-project">
-                                        <option>None</option>
+                            <!-- General -->
+                            <div class="settings-section active" id="settings-general" role="tabpanel">
+                                <h2 data-i18n="settings.general.title">General Settings</h2>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-default-project" data-i18n="settings.general.defaultProject">Default Project</label>
+                                    </div>
+                                    <select id="setting-default-project" style="width:200px;">
+                                        <option data-i18n="common.none">None</option>
                                     </select>
                                 </div>
-                                <div class="form-group">
-                                    <label>Auto-save</label>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.general.autoSave">Auto-save</label>
+                                        <span data-i18n="settings.general.autoSaveHint">Automatically save file changes</span>
+                                    </div>
                                     <label class="toggle">
-                                        <input type="checkbox" checked aria-label="Enable auto-save">
+                                        <input type="checkbox" id="setting-autosave" checked aria-label="Enable auto-save">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.general.autoRefresh">Auto-refresh Dashboard</label>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-autorefresh" checked aria-label="Enable auto-refresh">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-refresh-interval" data-i18n="settings.general.refreshInterval">Refresh Interval (s)</label>
+                                    </div>
+                                    <input type="number" id="setting-refresh-interval" value="30" min="5" max="300" style="width:80px; text-align:center;">
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.general.notifications">Desktop Notifications</label>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-notifications" aria-label="Enable desktop notifications">
                                         <span class="toggle-slider"></span>
                                     </label>
                                 </div>
                             </div>
-                            <div class="settings-section" id="settings-appearance" role="tabpanel" aria-labelledby="appearance-tab" hidden>
-                                <h2>Appearance</h2>
-                                <div class="form-group">
-                                    <label for="setting-theme">Theme</label>
-                                    <select id="setting-theme">
-                                        <option value="dark" selected>Dark</option>
-                                        <option value="light">Light</option>
-                                        <option value="auto">Auto</option>
+
+                            <!-- Appearance -->
+                            <div class="settings-section" id="settings-appearance" role="tabpanel" hidden>
+                                <h2 data-i18n="settings.appearance.title">Appearance</h2>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-theme" data-i18n="settings.appearance.theme">Theme</label>
+                                    </div>
+                                    <select id="setting-theme" style="width:180px;">
+                                        <option value="dark" data-i18n="settings.appearance.dark" selected>Dark</option>
+                                        <option value="light" data-i18n="settings.appearance.light">Light</option>
+                                        <option value="auto" data-i18n="settings.appearance.auto">System Default</option>
                                     </select>
                                 </div>
-                            </div>
-                            <div class="settings-section" id="settings-api" role="tabpanel" aria-labelledby="api-tab" hidden>
-                                <h2>API Configuration</h2>
-                                <div class="form-group">
-                                    <label for="setting-api-url">API Base URL</label>
-                                    <input type="text" value="http://localhost:8000" id="setting-api-url">
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.appearance.sidebarCollapsed">Collapsed sidebar by default</label>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-sidebar-collapsed" aria-label="Collapse sidebar by default">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.appearance.animationsEnabled">Enable animations</label>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-animations" checked aria-label="Enable animations">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.appearance.compactMode">Compact mode</label>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-compact" aria-label="Enable compact mode">
+                                        <span class="toggle-slider"></span>
+                                    </label>
                                 </div>
                             </div>
-                            <div class="settings-section" id="settings-agents" role="tabpanel" aria-labelledby="agents-tab" hidden>
-                                <h2>Agent Settings</h2>
-                                <div class="form-group">
-                                    <label for="setting-max-agents">Max Concurrent Agents</label>
-                                    <input type="number" id="setting-max-agents" value="5" min="1" max="20">
+
+                            <!-- Language -->
+                            <div class="settings-section" id="settings-language" role="tabpanel" hidden>
+                                <h2 data-i18n="settings.language.title">Language</h2>
+                                <p style="color:var(--text-secondary); margin-bottom:var(--sp-md); font-size:0.9rem;" data-i18n="settings.language.selectLanguage">Select Interface Language</p>
+                                <div class="lang-selector">
+                                    <button class="lang-btn" data-lang="en" aria-pressed="true" title="English">
+                                        <span class="lang-flag">🇬🇧</span>
+                                        <span class="lang-code">EN</span>
+                                        <span class="lang-name" data-i18n="settings.language.en">English</span>
+                                    </button>
+                                    <button class="lang-btn" data-lang="de" aria-pressed="false" title="Deutsch">
+                                        <span class="lang-flag">🇩🇪</span>
+                                        <span class="lang-code">DE</span>
+                                        <span class="lang-name" data-i18n="settings.language.de">Deutsch</span>
+                                    </button>
+                                    <button class="lang-btn" data-lang="fr" aria-pressed="false" title="Français">
+                                        <span class="lang-flag">🇫🇷</span>
+                                        <span class="lang-code">FR</span>
+                                        <span class="lang-name" data-i18n="settings.language.fr">Français</span>
+                                    </button>
+                                </div>
+                                <p class="lang-hint">
+                                    <i class="fas fa-info-circle" aria-hidden="true"></i>
+                                    <span data-i18n="settings.language.hint">Changes apply immediately and are saved for future sessions.</span>
+                                </p>
+                            </div>
+
+                            <!-- API Configuration -->
+                            <div class="settings-section" id="settings-api" role="tabpanel" hidden>
+                                <h2 data-i18n="settings.api.title">API Configuration</h2>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-api-url" data-i18n="settings.api.baseUrl">API Base URL</label>
+                                    </div>
+                                    <input type="text" value="http://localhost:8000" id="setting-api-url" style="width:260px;">
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-api-timeout" data-i18n="settings.api.timeout">Request Timeout (ms)</label>
+                                        <span data-i18n="settings.api.timeoutHint">Maximum time to wait for API responses</span>
+                                    </div>
+                                    <input type="number" id="setting-api-timeout" value="30000" min="1000" max="120000" step="1000" style="width:120px; text-align:center;">
+                                </div>
+                            </div>
+
+                            <!-- Agent Settings -->
+                            <div class="settings-section" id="settings-agentSettings" role="tabpanel" hidden>
+                                <h2 data-i18n="settings.agentSettings.title">Agent Settings</h2>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-max-agents" data-i18n="settings.agentSettings.maxConcurrent">Max Concurrent Agents</label>
+                                    </div>
+                                    <input type="number" id="setting-max-agents" value="5" min="1" max="20" style="width:80px; text-align:center;">
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label for="setting-agent-timeout" data-i18n="settings.agentSettings.agentTimeout">Agent Timeout (s)</label>
+                                    </div>
+                                    <input type="number" id="setting-agent-timeout" value="300" min="30" max="3600" style="width:80px; text-align:center;">
+                                </div>
+                                <div class="settings-row">
+                                    <div class="settings-row-info">
+                                        <label data-i18n="settings.agentSettings.retryOnError">Retry on error</label>
+                                        <span data-i18n="settings.agentSettings.retryHint">Automatically retry failed agent requests</span>
+                                    </div>
+                                    <label class="toggle">
+                                        <input type="checkbox" id="setting-retry-on-error" checked aria-label="Retry on error">
+                                        <span class="toggle-slider"></span>
+                                    </label>
                                 </div>
                             </div>
                         </div>
@@ -1217,6 +1340,7 @@
     </div>
 
     <!-- Scripts -->
+    <script src="js/i18n.js"></script>
     <script src="js/api.js"></script>
     <script src="js/dashboard.js"></script>
     <script src="js/projects.js"></script>

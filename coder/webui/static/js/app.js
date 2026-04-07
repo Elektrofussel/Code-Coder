@@ -825,17 +825,20 @@ class Router {
 
     updateBreadcrumb(viewName) {
         const breadcrumb = document.getElementById('breadcrumb');
-        const titles = {
-            'dashboard': 'Dashboard',
-            'projects': 'Projects',
-            'workspace': 'Workspace',
-            'git': 'Git',
-            'orchestrator': 'Orchestrator',
-            'boss-chat': 'Boss Chat',
-            'updates': 'Updates',
-            'settings': 'Settings',
+        const keyMap = {
+            'dashboard': 'nav.dashboard',
+            'projects': 'nav.projects',
+            'workspace': 'nav.workspace',
+            'git': 'nav.git',
+            'orchestrator': 'nav.orchestrator',
+            'boss-chat': 'nav.bossChat',
+            'updates': 'nav.updates',
+            'settings': 'nav.settings',
         };
-        breadcrumb.innerHTML = `<span>${titles[viewName] || viewName}</span>`;
+        const label = (window.I18n && keyMap[viewName])
+            ? I18n.t(keyMap[viewName])
+            : (viewName.charAt(0).toUpperCase() + viewName.slice(1));
+        breadcrumb.innerHTML = `<span>${label}</span>`;
     }
 
     // ============================================
@@ -949,7 +952,14 @@ class Router {
     }
 
     loadSettings() {
-        // Settings view is static, no dynamic loading needed
+        // Wire up language selector buttons
+        document.querySelectorAll('.lang-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (window.I18n) I18n.setLocale(btn.dataset.lang);
+            });
+        });
+        // Apply active state for current locale
+        if (window.I18n) I18n.setLocale(I18n.locale);
     }
 
     async loadAgents() {
@@ -1443,6 +1453,9 @@ let Tooltips;
 let connectionManager;
 
 function initApp() {
+    // Initialize i18n first so translations apply before rendering
+    if (window.I18n) I18n.init();
+
     // Initialize utility classes
     Toasts = new ToastNotificationSystem();
     Loading = new LoadingOverlay();
