@@ -6,6 +6,7 @@ This module provides thread-safe project management with persistence to JSON.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -144,6 +145,77 @@ class ProjectRegistry:
         """Normalize a path to absolute, resolved form."""
         return str(Path(path).expanduser().resolve())
 
+    def _sanitize_name(self, name: str) -> str:
+        """Sanitize project name to prevent XSS.
+        
+        Removes HTML tags and only allows safe characters:
+        letters, numbers, spaces, hyphens, and underscores.
+        
+        Args:
+            name: The raw project name.
+            
+        Returns:
+            Sanitized project name (max 100 chars).
+            
+        Raises:
+            ValueError: If name contains invalid characters after sanitization
+                       or if name becomes empty.
+        """
+        if not name or not name.strip():
+            raise ValueError("Project name cannot be empty")
+        
+        # Remove HTML tags
+        sanitized = re.sub(r'<[^>]+>', '', name)
+        # Only allow safe characters: letters, numbers, spaces, hyphens, underscores
+        sanitized = re.sub(r'[^\w\s\-_]', '', sanitized)
+        # Limit length to 100 characters
+        sanitized = sanitized[:100].strip()
+        
+        if not sanitized:
+            raise ValueError("Project name contains only invalid characters")
+        
+        return sanitized
+
+    def _validate_path_secure(self, path: str) -> tuple[bool, str]:
+        """Validate path is safe and allowed.
+        
+        Checks for:
+        - Path traversal attempts (..)
+        - Allowed base directories (/home, /tmp, /opt, /var, /workspace)
+        - Sensitive directories (/etc, /root, etc.)
+        
+        Args:
+            path: The path to validate.
+            
+        Returns:
+            Tuple of (is_valid, error_message_or_resolved_path).
+        """
+        try:
+            resolved = Path(path).expanduser().resolve()
+            resolved_str = str(resolved)
+            
+            # Check for path traversal (.. after resolution should not escape allowed dirs)
+            # We check the original path for '..' sequences
+            if '..' in path:
+                return False, "Path traversal not allowed"
+            
+            # Check allowed base directories
+            allowed_bases = ['/home', '/tmp', '/opt', '/var', '/workspace']
+            is_allowed = any(resolved_str.startswith(base) for base in allowed_bases)
+            
+            if not is_allowed:
+                return False, f"Path must be in allowed directories: {allowed_bases}"
+            
+            # Additional check for sensitive directories
+            sensitive_dirs = ['/etc', '/root', '/bin', '/sbin', '/lib', '/lib64', 
+                             '/usr/bin', '/usr/sbin', '/boot', '/sys', '/proc', '/dev']
+            if any(resolved_str.startswith(s) for s in sensitive_dirs):
+                return False, "Path cannot be in a sensitive system directory"
+            
+            return True, resolved_str
+        except (OSError, ValueError) as e:
+            return False, str(e)
+
     def list_projects(self) -> list[dict[str, Any]]:
         """Return all projects as a list of dictionaries.
         
@@ -182,15 +254,25 @@ class ProjectRegistry:
             The newly created project dictionary.
             
         Raises:
-            ValueError: If the path does not exist or is invalid.
+            ValueError: If the path does not exist, is invalid, or name is invalid.
         """
-        if not name or not name.strip():
-            raise ValueError("Project name cannot be empty")
+        # Sanitize project name to prevent XSS
+        sanitized_name = self._sanitize_name(name)
 
-        if not self._validate_path(path):
-            raise ValueError(f"Project path does not exist or is not a directory: {path}")
+        # Validate path security (prevents path traversal)
+        is_valid, result = self._validate_path_secure(path)
+        if not is_valid:
+            raise ValueError(f"Invalid project path: {result}")
+        
+        # Check if path exists and is a directory
+        if not Path(result).is_dir():
+            # Auto-create the directory if it doesn't exist
+            try:
+                Path(result).mkdir(parents=True, exist_ok=True)
+            except (OSError, PermissionError) as e:
+                raise ValueError(f"Cannot create project directory: {e}")
 
-        normalized_path = self._normalize_path(path)
+        normalized_path = result
 
         with self._data_lock:
             # Check if project with same path already exists
@@ -201,7 +283,7 @@ class ProjectRegistry:
             project_id = self._generate_id()
             project = Project(
                 id=project_id,
-                name=name.strip(),
+                name=sanitized_name,
                 path=normalized_path,
                 root=normalized_path,
                 last_accessed=datetime.now(timezone.utc).isoformat(),
@@ -224,7 +306,7 @@ class ProjectRegistry:
             Updated project dictionary or None if not found.
             
         Raises:
-            ValueError: If the new path does not exist.
+            ValueError: If the new path does not exist or is invalid.
         """
         with self._data_lock:
             project = self._projects.get(project_id)
@@ -232,18 +314,23 @@ class ProjectRegistry:
                 return None
 
             if "name" in kwargs:
-                name = kwargs["name"]
-                if not name or not name.strip():
-                    raise ValueError("Project name cannot be empty")
-                project.name = name.strip()
+                # Sanitize project name to prevent XSS
+                sanitized_name = self._sanitize_name(kwargs["name"])
+                project.name = sanitized_name
 
             if "path" in kwargs:
                 new_path = kwargs["path"]
-                if not self._validate_path(new_path):
-                    raise ValueError(f"Project path does not exist: {new_path}")
-                normalized_path = self._normalize_path(new_path)
-                project.path = normalized_path
-                project.root = normalized_path
+                # Validate path security (prevents path traversal)
+                is_valid, result = self._validate_path_secure(new_path)
+                if not is_valid:
+                    raise ValueError(f"Invalid project path: {result}")
+                
+                # Check if path exists and is a directory
+                if not Path(result).is_dir():
+                    raise ValueError(f"Project path does not exist or is not a directory: {new_path}")
+                
+                project.path = result
+                project.root = result
 
             project.last_accessed = datetime.now(timezone.utc).isoformat()
             self._save()
@@ -320,6 +407,15 @@ class ProjectRegistry:
                 return None
             project = self._projects.get(self._active_project_id)
             return project.to_dict() if project else None
+
+    def get_active_project_id(self) -> str | None:
+        """Get the currently active project ID.
+        
+        Returns:
+            Active project ID or None if no active project.
+        """
+        with self._data_lock:
+            return self._active_project_id
 
     def get_storage_path(self) -> Path:
         """Get the storage file path.

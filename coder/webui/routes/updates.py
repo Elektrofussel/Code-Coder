@@ -610,3 +610,60 @@ def check_webui_status() -> Any:
             "success": False,
             "error": str(e),
         }), 500
+
+
+@bp.route("/status", methods=["GET"])
+def get_update_status() -> Any:
+    """Get overall update status for code-coder and agents.
+    
+    Returns:
+        JSON response with update status.
+    """
+    try:
+        # Get code-coder update info
+        git_info = _get_git_remote_version()
+        
+        # Get agent versions
+        cfg = load_cfg()
+        configured_agents = cfg.get("agents", {})
+        
+        agent_updates = []
+        for name in AGENT_CATALOG:
+            version_info = _get_agent_version(name)
+            is_configured = name in configured_agents
+            
+            agent_updates.append({
+                "name": name,
+                "installed": version_info["installed"],
+                "version": version_info["version"],
+                "configured": is_configured,
+            })
+        
+        data = {
+            "code_coder": {
+                "current_version": APP_VERSION,
+                "remote_version": git_info.get("remote_version", "unknown"),
+                "update_available": git_info.get("update_available", False),
+                "commits_behind": git_info.get("commits_behind", 0),
+                "has_local_changes": git_info.get("has_local_changes", False),
+            },
+            "agents": {
+                "total": len(agent_updates),
+                "installed": sum(1 for a in agent_updates if a["installed"]),
+                "configured": sum(1 for a in agent_updates if a["configured"]),
+                "details": agent_updates,
+            },
+        }
+        
+        if "error" in git_info:
+            data["code_coder"]["error"] = git_info["error"]
+        
+        return jsonify({
+            "success": True,
+            "data": data,
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500

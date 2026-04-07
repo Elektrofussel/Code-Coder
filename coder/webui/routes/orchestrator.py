@@ -256,6 +256,85 @@ def get_status() -> Any:
     })
 
 
+@bp.route("/start", methods=["POST"])
+def start_orchestrator() -> Any:
+    """Start the orchestrator for a project.
+    
+    Query Parameters:
+        project: Project ID to run
+        
+    Request Body (optional):
+        - args: Additional arguments for coder command
+        - mode: Run mode (default: "auto")
+        
+    Returns:
+        JSON response confirming orchestrator start.
+    """
+    try:
+        global _run_state
+        
+        project_id = request.args.get("project")
+        if not project_id:
+            return jsonify({
+                "success": False,
+                "error": "Missing required parameter: project",
+            }), 400
+        
+        # Verify project exists
+        registry = get_registry()
+        project = registry.get_project(project_id)
+        if not project:
+            return jsonify({
+                "success": False,
+                "error": f"Project not found: {project_id}",
+            }), 404
+        
+        # Check if already running
+        with _run_state._lock:
+            if _run_state.process is not None and _run_state.process.poll() is None:
+                return jsonify({
+                    "success": False,
+                    "error": "Orchestrator is already running",
+                    "data": _run_state.get_status(),
+                }), 409
+        
+        # Get optional parameters
+        data = request.get_json(silent=True) or {}
+        args = data.get("args", [])
+        
+        # Reset state
+        _run_state = OrchestratorRunState(
+            status=OrchestratorStatus.RUNNING,
+            project_id=project_id,
+            project_path=project["path"],
+            start_time=time.time(),
+        )
+        _run_state.reset_stop()
+        
+        # Start the process
+        process = _run_coder_process(project["path"], args)
+        _run_state.process = process
+        
+        # Start monitoring thread
+        monitor_thread = threading.Thread(
+            target=_monitor_process,
+            args=(process, project_id),
+            daemon=True,
+        )
+        monitor_thread.start()
+        
+        return jsonify({
+            "success": True,
+            "message": f"Orchestrator started for project {project_id}",
+            "data": _run_state.get_status(),
+        }), 201
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
+
+
 @bp.route("/run", methods=["POST"])
 def start_run() -> Any:
     """Start orchestrator run for a project.

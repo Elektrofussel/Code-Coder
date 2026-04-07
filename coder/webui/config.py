@@ -25,3 +25,8 @@ ACCESS_LOG = os.getenv("CODER_WEBUI_ACCESS_LOG", "true").lower() in ("true", "1"
 
 # SSE Configuration
 SSE_KEEPALIVE_INTERVAL = int(os.getenv("CODER_WEBUI_SSE_KEEPALIVE", "30"))
+
+# API Authentication
+API_KEY = os.environ.get("CODER_API_KEY", "")
+# If empty, API is open (development mode)
+# If set, all API endpoints require the key

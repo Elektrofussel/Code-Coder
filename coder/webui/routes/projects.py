@@ -1,5 +1,6 @@
 """Projects API routes for Code-Coder WebUI."""
 
+import re
 from typing import Any
 
 from flask import Blueprint, jsonify, request
@@ -9,19 +10,102 @@ from ..services.project_registry import get_registry
 bp = Blueprint("projects", __name__, url_prefix="/api/projects")
 
 
+def _validate_project_name_input(name: str) -> tuple[bool, str]:
+    """Validate project name input before passing to registry.
+    
+    Args:
+        name: The project name to validate.
+        
+    Returns:
+        Tuple of (is_valid, error_message).
+    """
+    if not name or not isinstance(name, str):
+        return False, "Project name is required"
+    
+    if not name.strip():
+        return False, "Project name cannot be empty"
+    
+    # Check for HTML tags
+    if re.search(r'<[^>]+>', name):
+        return False, "Project name cannot contain HTML tags"
+    
+    # Check for allowed characters (letters, numbers, spaces, hyphens, underscores)
+    if re.search(r'[^\w\s\-_]', name):
+        return False, "Project name can only contain letters, numbers, spaces, hyphens, and underscores"
+    
+    if len(name) > 100:
+        return False, "Project name cannot exceed 100 characters"
+    
+    return True, ""
+
+
+def _validate_project_path_input(path: str) -> tuple[bool, str]:
+    """Validate project path input before passing to registry.
+    
+    Args:
+        path: The project path to validate.
+        
+    Returns:
+        Tuple of (is_valid, error_message).
+    """
+    if not path or not isinstance(path, str):
+        return False, "Project path is required"
+    
+    # Check for path traversal
+    if '..' in path:
+        return False, "Path traversal not allowed"
+    
+    # Check allowed base directories
+    allowed_bases = ['/home', '/tmp', '/opt', '/var', '/workspace']
+    if not any(path.startswith(base) for base in allowed_bases):
+        return False, f"Path must be in allowed directories: {allowed_bases}"
+    
+    return True, ""
+
+
 @bp.route("", methods=["GET"])
 def list_projects() -> Any:
-    """List all projects.
+    """List all projects with pagination.
+    
+    Query Parameters:
+        page: Page number (default: 1)
+        per_page: Items per page (default: 20, max: 100)
     
     Returns:
-        JSON response with projects list and active project ID.
+        JSON response with projects list, active project ID, and pagination info.
     """
     registry = get_registry()
-    data = registry.list_projects_with_active()
+    
+    # Pagination parameters
+    page = request.args.get('page', 1, type=int)
+    per_page = request.args.get('per_page', 20, type=int)
+    
+    # Validate pagination
+    if page < 1:
+        page = 1
+    if per_page < 1 or per_page > 100:
+        per_page = 20
+    
+    all_projects = registry.list_projects()
+    total = len(all_projects)
+    
+    # Slice for pagination
+    start = (page - 1) * per_page
+    end = start + per_page
+    projects = all_projects[start:end]
     
     return jsonify({
         "success": True,
-        "data": data,
+        "data": {
+            "projects": projects,
+            "activeProjectId": registry.get_active_project_id(),
+            "pagination": {
+                "page": page,
+                "per_page": per_page,
+                "total": total,
+                "pages": (total + per_page - 1) // per_page
+            }
+        },
     })
 
 
@@ -77,16 +161,20 @@ def create_project() -> Any:
     name = data["name"]
     path = data["path"]
     
-    if not name or not isinstance(name, str):
+    # Validate project name input
+    is_valid, error_msg = _validate_project_name_input(name)
+    if not is_valid:
         return jsonify({
             "success": False,
-            "error": "Invalid project name",
+            "error": error_msg,
         }), 400
     
-    if not path or not isinstance(path, str):
+    # Validate project path input
+    is_valid, error_msg = _validate_project_path_input(path)
+    if not is_valid:
         return jsonify({
             "success": False,
-            "error": "Invalid project path",
+            "error": error_msg,
         }), 400
     
     try:
@@ -165,18 +253,22 @@ def update_project(project_id: str) -> Any:
     updates: dict[str, Any] = {}
     
     if "name" in data:
-        if not data["name"] or not isinstance(data["name"], str):
+        # Validate project name input
+        is_valid, error_msg = _validate_project_name_input(data["name"])
+        if not is_valid:
             return jsonify({
                 "success": False,
-                "error": "Invalid project name",
+                "error": error_msg,
             }), 400
         updates["name"] = data["name"]
     
     if "path" in data:
-        if not data["path"] or not isinstance(data["path"], str):
+        # Validate project path input
+        is_valid, error_msg = _validate_project_path_input(data["path"])
+        if not is_valid:
             return jsonify({
                 "success": False,
-                "error": "Invalid project path",
+                "error": error_msg,
             }), 400
         updates["path"] = data["path"]
     
@@ -253,6 +345,47 @@ def switch_project(project_id: str) -> Any:
     return jsonify({
         "success": True,
         "message": f"Switched to project {project_id}",
+        "data": {"activeProjectId": project_id},
+    })
+
+
+@bp.route("/activate", methods=["POST"])
+def activate_project() -> Any:
+    """Activate a project by ID (POST method for frontend compatibility).
+    
+    Request Body:
+        - projectId: The project ID to activate
+        
+    Returns:
+        JSON response confirming activation.
+    """
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json()
+    project_id = data.get("projectId")
+    
+    if not project_id:
+        return jsonify({
+            "success": False,
+            "error": "Missing required field: projectId",
+        }), 400
+    
+    registry = get_registry()
+    switched = registry.set_active_project(project_id)
+    
+    if not switched:
+        return jsonify({
+            "success": False,
+            "error": f"Project not found: {project_id}",
+        }), 404
+    
+    return jsonify({
+        "success": True,
+        "message": f"Activated project {project_id}",
         "data": {"activeProjectId": project_id},
     })
 
@@ -366,10 +499,12 @@ def clone_project() -> Any:
     url = data.get("url", "").strip()
     path = data.get("path", "").strip()
     
-    if not name:
+    # Validate project name input
+    is_valid, error_msg = _validate_project_name_input(name)
+    if not is_valid:
         return jsonify({
             "success": False,
-            "error": "Project name is required"
+            "error": error_msg,
         }), 400
     
     if not url:
@@ -382,6 +517,14 @@ def clone_project() -> Any:
         return jsonify({
             "success": False,
             "error": "Local path is required"
+        }), 400
+    
+    # Validate project path input
+    is_valid, error_msg = _validate_project_path_input(path)
+    if not is_valid:
+        return jsonify({
+            "success": False,
+            "error": error_msg,
         }), 400
     
     # Validate URL (basic check for git URLs)

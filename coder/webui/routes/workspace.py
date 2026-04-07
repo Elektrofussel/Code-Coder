@@ -849,3 +849,170 @@ def create_item_root() -> Any:
             "success": False,
             "error": f"Failed to create {item_type}: {e}",
         }), 500
+
+
+@bp.route("/tree", methods=["GET"])
+def get_workspace_tree() -> Any:
+    """Get file tree for the active project.
+    
+    Query Parameters:
+        project: Project ID (optional, uses active project if not provided).
+        depth: Maximum depth to traverse (default: 10).
+        
+    Returns:
+        JSON response with file tree.
+    """
+    try:
+        project_id = request.args.get("project")
+        project_path = get_project_path(project_id)
+        
+        if project_path is None:
+            return jsonify({
+                "success": False,
+                "error": "Project not found or no active project",
+            }), 404
+        
+        max_depth = request.args.get("depth", 10, type=int)
+        
+        def build_tree(path: Path, current_depth: int = 0) -> dict[str, Any]:
+            """Recursively build file tree."""
+            info = {
+                "name": path.name or "/",
+                "path": str(path.relative_to(project_path)) if path != project_path else "/",
+                "type": "directory" if path.is_dir() else "file",
+            }
+            
+            if path.is_file():
+                stat = path.stat()
+                info["size"] = stat.st_size
+                mime_type, _ = mimetypes.guess_type(str(path))
+                info["mime_type"] = mime_type or "application/octet-stream"
+            elif path.is_dir() and current_depth < max_depth:
+                info["children"] = []
+                try:
+                    for item in sorted(path.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+                        # Skip hidden files and directories
+                        if item.name.startswith("."):
+                            continue
+                        if not is_path_within_sandbox(item, project_path):
+                            continue
+                        try:
+                            child = build_tree(item, current_depth + 1)
+                            info["children"].append(child)
+                        except (OSError, PermissionError):
+                            continue
+                except (OSError, PermissionError):
+                    pass
+            
+            return info
+        
+        tree = build_tree(project_path)
+        
+        return jsonify({
+            "success": True,
+            "data": tree,
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
+
+
+@bp.route("/stats", methods=["GET"])
+def get_workspace_stats() -> Any:
+    """Get workspace statistics (files, size) for the active project.
+    
+    Query Parameters:
+        project: Project ID (optional, uses active project if not provided).
+        
+    Returns:
+        JSON response with workspace statistics.
+    """
+    try:
+        project_id = request.args.get("project")
+        project_path = get_project_path(project_id)
+        
+        if project_path is None:
+            return jsonify({
+                "success": False,
+                "error": "Project not found or no active project",
+            }), 404
+        
+        file_count = 0
+        dir_count = 0
+        total_size = 0
+        file_types: dict[str, int] = {}
+        largest_files: list[dict[str, Any]] = []
+        
+        def scan_directory(path: Path) -> None:
+            nonlocal file_count, dir_count, total_size
+            
+            try:
+                for item in path.iterdir():
+                    # Skip hidden files and directories
+                    if item.name.startswith("."):
+                        continue
+                    if not is_path_within_sandbox(item, project_path):
+                        continue
+                    
+                    if item.is_file():
+                        file_count += 1
+                        try:
+                            stat = item.stat()
+                            size = stat.st_size
+                            total_size += size
+                            
+                            # Track file types
+                            ext = item.suffix.lower() or "(no extension)"
+                            file_types[ext] = file_types.get(ext, 0) + 1
+                            
+                            # Track largest files
+                            largest_files.append({
+                                "name": item.name,
+                                "path": str(item.relative_to(project_path)),
+                                "size": size,
+                            })
+                        except (OSError, IOError):
+                            continue
+                    elif item.is_dir():
+                        dir_count += 1
+                        scan_directory(item)
+            except (OSError, PermissionError):
+                pass
+        
+        scan_directory(project_path)
+        
+        # Sort largest files by size (descending) and take top 10
+        largest_files.sort(key=lambda x: x["size"], reverse=True)
+        largest_files = largest_files[:10]
+        
+        # Sort file types by count (descending)
+        sorted_file_types = dict(sorted(file_types.items(), key=lambda x: x[1], reverse=True)[:20])
+        
+        return jsonify({
+            "success": True,
+            "data": {
+                "files": file_count,
+                "directories": dir_count,
+                "total_items": file_count + dir_count,
+                "total_size": total_size,
+                "total_size_human": _format_size(total_size),
+                "file_types": sorted_file_types,
+                "largest_files": largest_files,
+            },
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
+
+
+def _format_size(size_bytes: int) -> str:
+    """Format byte size to human readable string."""
+    for unit in ["B", "KB", "MB", "GB", "TB"]:
+        if size_bytes < 1024:
+            return f"{size_bytes:.1f} {unit}"
+        size_bytes /= 1024
+    return f"{size_bytes:.1f} PB"

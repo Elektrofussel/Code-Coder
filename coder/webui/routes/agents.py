@@ -137,13 +137,27 @@ def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = 
 
 @bp.route("", methods=["GET"])
 def list_agents() -> Any:
-    """List all configured and available agents.
+    """List all configured and available agents with pagination.
+    
+    Query Parameters:
+        page: Page number (default: 1)
+        per_page: Items per page (default: 20, max: 100)
     
     Returns:
-        JSON response with agents list.
+        JSON response with agents list and pagination info.
     """
     cfg = load_cfg()
     configured_agents = cfg.get('agents', {})
+    
+    # Pagination parameters
+    page = request.args.get('page', 1, type=int)
+    per_page = request.args.get('per_page', 20, type=int)
+    
+    # Validate pagination
+    if page < 1:
+        page = 1
+    if per_page < 1 or per_page > 100:
+        per_page = 20
     
     agents = []
     
@@ -163,12 +177,25 @@ def list_agents() -> Any:
             agent_info["configured"] = False
             agents.append(agent_info)
     
+    total = len(agents)
+    
+    # Slice for pagination
+    start = (page - 1) * per_page
+    end = start + per_page
+    paginated_agents = agents[start:end]
+    
     return jsonify({
         "success": True,
         "data": {
-            "agents": agents,
-            "total": len(agents),
+            "agents": paginated_agents,
+            "total": total,
             "configured": sum(1 for a in agents if a["configured"]),
+            "pagination": {
+                "page": page,
+                "per_page": per_page,
+                "total": total,
+                "pages": (total + per_page - 1) // per_page
+            }
         },
     })
 
@@ -541,3 +568,51 @@ def list_catalog() -> Any:
         "success": True,
         "data": catalog,
     })
+
+
+@bp.route("/status", methods=["GET"])
+def get_agents_status() -> Any:
+    """Get status of all agents.
+    
+    Returns:
+        JSON response with status for all agents.
+    """
+    try:
+        cfg = load_cfg()
+        configured_agents = cfg.get('agents', {})
+        
+        agent_statuses = {}
+        
+        # Get status for all agents in catalog
+        for name in AGENT_CATALOG:
+            agent_config = configured_agents.get(name, {})
+            status = _get_agent_status(name, agent_config)
+            agent_statuses[name] = {
+                "name": name,
+                "configured": name in configured_agents,
+                "status": status,
+            }
+        
+        # Also include configured agents that might not be in catalog
+        for name, agent_config in configured_agents.items():
+            if name not in AGENT_CATALOG:
+                status = _get_agent_status(name, agent_config)
+                agent_statuses[name] = {
+                    "name": name,
+                    "configured": True,
+                    "status": status,
+                }
+        
+        return jsonify({
+            "success": True,
+            "data": {
+                "agents": agent_statuses,
+                "total": len(agent_statuses),
+                "ready": sum(1 for a in agent_statuses.values() if a["status"].get("ready", False)),
+            },
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500

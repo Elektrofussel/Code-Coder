@@ -479,3 +479,142 @@ def get_chat_status() -> Any:
             "isGenerating": session._is_generating,
         },
     })
+
+
+@bp.route("/history", methods=["GET"])
+def get_history() -> Any:
+    """Get chat history for a project.
+    
+    Query Parameters:
+        project: Project ID
+        limit: (optional) Maximum number of messages (default: 50)
+        
+    Returns:
+        JSON response with chat messages.
+    """
+    try:
+        project_id = request.args.get("project")
+        limit = request.args.get("limit", 50, type=int)
+        
+        if not project_id:
+            return jsonify({
+                "success": False,
+                "error": "Missing required parameter: project",
+            }), 400
+        
+        # Verify project exists
+        registry = get_registry()
+        project = registry.get_project(project_id)
+        if not project:
+            return jsonify({
+                "success": False,
+                "error": f"Project not found: {project_id}",
+            }), 404
+        
+        # Get or create session
+        session = _get_chat_session(project_id)
+        
+        # Load history from registry if session is empty
+        if not session.messages:
+            history = _load_chat_history_from_registry(project_id)
+            if history:
+                with session._lock:
+                    session.messages = history
+        
+        return jsonify({
+            "success": True,
+            "data": {
+                "messages": session.get_messages(limit),
+                "projectId": project_id,
+            },
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
+
+
+@bp.route("/send", methods=["POST"])
+def send_message_api() -> Any:
+    """Send a message to Boss (alias for /message endpoint).
+    
+    Query Parameters:
+        project: Project ID
+        
+    Request Body:
+        - message: The message content
+        - context: (optional) Additional context
+        
+    Returns:
+        JSON response with the Boss's reply.
+    """
+    try:
+        project_id = request.args.get("project")
+        
+        if not project_id:
+            return jsonify({
+                "success": False,
+                "error": "Missing required parameter: project",
+            }), 400
+        
+        # Get request body
+        if not request.is_json:
+            return jsonify({
+                "success": False,
+                "error": "Content-Type must be application/json",
+            }), 400
+        
+        data = request.get_json()
+        message = data.get("message", "").strip()
+        
+        if not message:
+            return jsonify({
+                "success": False,
+                "error": "Message cannot be empty",
+            }), 400
+        
+        # Verify project exists
+        registry = get_registry()
+        project = registry.get_project(project_id)
+        if not project:
+            return jsonify({
+                "success": False,
+                "error": f"Project not found: {project_id}",
+            }), 404
+        
+        # Get session
+        session = _get_chat_session(project_id)
+        
+        # Add user message
+        user_msg = session.add_message("user", message)
+        _save_chat_message(project_id, "user", message)
+        
+        # Generate response
+        response_chunks = []
+        for chunk in _get_boss_response(project_id, message, session):
+            response_chunks.append(chunk)
+        
+        response_text = "".join(response_chunks)
+        
+        # Add assistant message
+        assistant_msg = session.add_message("assistant", response_text)
+        _save_chat_message(project_id, "assistant", response_text)
+        
+        return jsonify({
+            "success": True,
+            "data": {
+                "message": {
+                    "id": assistant_msg.id,
+                    "timestamp": assistant_msg.timestamp,
+                    "role": "assistant",
+                    "content": response_text,
+                },
+                "projectId": project_id,
+            },
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
