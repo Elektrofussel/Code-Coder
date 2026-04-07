@@ -98,7 +98,7 @@ class APIClient {
      */
     async updateProject(projectId, updates) {
         return this.fetch(`/projects/${projectId}`, {
-            method: 'PATCH',
+            method: 'PUT',
             body: updates,
         });
     }
@@ -116,7 +116,7 @@ class APIClient {
      * Set active project
      */
     async setActiveProject(projectId) {
-        return this.fetch(`/projects/${projectId}/activate`, {
+        return this.fetch(`/projects/${projectId}/switch`, {
             method: 'POST',
         });
     }
@@ -392,10 +392,10 @@ class APIClient {
     /**
      * Create new branch
      */
-    async createBranch(branchName, from = null) {
+    async createBranch(branchName, from = null, checkout = false) {
         return this.fetch('/git/branch', {
             method: 'POST',
-            body: { name: branchName, from },
+            body: { name: branchName, from, checkout },
         });
     }
 
@@ -507,7 +507,7 @@ class APIClient {
      * Resume orchestrator run
      */
     async resumeOrchestrator(projectId) {
-        return this.fetch(`/api/orchestrator/resume?project=${projectId}`, {
+        return this.fetch(`/orchestrator/resume?project=${projectId}`, {
             method: 'POST',
         });
     }

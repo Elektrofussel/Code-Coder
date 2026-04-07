@@ -369,4 +369,9 @@ def main(host: str = None, port: int = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description="Code-Coder WebUI Server")
+    parser.add_argument("--host", default=None, help="Bind host")
+    parser.add_argument("--port", type=int, default=None, help="Bind port")
+    args = parser.parse_args()
+    main(host=args.host, port=args.port)
