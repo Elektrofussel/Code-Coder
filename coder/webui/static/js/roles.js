@@ -357,9 +357,14 @@ class RolesView {
         const role = this.roles.find(r => r.name === roleName);
         if (!role || !role.assigned_agent) return;
 
-        if (!confirm(`Are you sure you want to unassign '${role.assigned_agent}' from the ${role.label} role?`)) {
-            return;
-        }
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm(`Are you sure you want to unassign '${role.assigned_agent}' from the ${role.label} role?`, {
+                title: 'Unassign Agent',
+                confirmText: 'Unassign',
+                isDanger: false,
+              })
+            : confirm(`Are you sure you want to unassign '${role.assigned_agent}' from the ${role.label} role?`);
+        if (!confirmed) return;
 
         try {
             const response = await fetch(`/api/roles/${roleName}`, {

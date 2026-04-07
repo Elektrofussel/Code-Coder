@@ -485,7 +485,14 @@ class BossChatManager {
     async clearChat() {
         if (!this.currentProject) return;
 
-        if (!confirm('Clear all chat history?')) return;
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm('Are you sure you want to clear all chat history?', {
+                title: 'Clear Chat History',
+                confirmText: 'Clear',
+                isDanger: true,
+              })
+            : confirm('Clear all chat history?');
+        if (!confirmed) return;
 
         try {
             const response = await fetch(`/api/boss-chat/clear?project=${this.currentProject}`, {

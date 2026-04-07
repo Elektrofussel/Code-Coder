@@ -544,9 +544,14 @@ class AgentsView {
         const agent = this.agents.find(a => a.name === agentName);
         if (!agent || !agent.configured) return;
 
-        if (!confirm(`Are you sure you want to remove the configuration for '${agentName}'?`)) {
-            return;
-        }
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm(`Are you sure you want to remove the configuration for '${agentName}'?`, {
+                title: 'Remove Agent Configuration',
+                confirmText: 'Remove',
+                isDanger: true,
+              })
+            : confirm(`Are you sure you want to remove the configuration for '${agentName}'?`);
+        if (!confirmed) return;
 
         try {
             const response = await fetch(`/api/agents/${agentName}`, {

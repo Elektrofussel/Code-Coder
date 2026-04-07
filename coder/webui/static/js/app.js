@@ -965,6 +965,71 @@ class Router {
         });
         // Apply active state for current locale
         if (window.I18n) I18n.setLocale(I18n.locale);
+
+        // Load saved settings from localStorage
+        const saved = this._loadSettingsFromStorage();
+        this._applySettingsToUI(saved);
+
+        // Auto-save on every change
+        document.querySelectorAll('.settings-section input, .settings-section select').forEach(el => {
+            el.addEventListener('change', () => this._saveSettingsToStorage());
+        });
+    }
+
+    _settingsFieldMap() {
+        return [
+            { id: 'setting-autosave',          key: 'autoSave',        type: 'bool',   def: true },
+            { id: 'setting-autorefresh',        key: 'autoRefresh',     type: 'bool',   def: true },
+            { id: 'setting-refresh-interval',   key: 'refreshInterval', type: 'int',    def: 30 },
+            { id: 'setting-notifications',      key: 'notifications',   type: 'bool',   def: false },
+            { id: 'setting-theme',              key: 'theme',           type: 'string', def: 'dark' },
+            { id: 'setting-sidebar-collapsed',  key: 'sidebarCollapsed',type: 'bool',   def: false },
+            { id: 'setting-animations',         key: 'animations',      type: 'bool',   def: true },
+            { id: 'setting-compact',            key: 'compact',         type: 'bool',   def: false },
+            { id: 'setting-api-url',            key: 'apiUrl',          type: 'string', def: '/api' },
+            { id: 'setting-api-timeout',        key: 'apiTimeout',      type: 'int',    def: 30000 },
+            { id: 'setting-max-agents',         key: 'maxAgents',       type: 'int',    def: 5 },
+            { id: 'setting-agent-timeout',      key: 'agentTimeout',    type: 'int',    def: 300 },
+            { id: 'setting-retry-on-error',     key: 'retryOnError',    type: 'bool',   def: true },
+        ];
+    }
+
+    _loadSettingsFromStorage() {
+        try {
+            const raw = localStorage.getItem('cc-settings');
+            return raw ? JSON.parse(raw) : {};
+        } catch { return {}; }
+    }
+
+    _applySettingsToUI(settings) {
+        this._settingsFieldMap().forEach(({ id, key, type, def }) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            const val = settings[key] !== undefined ? settings[key] : def;
+            if (type === 'bool') {
+                el.checked = Boolean(val);
+            } else {
+                el.value = val;
+            }
+        });
+    }
+
+    _saveSettingsToStorage() {
+        const settings = {};
+        this._settingsFieldMap().forEach(({ id, key, type }) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            settings[key] = type === 'bool' ? el.checked
+                          : type === 'int'  ? parseInt(el.value, 10)
+                          : el.value;
+        });
+        try {
+            localStorage.setItem('cc-settings', JSON.stringify(settings));
+            // Apply theme immediately
+            if (settings.theme) document.documentElement.setAttribute('data-theme', settings.theme);
+            if (settings.compact !== undefined) document.body.classList.toggle('compact-mode', settings.compact);
+            Toasts?.success('Settings saved', { duration: 1500 });
+        } catch { /* ignore */ }
     }
 
     async loadAgents() {
@@ -1089,34 +1154,34 @@ class UIHandlers {
             });
         });
 
-        // Dashboard tabs
-        document.querySelectorAll('.dashboard-tab').forEach(tab => {
-            tab.addEventListener('click', (e) => {
-                const target = e.currentTarget;
-                const tabId = target.dataset.tab;
-
-                // Update tabs
-                document.querySelectorAll('.dashboard-tab').forEach(t => {
-                    t.classList.remove('active');
-                    t.setAttribute('aria-selected', 'false');
-                    t.setAttribute('tabindex', '-1');
+        // Dashboard tabs — scoped to dashboard view (DashboardView also handles this,
+        // but we keep a lightweight fallback here scoped to #view-dashboard)
+        const dashView = document.getElementById('view-dashboard');
+        if (dashView) {
+            dashView.querySelectorAll('.dashboard-tab').forEach(tab => {
+                tab.addEventListener('click', (e) => {
+                    const target = e.currentTarget;
+                    const tabId = target.dataset.tab;
+                    dashView.querySelectorAll('.dashboard-tab').forEach(t => {
+                        t.classList.remove('active');
+                        t.setAttribute('aria-selected', 'false');
+                        t.setAttribute('tabindex', '-1');
+                    });
+                    target.classList.add('active');
+                    target.setAttribute('aria-selected', 'true');
+                    target.setAttribute('tabindex', '0');
+                    dashView.querySelectorAll('.dashboard-panel').forEach(panel => {
+                        panel.classList.remove('active');
+                        panel.hidden = true;
+                    });
+                    const panel = dashView.querySelector(`.dashboard-panel[data-panel="${tabId}"]`);
+                    if (panel) {
+                        panel.classList.add('active');
+                        panel.hidden = false;
+                    }
                 });
-                target.classList.add('active');
-                target.setAttribute('aria-selected', 'true');
-                target.setAttribute('tabindex', '0');
-
-                // Update panels
-                document.querySelectorAll('.dashboard-panel').forEach(panel => {
-                    panel.classList.remove('active');
-                    panel.hidden = true;
-                });
-                const panel = document.querySelector(`.dashboard-panel[data-panel="${tabId}"]`);
-                if (panel) {
-                    panel.classList.add('active');
-                    panel.hidden = false;
-                }
             });
-        });
+        }
 
         // Chat input
         const chatInput = document.getElementById('boss-chat-input');
