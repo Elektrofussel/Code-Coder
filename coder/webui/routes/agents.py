@@ -595,7 +595,9 @@ def get_agents_status() -> Any:
         
         # Also include configured agents that might not be in catalog
         for name, agent_config in configured_agents.items():
-            if name not in AGENT_CATALOG:
+            if not name or name not in AGENT_CATALOG:
+                if not name:
+                    continue  # Skip empty-named agents (corrupted config)
                 status = _get_agent_status(name, agent_config)
                 agent_statuses[name] = {
                     "name": name,
