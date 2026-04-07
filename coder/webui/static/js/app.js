@@ -159,6 +159,8 @@ class LoadingOverlay {
         this.overlay = document.getElementById('loading-overlay');
         this.textElement = document.getElementById('loading-text');
         this.loadingStack = [];
+        // Sync initial state - hide overlay if stack is empty
+        this.updateOverlay();
     }
 
     /**
@@ -1453,15 +1455,15 @@ let Tooltips;
 let connectionManager;
 
 function initApp() {
-    // Initialize i18n first so translations apply before rendering
-    if (window.I18n) I18n.init();
-
-    // Initialize utility classes
+    // Initialize utility classes first (Loading must be first to hide the overlay)
     Toasts = new ToastNotificationSystem();
     Loading = new LoadingOverlay();
     ConfirmDialog = new ConfirmationDialog();
     KeyboardShortcuts = new KeyboardShortcutsManager();
     Tooltips = new TooltipManager();
+    
+    // Initialize i18n after Loading is ready
+    if (window.I18n) I18n.init();
 
     // Initialize API client
     const apiBaseUrl = localStorage.getItem('api-base-url') || '/api';

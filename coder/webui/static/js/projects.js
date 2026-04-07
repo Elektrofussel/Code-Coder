@@ -451,68 +451,11 @@ class ProjectsView {
     }
 
     // ============================================
-    // Utilities
-    // ============================================
-
-    formatDate(dateValue) {
-        if (!dateValue) return 'Never';
-        
-        const date = new Date(dateValue);
-        const now = new Date();
-        const diffMs = now - date;
-        const diffSecs = Math.floor(diffMs / 1000);
-        const diffMins = Math.floor(diffSecs / 60);
-        const diffHours = Math.floor(diffMins / 60);
-        const diffDays = Math.floor(diffHours / 24);
-
-        if (diffSecs < 60) return 'Just now';
-        if (diffMins < 60) return `${diffMins}m ago`;
-        if (diffHours < 24) return `${diffHours}h ago`;
-        if (diffDays < 7) return `${diffDays}d ago`;
-        
-        return date.toLocaleDateString('en-US', { 
-            month: 'short', 
-            day: 'numeric', 
-            year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined
-        });
-    }
-
-    escapeHtml(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    truncatePath(path, maxLength) {
-        if (!path || path.length <= maxLength) return path;
-        return '...' + path.slice(-(maxLength - 3));
-    }
-
-    /**
-     * Get the currently active project
-     */
-    getActiveProject() {
-        return this.projects.find(p => p.id === this.activeProjectId) || null;
-    }
-}
-
-// Global instance for access from inline handlers
-let ProjectsViewInstance = null;
-
-// Initialize on DOMContentLoaded if not already done by app.js
-document.addEventListener('DOMContentLoaded', () => {
-    if (!ProjectsViewInstance) {
-        ProjectsViewInstance = new ProjectsView();
-    }
-});
-
-    // ============================================
     // Git Clone Support
     // ============================================
     
     showCloneProjectModal() {
-        // Erstelle Clone-Modal wenn nicht vorhanden
+        // Create Clone-Modal if not exists
         if (!this.cloneModal) {
             this.createCloneModal();
         }
@@ -628,3 +571,60 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
     }
+
+    // ============================================
+    // Utilities
+    // ============================================
+
+    formatDate(dateValue) {
+        if (!dateValue) return 'Never';
+        
+        const date = new Date(dateValue);
+        const now = new Date();
+        const diffMs = now - date;
+        const diffSecs = Math.floor(diffMs / 1000);
+        const diffMins = Math.floor(diffSecs / 60);
+        const diffHours = Math.floor(diffMins / 60);
+        const diffDays = Math.floor(diffHours / 24);
+
+        if (diffSecs < 60) return 'Just now';
+        if (diffMins < 60) return `${diffMins}m ago`;
+        if (diffHours < 24) return `${diffHours}h ago`;
+        if (diffDays < 7) return `${diffDays}d ago`;
+        
+        return date.toLocaleDateString('en-US', { 
+            month: 'short', 
+            day: 'numeric', 
+            year: date.getFullYear() !== now.getFullYear() ? 'numeric' : undefined
+        });
+    }
+
+    escapeHtml(text) {
+        if (!text) return '';
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    truncatePath(path, maxLength) {
+        if (!path || path.length <= maxLength) return path;
+        return '...' + path.slice(-(maxLength - 3));
+    }
+
+    /**
+     * Get the currently active project
+     */
+    getActiveProject() {
+        return this.projects.find(p => p.id === this.activeProjectId) || null;
+    }
+}
+
+// Global instance for access from inline handlers
+let ProjectsViewInstance = null;
+
+// Initialize on DOMContentLoaded if not already done by app.js
+document.addEventListener('DOMContentLoaded', () => {
+    if (!ProjectsViewInstance) {
+        ProjectsViewInstance = new ProjectsView();
+    }
+});
