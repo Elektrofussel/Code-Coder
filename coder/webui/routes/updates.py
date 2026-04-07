@@ -7,6 +7,7 @@ agents, and the WebUI itself.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Generator
@@ -320,7 +321,7 @@ def _install_generator(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                env={**dict(subprocess.os.environ), **env_vars},
+                env={**os.environ, **env_vars},
             )
             
             output_lines = []

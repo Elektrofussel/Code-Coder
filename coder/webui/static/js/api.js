@@ -887,7 +887,7 @@ class SSEManager {
      */
     connectBossChatStream(onMessage, onError = null) {
         return this.connect(
-            '/boss/chat/stream',
+            '/api/boss-chat/stream',
             onMessage,
             onError
         );
@@ -898,7 +898,7 @@ class SSEManager {
      */
     connectNotifications(onMessage, onError = null) {
         return this.connect(
-            '/notifications',
+            '/api/notifications',
             onMessage,
             onError
         );

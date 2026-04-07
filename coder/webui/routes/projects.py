@@ -1,6 +1,7 @@
 """Projects API routes for Code-Coder WebUI."""
 
 import re
+from pathlib import Path
 from typing import Any
 
 from flask import Blueprint, jsonify, request

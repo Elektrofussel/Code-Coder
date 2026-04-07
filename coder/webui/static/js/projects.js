@@ -80,9 +80,10 @@ class ProjectsView {
 
     async loadProjects() {
         try {
-            this.projects = await AppState.api.getProjects();
+            const result = await AppState.api.getProjects();
+            this.projects = result?.data?.projects || result?.projects || (Array.isArray(result) ? result : []);
             const activeProject = await AppState.api.getActiveProject().catch(() => null);
-            this.activeProjectId = activeProject?.id || null;
+            this.activeProjectId = activeProject?.data?.id || activeProject?.id || null;
             
             // Update AppState
             AppState.currentProject = this.activeProjectId;

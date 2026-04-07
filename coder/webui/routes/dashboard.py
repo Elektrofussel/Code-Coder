@@ -563,3 +563,18 @@ def get_system_logs_json() -> Any:
             "success": False,
             "error": str(e),
         }), 500
+
+
+@bp.route("/notifications", methods=["GET"])
+def notifications_stream() -> Any:
+    """SSE stream for system notifications (heartbeat only for now).
+    
+    Returns:
+        Server-Sent Events stream with heartbeats.
+    """
+    def generate() -> Generator[str, None, None]:
+        while True:
+            yield json.dumps({"type": "heartbeat", "timestamp": datetime.now(timezone.utc).isoformat()})
+            time.sleep(30)
+
+    return sse_stream(generate())

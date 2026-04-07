@@ -67,7 +67,11 @@ def is_path_within_sandbox(full_path: Path, project_path: Path) -> bool:
     try:
         full_path = full_path.resolve()
         project_path = project_path.resolve()
-        return str(full_path).startswith(str(project_path))
+        try:
+            full_path.relative_to(project_path)
+            return True
+        except ValueError:
+            return False
     except (OSError, ValueError):
         return False
 

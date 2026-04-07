@@ -849,16 +849,19 @@ class Router {
     
     async loadDashboard() {
         try {
-            const [projects, agents, gitStatus] = await Promise.all([
-                AppState.api.getProjects().catch(() => []),
-                AppState.api.getAgents().catch(() => []),
+            const [projectsResp, agentsResp, gitStatus] = await Promise.all([
+                AppState.api.getProjects().catch(() => null),
+                AppState.api.getAgents().catch(() => null),
                 AppState.api.getGitStatus().catch(() => null),
             ]);
 
+            const projects = projectsResp?.data?.projects || (Array.isArray(projectsResp) ? projectsResp : []);
+            const agentsList = agentsResp?.data?.agents ? Object.values(agentsResp.data.agents) : (Array.isArray(agentsResp) ? agentsResp : []);
+
             // Remove skeleton states and update with real data
             document.getElementById('stat-projects').textContent = projects.length || 0;
-            document.getElementById('stat-agents').textContent = 
-                agents.filter(a => a.status === 'running').length || 0;
+            document.getElementById('stat-agents').textContent =
+                agentsList.filter(a => a.status?.ready === true).length || 0;
             document.getElementById('stat-tasks').textContent = '-';
             document.getElementById('stat-git').textContent = 
                 gitStatus?.modified?.length || 0;
