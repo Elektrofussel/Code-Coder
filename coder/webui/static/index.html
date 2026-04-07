@@ -6,6 +6,7 @@
     <title>Code-Coder WebUI</title>
     <link rel="stylesheet" href="css/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
 <body>
     <div id="app">
@@ -94,7 +95,7 @@
                     <span class="status-dot" aria-hidden="true"></span>
                     <span class="status-text">Connected</span>
                 </div>
-                <div class="version">v0.1.0</div>
+                <div class="version" id="app-version">v…</div>
             </div>
         </aside>
 
@@ -197,7 +198,7 @@
                                         <h3>Agents</h3>
                                     </div>
                                     <div class="card-body">
-                                        <div class="stat-value" id="stat-agents">-</div>
+                                        <div class="stat-value">-</div>
                                         <div class="stat-label">Running Agents</div>
                                     </div>
                                 </div>
@@ -895,20 +896,20 @@
                     </div>
                     
                     <!-- Updates Tabs -->
-                    <div class="dashboard-tabs" role="tablist" aria-label="Updates Tabs">
-                        <button class="dashboard-tab active" data-tab="codecoder" role="tab" aria-selected="true" tabindex="0">
+                    <div class="dashboard-tabs" role="tablist" aria-label="Updates Tabs" id="updates-tabs">
+                        <button class="updates-tab active" data-tab="codecoder" role="tab" aria-selected="true" tabindex="0">
                             <i class="fas fa-code" aria-hidden="true"></i> Code-Coder
                         </button>
-                        <button class="dashboard-tab" data-tab="agents" role="tab" aria-selected="false" tabindex="-1">
+                        <button class="updates-tab" data-tab="agents" role="tab" aria-selected="false" tabindex="-1">
                             <i class="fas fa-robot" aria-hidden="true"></i> Agents
                         </button>
-                        <button class="dashboard-tab" data-tab="webui" role="tab" aria-selected="false" tabindex="-1">
+                        <button class="updates-tab" data-tab="webui" role="tab" aria-selected="false" tabindex="-1">
                             <i class="fas fa-globe" aria-hidden="true"></i> WebUI
                         </button>
                     </div>
                     
                     <!-- Updates Panels -->
-                    <div class="dashboard-panels">
+                    <div class="dashboard-panels" id="updates-panels">
                         <!-- Code-Coder Panel -->
                         <div class="dashboard-panel active" data-panel="codecoder" role="tabpanel" aria-labelledby="codecoder-tab">
                             <div class="dashboard-layout">

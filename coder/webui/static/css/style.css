@@ -744,6 +744,61 @@ a { text-decoration: none; color: inherit; }
 .dashboard-tab:hover { color: var(--text-primary); }
 .dashboard-tab.active { color: var(--primary-light); border-bottom-color: var(--primary); }
 
+/* updates-tab shares dashboard-tab styles */
+.updates-tab {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-sm);
+    padding: 0.6rem var(--sp-md);
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: var(--r-md) var(--r-md) 0 0;
+    transition: all var(--t-fast);
+}
+.updates-tab:hover { color: var(--text-primary); }
+.updates-tab.active { color: var(--primary-light); border-bottom-color: var(--primary); }
+
+/* Metrics charts */
+.metrics-kpi-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: var(--sp-md);
+    margin-bottom: var(--sp-lg);
+}
+.metric-kpi-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: var(--sp-md);
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-xs);
+}
+.metric-kpi-card i { font-size: 1.4rem; }
+.kpi-value { font-size: 1.5rem; font-weight: 700; color: var(--text-primary); }
+.kpi-label { font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.metrics-charts-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: var(--sp-lg);
+}
+.chart-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: var(--sp-md);
+}
+.chart-card h4 { margin: 0 0 var(--sp-md); color: var(--text-secondary); font-size: 0.875rem; display: flex; align-items: center; gap: var(--sp-sm); }
+.chart-container { position: relative; height: 200px; }
+
 .dashboard-panels { position: relative; }
 .dashboard-panel { display: none; }
 .dashboard-panel.active { display: block; animation: fadeSlide 0.2s ease; }

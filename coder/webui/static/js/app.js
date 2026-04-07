@@ -1511,6 +1511,16 @@ function initApp() {
     // Start auto-refresh for projects
     AppState.projectsView.startAutoRefresh();
 
+    // Initialize UpdatesManager
+    window.updatesManager = new UpdatesManager();
+
+    // Load app version from API
+    fetch('/api/health').then(r => r.json()).then(data => {
+        const version = data?.version || data?.data?.version || null;
+        const el = document.getElementById('app-version');
+        if (el) el.textContent = version ? 'v' + version : '';
+    }).catch(() => {});
+
     // Expose globals for debugging
     window.AppState = AppState;
     window.Toasts = Toasts;

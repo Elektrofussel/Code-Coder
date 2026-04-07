@@ -24,6 +24,17 @@ class UpdatesManager {
      * Bind event handlers
      */
     bindEvents() {
+        // Updates tab switching (scoped to updates view)
+        const updatesView = document.getElementById('view-updates');
+        if (updatesView) {
+            updatesView.querySelectorAll('.updates-tab').forEach(tab => {
+                tab.addEventListener('click', (e) => {
+                    const tabName = e.currentTarget.dataset.tab;
+                    this.switchTab(tabName);
+                });
+            });
+        }
+
         // Check for updates button
         document.getElementById('btn-check-updates')?.addEventListener('click', () => {
             this.checkAllUpdates();
@@ -62,6 +73,43 @@ class UpdatesManager {
         document.getElementById('install-modal-confirm')?.addEventListener('click', () => {
             this.installUpdate();
         });
+    }
+
+    /**
+     * Switch between updates tabs
+     */
+    switchTab(tabName) {
+        const updatesView = document.getElementById('view-updates');
+        const panelsContainer = document.getElementById('updates-panels');
+        if (!updatesView || !panelsContainer) return;
+
+        // Update tab buttons
+        updatesView.querySelectorAll('.updates-tab').forEach(tab => {
+            const isActive = tab.dataset.tab === tabName;
+            tab.classList.toggle('active', isActive);
+            tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            tab.tabIndex = isActive ? 0 : -1;
+        });
+
+        // Update panels
+        panelsContainer.querySelectorAll('.dashboard-panel').forEach(panel => {
+            const isActive = panel.dataset.panel === tabName;
+            panel.classList.toggle('active', isActive);
+            if (isActive) {
+                panel.removeAttribute('hidden');
+            } else {
+                panel.setAttribute('hidden', '');
+            }
+        });
+
+        // Load data for specific tabs
+        if (tabName === 'agents') {
+            this.checkAgentUpdates();
+        } else if (tabName === 'webui') {
+            this.checkWebUIStatus();
+        } else if (tabName === 'codecoder') {
+            this.checkCodeCoderUpdates();
+        }
     }
 
     /**

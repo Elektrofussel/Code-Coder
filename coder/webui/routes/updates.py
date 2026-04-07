@@ -21,8 +21,25 @@ from ..server import sse_stream
 
 bp = Blueprint("updates", __name__, url_prefix="/api/updates")
 
+def _find_repo_root() -> Path:
+    """Find the actual git repo root by walking up from __file__."""
+    # Check env var override first
+    if env_path := os.environ.get("CODER_REPO_PATH"):
+        p = Path(env_path)
+        if p.is_dir():
+            return p
+    # Walk up looking for .git or install-coder.sh marker
+    candidate = Path(__file__).resolve()
+    for _ in range(8):
+        candidate = candidate.parent
+        if (candidate / ".git").exists() or (candidate / "install-coder.sh").exists():
+            return candidate
+    # Fallback: parents[4] of this file
+    return Path(__file__).resolve().parents[4]
+
+
 # Path to this repository
-REPO_PATH = Path(__file__).resolve().parents[4]
+REPO_PATH = _find_repo_root()
 INSTALL_SCRIPT = REPO_PATH / "install-coder.sh"
 
 
@@ -143,50 +160,78 @@ def _is_update_available(remote: str | None, local: str, commits_behind: int) ->
 
 def _get_agent_version(agent_name: str) -> dict[str, Any]:
     """Get installed version info for an agent.
-    
+
     Args:
         agent_name: Name of the agent (e.g., 'claude', 'kimi', 'codex').
-        
+
     Returns:
         Dictionary with version info.
     """
+    import re
+    import shutil
+
+    # Agents with a standard CLI --version flag
     version_cmd_map = {
         "claude": ["claude", "--version"],
         "kimi": ["kimi", "--version"],
         "codex": ["codex", "--version"],
         "gemini": ["gemini", "--version"],
         "aider": ["aider", "--version"],
+        "zai": ["zai", "--version"],
+        "grok": ["grok", "--version"],
     }
-    
+
+    # Wrapper-script agents: just check if the binary/script exists in PATH
+    wrapper_agents = {
+        "minimax": ["claude-minimax", "claude-mm", "minimax"],
+        "openrouter": ["openrouter", "claude-openrouter"],
+        "grok": ["grok", "claude-grok"],
+    }
+
     cmd = version_cmd_map.get(agent_name)
-    if not cmd:
-        return {
-            "installed": False,
-            "version": None,
-            "latest": None,
-        }
-    
-    returncode, stdout, stderr = _run_command(cmd)
-    
-    if returncode != 0:
-        return {
-            "installed": False,
-            "version": None,
-            "latest": None,
-        }
-    
-    # Parse version from output
-    version = stdout.strip() or stderr.strip()
-    # Extract version number if output contains more text
-    import re
-    version_match = re.search(r'(\d+\.\d+\.?\d*)', version)
-    parsed_version = version_match.group(1) if version_match else version[:50]
-    
+    if cmd:
+        returncode, stdout, stderr = _run_command(cmd)
+        if returncode == 0:
+            version = stdout.strip() or stderr.strip()
+            version_match = re.search(r'(\d+\.\d+\.?\d*)', version)
+            parsed_version = version_match.group(1) if version_match else (version[:50] or "installed")
+            return {
+                "installed": True,
+                "version": parsed_version,
+                "latest": None,
+                "update_available": False,
+            }
+
+    # Check wrapper scripts in PATH or common locations
+    candidates = wrapper_agents.get(agent_name, [])
+    search_paths = [
+        "/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin",
+        "/opt/homebrew/bin",
+    ]
+    for binary in candidates:
+        # shutil.which checks PATH
+        if shutil.which(binary):
+            return {
+                "installed": True,
+                "version": "wrapper",
+                "latest": None,
+                "update_available": False,
+            }
+        # Also check common locations directly
+        for base in search_paths:
+            for suffix in ("", ".sh", ".py"):
+                if Path(f"{base}/{binary}{suffix}").exists():
+                    return {
+                        "installed": True,
+                        "version": "wrapper",
+                        "latest": None,
+                        "update_available": False,
+                    }
+
     return {
-        "installed": True,
-        "version": parsed_version,
-        "latest": None,  # Would need to check npm/pip registry
-        "update_available": False,  # Would need to compare with latest
+        "installed": False,
+        "version": None,
+        "latest": None,
     }
 
 

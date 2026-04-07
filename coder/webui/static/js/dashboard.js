@@ -23,25 +23,36 @@ class DashboardView {
             refreshBtn.addEventListener('click', () => this.refreshDashboard());
         }
 
-        // Tab switching
-        const tabs = document.querySelectorAll('.dashboard-tab');
-        tabs.forEach(tab => {
-            tab.addEventListener('click', (e) => this.switchTab(e.target.dataset.tab));
-        });
+        // Tab switching — scope to the dashboard view only
+        const dashView = document.getElementById('view-dashboard');
+        if (dashView) {
+            dashView.querySelectorAll('.dashboard-tab').forEach(tab => {
+                tab.addEventListener('click', (e) => this.switchTab(e.target.closest('[data-tab]').dataset.tab));
+            });
+        }
     }
 
     /**
      * Switch between dashboard tabs
      */
     switchTab(tabName) {
-        // Update tab buttons
-        document.querySelectorAll('.dashboard-tab').forEach(tab => {
+        const dashView = document.getElementById('view-dashboard');
+        if (!dashView) return;
+
+        // Update tab buttons (scoped to dashboard view)
+        dashView.querySelectorAll('.dashboard-tab').forEach(tab => {
             tab.classList.toggle('active', tab.dataset.tab === tabName);
+            tab.setAttribute('aria-selected', tab.dataset.tab === tabName ? 'true' : 'false');
         });
 
-        // Update tab panels
-        document.querySelectorAll('.dashboard-panel').forEach(panel => {
+        // Update tab panels (scoped to dashboard view)
+        dashView.querySelectorAll('.dashboard-panel').forEach(panel => {
             panel.classList.toggle('active', panel.dataset.panel === tabName);
+            if (panel.dataset.panel === tabName) {
+                panel.removeAttribute('hidden');
+            } else {
+                panel.setAttribute('hidden', '');
+            }
         });
 
         // Load tab-specific data
@@ -318,7 +329,7 @@ class DashboardView {
     }
 
     /**
-     * Render metrics section
+     * Render metrics section with Chart.js charts
      */
     renderMetrics(metrics) {
         const container = document.getElementById('metrics-panel');
@@ -327,39 +338,145 @@ class DashboardView {
         const runtime = metrics.runtime || {};
         const config = metrics.config || {};
         const parallel = metrics.parallel || {};
+        const system = metrics.system || {};
+
+        const statusColor = {
+            running: '#22c55e',
+            idle: '#64748b',
+            error: '#ef4444',
+            paused: '#f59e0b',
+        };
+
+        // Build KPI row
+        const kpis = [
+            { label: 'Status', value: runtime.status || 'idle', icon: 'circle', color: statusColor[runtime.status] || '#64748b' },
+            { label: 'Loop', value: runtime.loop ?? 0, icon: 'sync-alt', color: '#3b82f6' },
+            { label: 'Boss Agent', value: config.boss || 'none', icon: 'user-cog', color: '#8b5cf6' },
+            { label: 'Workers', value: config.parallel_workers ?? 0, icon: 'layer-group', color: '#f59e0b' },
+        ];
 
         container.innerHTML = `
-            <div class="metrics-grid">
-                <div class="metric-card">
-                    <h4>Runtime Status</h4>
-                    <div class="metric-value status-${runtime.status || 'idle'}">
-                        ${runtime.status || 'idle'}
+            <div class="metrics-kpi-row">
+                ${kpis.map(k => `
+                    <div class="metric-kpi-card">
+                        <i class="fas fa-${k.icon}" style="color:${k.color}"></i>
+                        <div class="kpi-value">${this.escapeHtml(String(k.value))}</div>
+                        <div class="kpi-label">${k.label}</div>
                     </div>
-                    <div class="metric-detail">Loop: ${runtime.loop || 0}</div>
-                </div>
-                <div class="metric-card">
-                    <h4>Active Agents</h4>
-                    <div class="metric-value">${config.boss || '-'}</div>
-                    <div class="metric-detail">Boss Agent</div>
-                </div>
-                <div class="metric-card">
-                    <h4>Parallel Mode</h4>
-                    <div class="metric-value">${config.parallel_enabled ? 'ON' : 'OFF'}</div>
-                    <div class="metric-detail">${config.parallel_workers || 0} workers</div>
-                </div>
-                ${parallel.task_queue_total !== undefined ? `
-                <div class="metric-card">
-                    <h4>Task Queue</h4>
-                    <div class="metric-value">${parallel.task_queue_pending || 0}</div>
-                    <div class="metric-detail">${parallel.task_queue_total} total</div>
-                </div>
-                ` : ''}
+                `).join('')}
             </div>
-            <div class="metrics-raw">
-                <h4>Raw Metrics</h4>
-                <pre><code>${JSON.stringify(metrics, null, 2)}</code></pre>
+            <div class="metrics-charts-row">
+                <div class="chart-card">
+                    <h4><i class="fas fa-tasks"></i> Task Queue</h4>
+                    <div class="chart-container"><canvas id="chart-tasks"></canvas></div>
+                </div>
+                <div class="chart-card">
+                    <h4><i class="fas fa-memory"></i> System Resources</h4>
+                    <div class="chart-container"><canvas id="chart-resources"></canvas></div>
+                </div>
+                <div class="chart-card">
+                    <h4><i class="fas fa-robot"></i> Agent Activity</h4>
+                    <div class="chart-container"><canvas id="chart-agents"></canvas></div>
+                </div>
             </div>
         `;
+
+        // Destroy old charts
+        if (this._charts) {
+            Object.values(this._charts).forEach(c => c.destroy());
+        }
+        this._charts = {};
+
+        // Chart: Task Queue doughnut
+        const taskCtx = document.getElementById('chart-tasks');
+        if (taskCtx) {
+            const pending = parallel.task_queue_pending || 0;
+            const running = parallel.task_queue_running || 0;
+            const completed = parallel.task_queue_completed || 0;
+            const total = Math.max(parallel.task_queue_total || (pending + running + completed), 1);
+            this._charts.tasks = new Chart(taskCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['Pending', 'Running', 'Completed', 'Idle'],
+                    datasets: [{
+                        data: [pending, running, completed, Math.max(total - pending - running - completed, 0)],
+                        backgroundColor: ['#f59e0b', '#3b82f6', '#22c55e', '#e2e8f0'],
+                        borderWidth: 2,
+                    }],
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: true,
+                    plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } },
+                },
+            });
+        }
+
+        // Chart: System Resources bar
+        const resCtx = document.getElementById('chart-resources');
+        if (resCtx) {
+            const mem = system.memory_percent ?? metrics.memory_percent ?? 0;
+            const cpu = system.cpu_percent ?? metrics.cpu_percent ?? 0;
+            const disk = system.disk_percent ?? metrics.disk_percent ?? 0;
+            this._charts.resources = new Chart(resCtx, {
+                type: 'bar',
+                data: {
+                    labels: ['Memory', 'CPU', 'Disk'],
+                    datasets: [{
+                        label: 'Usage %',
+                        data: [mem, cpu, disk],
+                        backgroundColor: [
+                            mem > 80 ? '#ef4444' : mem > 60 ? '#f59e0b' : '#3b82f6',
+                            cpu > 80 ? '#ef4444' : cpu > 60 ? '#f59e0b' : '#22c55e',
+                            disk > 80 ? '#ef4444' : disk > 60 ? '#f59e0b' : '#8b5cf6',
+                        ],
+                        borderRadius: 4,
+                    }],
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: true,
+                    scales: {
+                        y: { min: 0, max: 100, ticks: { callback: v => v + '%' } },
+                    },
+                    plugins: { legend: { display: false } },
+                },
+            });
+        }
+
+        // Chart: Agent Activity bar
+        const agCtx = document.getElementById('chart-agents');
+        if (agCtx) {
+            const agentData = metrics.agents || {};
+            const names = Object.keys(agentData).length
+                ? Object.keys(agentData)
+                : ['online', 'offline', 'configured'];
+            const values = Object.keys(agentData).length
+                ? Object.values(agentData)
+                : [
+                    metrics.agents_online || 0,
+                    metrics.agents_offline || 0,
+                    metrics.agents_configured || 0,
+                  ];
+            this._charts.agents = new Chart(agCtx, {
+                type: 'bar',
+                data: {
+                    labels: names,
+                    datasets: [{
+                        label: 'Count',
+                        data: values,
+                        backgroundColor: '#8b5cf6',
+                        borderRadius: 4,
+                    }],
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: true,
+                    scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } },
+                    plugins: { legend: { display: false } },
+                },
+            });
+        }
     }
 
     /**
