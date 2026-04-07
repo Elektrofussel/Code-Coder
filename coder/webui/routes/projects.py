@@ -25,6 +25,28 @@ def list_projects() -> Any:
     })
 
 
+@bp.route("/active", methods=["GET"])
+def get_active_project() -> Any:
+    """Get the currently active project.
+    
+    Returns:
+        JSON response with active project details.
+    """
+    registry = get_registry()
+    active = registry.get_active_project()
+    
+    if active is None:
+        return jsonify({
+            "success": False,
+            "error": "No active project",
+        }), 404
+    
+    return jsonify({
+        "success": True,
+        "data": active,
+    })
+
+
 @bp.route("", methods=["POST"])
 def create_project() -> Any:
     """Create a new project.
