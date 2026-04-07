@@ -1,0 +1,20 @@
+[Unit]
+Description=Code-Coder WebUI Server
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/code-coder
+Environment=PYTHONUNBUFFERED=1
+Environment=CODER_WEBUI_HOST=0.0.0.0
+Environment=CODER_WEBUI_PORT=8080
+ExecStart=/usr/bin/python3 -c "from coder.webui.server import create_app; app = create_app(); app.run(host='0.0.0.0', port=8080, debug=False, use_reloader=False)"
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coder-webui
+
+[Install]
+WantedBy=multi-user.target

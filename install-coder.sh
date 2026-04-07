@@ -34,6 +34,8 @@ INSTALL_KIMI=0
 INSTALL_GEMINI=0
 INSTALL_WEBUI=0
 WEBUI_AUTO_UPDATE=0  # Set to 1 if WebUI was previously installed
+INSTALL_WEBUI_SERVICE=0  # Install systemd service for WebUI
+WEBUI_SERVICE_ENABLED=0  # Whether service should be enabled
 NON_INTERACTIVE=0
 INTERACTIVE_MODE="auto"
 INTERACTIVE_ENABLED=0
@@ -88,6 +90,7 @@ Optionen:
   --with-kimi           Kimi Code CLI per pip installieren/aktualisieren
   --with-gemini         Google Gemini CLI per npm -g installieren/aktualisieren
   --with-webui          WebUI fuer Code-Coder installieren/aktualisieren
+  --with-webui-service  Systemd-Service fuer WebUI installieren
   --skip-claude         Claude Code Install/Update ueberspringen
   --skip-system-deps    System-/Runtime-Dependencies nicht anfassen
   --skip-shell-hook     Bash-Completion-Dateien/Hook nicht schreiben
@@ -526,6 +529,10 @@ parse_args() {
       --with-webui)
         INSTALL_WEBUI=1
         ;;
+      --with-webui-service)
+        INSTALL_WEBUI_SERVICE=1
+        INSTALL_WEBUI=1  # Service implies WebUI
+        ;;
       --skip-claude)
         INSTALL_CLAUDE=0
         ;;
@@ -707,6 +714,18 @@ run_interactive_wizard() {
     fi
   fi
 
+  # Ask about WebUI systemd service installation
+  if [ "$INSTALL_WEBUI" -eq 1 ] && [ "$INSTALL_WEBUI_SERVICE" -eq 0 ] && ! check_webui_service; then
+    if tty_prompt_confirm INSTALL_WEBUI_SERVICE "WebUI als Systemd-Service installieren?" "y"; then
+      INSTALL_WEBUI_SERVICE=1
+    fi
+    if [ "$INSTALL_WEBUI_SERVICE" -eq 1 ]; then
+      if tty_prompt_confirm WEBUI_SERVICE_ENABLED "WebUI-Service automatisch starten (enable)?" "y"; then
+        WEBUI_SERVICE_ENABLED=1
+      fi
+    fi
+  fi
+
   if [ "$INSTALL_CODE_CODER" -eq 1 ]; then
     tty_prompt_text TARGET_USER "Zieluser fuer ~/.bashrc und User-Completion" "$TARGET_USER"
   fi
@@ -833,6 +852,10 @@ show_plan() {
   log "- kimi       : $([ "$INSTALL_KIMI" -eq 1 ] && echo yes || echo no)"
   log "- gemini     : $([ "$INSTALL_GEMINI" -eq 1 ] && echo yes || echo no)"
   log "- webui      : $([ "$INSTALL_WEBUI" -eq 1 ] && echo yes || echo no)"
+  log "- webui-svc  : $([ "$INSTALL_WEBUI_SERVICE" -eq 1 ] && echo yes || echo no)"
+  if [ "$INSTALL_WEBUI_SERVICE" -eq 1 ]; then
+    log "- webui-svc-enabled: $([ "$WEBUI_SERVICE_ENABLED" -eq 1 ] && echo yes || echo no)"
+  fi
   log "- system-deps: $([ "$INSTALL_SYSTEM_DEPS" -eq 1 ] && echo yes || echo no)"
   if [ "$INSTALL_SYSTEM_DEPS" -eq 1 ]; then
     log "- pkg-manager: ${PACKAGE_MANAGER:-manual}"
@@ -966,28 +989,61 @@ install_system_dependencies() {
   fi
 }
 
+check_webui_service() {
+  if [ -f /etc/systemd/system/coder-webui.service ]; then
+    return 0  # Service exists
+  fi
+  return 1  # Service not found
+}
+
+install_webui_service() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "DRY-RUN: Install WebUI systemd service"
+    return 0
+  fi
+
+  log "Installing WebUI systemd service..."
+
+  # Copy service file
+  local service_file="$INSTALL_DIR/coder/webui/systemd/coder-webui.service"
+  if [ -f "$service_file" ]; then
+    run_privileged_cmd cp "$service_file" /etc/systemd/system/coder-webui.service
+    run_privileged_cmd systemctl daemon-reload
+
+    if [ "$WEBUI_SERVICE_ENABLED" -eq 1 ]; then
+      run_privileged_cmd systemctl enable coder-webui.service
+      run_privileged_cmd systemctl start coder-webui.service
+      log "WebUI service enabled and started"
+    else
+      log "WebUI service installed but not enabled"
+    fi
+  else
+    warn "WebUI service file not found: $service_file"
+  fi
+}
+
 install_webui_dependencies() {
   if [ "$DRY_RUN" -eq 1 ]; then
     log "DRY-RUN: Install WebUI dependencies (flask, flask-cors, watchdog)"
     return 0
   fi
-  
+
   log "Installing WebUI dependencies..."
-  
+
   # Install pip packages for WebUI
   local webui_packages=("flask>=2.3" "flask-cors>=4.0" "watchdog>=3.0")
-  
+
   if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages "${webui_packages[@]}" 2>/dev/null; then
     warn "Some WebUI dependencies may have failed to install"
   fi
-  
+
   # Create WebUI data directory
   local webui_data_dir="$INSTALL_DIR/data/chat_history"
   run_privileged_cmd mkdir -p "$webui_data_dir"
-  
+
   # Mark WebUI as installed for auto-update
   run_privileged_cmd touch "$INSTALL_DIR/.webui_installed"
-  
+
   log "WebUI dependencies installed."
 }
 
@@ -1524,6 +1580,10 @@ install_python_package() {
     fi
     # Install WebUI deps separately if needed
     install_webui_dependencies
+    # Install WebUI systemd service if requested
+    if [ "$INSTALL_WEBUI_SERVICE" -eq 1 ]; then
+      install_webui_service
+    fi
   else
     # Original install without webui
     log "Installing code-coder Python package..."
