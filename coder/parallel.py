@@ -377,7 +377,14 @@ def workers_state_path(project_root: Path) -> Path:
 
 def write_parallel_json(path: Path, payload: dict | list) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    tmp_path = path.with_suffix(path.suffix + '.tmp')
+    try:
+        tmp_path.write_text(text, encoding='utf-8')
+        tmp_path.replace(path)
+    except OSError:
+        path.write_text(text, encoding='utf-8')
+        tmp_path.unlink(missing_ok=True)
 
 
 def cleanup_parallel_runs(project_root: Path, keep: int = DEFAULT_KEEP_RUNS, grace_seconds: int = CLEANUP_GRACE_PERIOD_SECONDS) -> list[str]:
@@ -645,9 +652,11 @@ def run_parallel_tasks(
             task = meta['task']
             worker = meta['worker']
             workspace = meta['workspace']
+            cleanup_workspace = False
             try:
                 result = dict(future.result(timeout=worker_timeout) or {})
             except FuturesTimeoutError:
+                cleanup_workspace = True
                 result = {
                     'taskId': task.get('id'),
                     'workerId': worker.get('id'),
@@ -666,6 +675,7 @@ def run_parallel_tasks(
                     },
                 }
             except Exception as exc:
+                cleanup_workspace = True
                 import traceback
                 tb = traceback.format_exception(type(exc), exc, exc.__traceback__)
                 result = {
@@ -681,7 +691,14 @@ def run_parallel_tasks(
                         'traceback': ''.join(tb[-3:]) if tb else '',
                     },
                 }
-            changes = collect_workspace_changes(project_root, workspace)
+            if cleanup_workspace:
+                changes = {'changed': [], 'deleted': []}
+                try:
+                    shutil.rmtree(workspace)
+                except Exception:
+                    pass
+            else:
+                changes = collect_workspace_changes(project_root, workspace)
             result['taskId'] = str(task.get('id'))
             result['workerId'] = str(worker.get('id'))
             result['agent'] = str(worker.get('agent'))

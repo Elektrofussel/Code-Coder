@@ -17,6 +17,7 @@ from typing import Any, Generator
 from flask import Blueprint, jsonify, request, Response
 
 from ..services.project_registry import get_registry
+from .. import config as webui_config
 
 bp = Blueprint("boss_chat", __name__, url_prefix="/api/boss-chat")
 
@@ -190,6 +191,18 @@ def _save_chat_message(project_id: str, role: str, content: str) -> None:
     registry.save_chat_message(project_id, role, content)
 
 
+def _sync_session_history(project_id: str, session: ChatSession) -> list[ChatMessage]:
+    """Synchronize in-memory session state from persisted history when safe."""
+    history = _load_chat_history_from_registry(project_id)
+    with session._lock:
+        if history and not session._is_generating:
+            persisted_count = len(history)
+            in_memory_count = len(session.messages)
+            if persisted_count >= in_memory_count:
+                session.messages = history
+        return list(session.messages)
+
+
 def _get_boss_response(project_id: str, message: str, session: ChatSession) -> Generator[str, None, None]:
     """Generate a mock Boss response (placeholder for actual AI integration).
     
@@ -246,13 +259,7 @@ def get_chat_history() -> Any:
     
     # Get or create session
     session = _get_chat_session(project_id)
-    
-    # Load history from registry if session is empty
-    if not session.messages:
-        history = _load_chat_history_from_registry(project_id)
-        if history:
-            with session._lock:
-                session.messages = history
+    _sync_session_history(project_id, session)
     
     return jsonify({
         "success": True,
@@ -500,7 +507,7 @@ def clear_history() -> Any:
             _chat_sessions[project_id].messages = []
     
     # Clear persisted history
-    chat_file = Path.home() / ".coder" / "webui" / "chat_history" / f"{project_id}.jsonl"
+    chat_file = webui_config.CHAT_HISTORY_DIR / f"{project_id}.jsonl"
     try:
         if chat_file.exists():
             chat_file.unlink()
@@ -546,12 +553,13 @@ def get_chat_status() -> Any:
     
     # Get session status
     session = _get_chat_session(project_id)
+    persisted_messages = _sync_session_history(project_id, session)
     
     return jsonify({
         "success": True,
         "data": {
             "projectId": project_id,
-            "messageCount": len(session.messages),
+            "messageCount": len(persisted_messages),
             "isGenerating": session._is_generating,
         },
     })
@@ -589,13 +597,7 @@ def get_history() -> Any:
         
         # Get or create session
         session = _get_chat_session(project_id)
-        
-        # Load history from registry if session is empty
-        if not session.messages:
-            history = _load_chat_history_from_registry(project_id)
-            if history:
-                with session._lock:
-                    session.messages = history
+        _sync_session_history(project_id, session)
         
         return jsonify({
             "success": True,

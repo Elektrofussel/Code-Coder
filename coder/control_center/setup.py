@@ -160,6 +160,7 @@ def run_setup_wizard(
     agent_role: str = "coder",
     model: str | None = None,
     api_key: str | None = None,
+    oauth_verified: bool = False,
     strict: bool = True,
 ) -> dict:
     """Run the Control Center setup wizard.
@@ -172,6 +173,7 @@ def run_setup_wizard(
         agent_role: Role for the agent (boss, coder, verifier, fallback)
         model: Model to use. If omitted, uses the provider-specific default.
         api_key: Optional API key to set for the provider
+        oauth_verified: Whether an OAuth/device-auth login was already verified.
         strict: If True (default), block completion without valid credentials.
                 Set to False to allow DEGRADED mode without credentials.
 
@@ -332,13 +334,13 @@ def run_setup_wizard(
 
     # Strict mode enforcement
     if strict:
-        if not api_key:
+        if not api_key and not oauth_verified:
             set_control_center_initialized(False)
             result["success"] = False
             result["system_mode"] = SystemMode.BLOCKED.value
             result["errors"].append(
                 "Strict mode: Setup blocked - no credentials provided. "
-                "Run with api_key or set strict=False for DEGRADED mode."
+                "Run with api_key/oauth_verified or set strict=False for DEGRADED mode."
             )
             return result
 
@@ -354,10 +356,83 @@ def run_setup_wizard(
             )
             return result
 
+    if oauth_verified:
+        try:
+            subscription = _persist_oauth_subscription_credential(provider_id, subscription)
+            result["subscription"] = subscription.to_dict()
+            result["auth_method"] = "oauth"
+        except Exception as exc:
+            logger = __import__("logging").getLogger(__name__)
+            logger.warning("Failed to persist OAuth credential for %s: %s", provider_id, exc)
+
     result["success"] = True
     result["system_mode"] = get_system_mode().value
     result["subscription"] = subscription.to_dict()
+    try:
+        from .bridge import sync_cc_to_config
+        sync_cc_to_config()
+    except Exception as exc:
+        result.setdefault("warnings", []).append(f"Runtime config sync failed: {exc}")
     return result
+
+
+def _persist_oauth_subscription_credential(provider_id: str, subscription: Subscription) -> Subscription:
+    """Persist a synthetic validated OAuth credential for a subscription."""
+    from .credentials import get_credential_store, CredentialType, CredentialStatus
+
+    store = get_credential_store()
+    credential = store.create_secret(
+        name=f"{provider_id}_oauth",
+        secret_value="oauth_verified",
+        credential_type=CredentialType.OAUTH,
+        subscription_id=subscription.id,
+        provider_id=provider_id,
+        notes="OAuth login verified via probe",
+    )
+    store.update_secret(credential.id, status=CredentialStatus.VALID)
+
+    subscription_registry = SubscriptionRegistry()
+    current = subscription_registry.get(subscription.id) or subscription
+    current.credential_ref = credential.id
+    current.credential_status = CredentialStatus.VALID.value
+    current.validation_status = CredentialStatus.VALID.value
+    current.last_validated = credential.last_validated
+    current.validation_error = ""
+    current.updated_at = datetime.now()
+    return subscription_registry.update(current)
+
+
+def probe_oauth_login(provider_id: str) -> tuple[bool, str]:
+    """Verify an OAuth/device-auth login non-interactively."""
+    import subprocess
+
+    commands = _oauth_login_commands(provider_id)
+    if not commands:
+        return False, "unsupported provider"
+
+    cli_path = _resolve_cli_path(commands["cli"])
+    if not cli_path:
+        return False, f"CLI not found: {commands['cli']}"
+
+    probe_args = list(commands["probe_args"])
+    runner_user = _default_claude_runner_user() if provider_id in ("kimi", "gemini") else None
+    if runner_user:
+        probe_cmd = ["sudo", "-u", runner_user, cli_path, *probe_args]
+    else:
+        probe_cmd = [cli_path, *probe_args]
+
+    try:
+        result = subprocess.run(
+            probe_cmd,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return result.returncode == 0, (result.stdout + result.stderr).strip()
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    except Exception as exc:
+        return False, str(exc)
 
 
 def _save_parallel_settings(settings: dict) -> None:

@@ -201,7 +201,7 @@ class OrchestratorManager {
         const resumeBtn = document.getElementById('orch-resume-btn');
         const stopBtn = document.getElementById('orch-stop-btn');
 
-        const isRunning = this.status === 'running';
+        const isRunning = this.isActiveStatus(this.status);
         const isPaused = this.status === 'paused';
         const isIdle = this.status === 'idle';
         const hasProject = !!this.currentProject;
@@ -218,6 +218,18 @@ class OrchestratorManager {
         if (stopBtn) {
             stopBtn.disabled = !isRunning && !isPaused;
         }
+    }
+
+    isActiveStatus(status) {
+        return [
+            'running',
+            'warmup',
+            'recovering',
+            'dispatch',
+            'starting',
+            'slow',
+            'degraded',
+        ].includes(status);
     }
 
     /**
@@ -268,7 +280,7 @@ class OrchestratorManager {
 
             if (result.success) {
                 Notifications?.info('Pause requested');
-                this.updateStatus(result.data);
+                await this.checkStatus();
             } else {
                 Notifications?.error(result.error || 'Failed to pause orchestrator');
             }

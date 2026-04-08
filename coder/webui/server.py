@@ -279,9 +279,13 @@ def create_app() -> Flask:
         from .database import init_database, migrate_from_json
         try:
             init_database()
-            migrate_from_json()  # One-time migration from JSON
         except Exception as e:
             app.logger.warning(f"Database initialization failed: {e}. Running without database.")
+        else:
+            try:
+                migrate_from_json()  # One-time migration from JSON
+            except Exception as e:
+                app.logger.warning(f"Database migration failed: {e}. Continuing with initialized database.")
 
     # Request timeout configuration (session lifetime acts as request timeout reference)
     app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(seconds=config.REQUEST_TIMEOUT)
@@ -296,27 +300,31 @@ def create_app() -> Flask:
         handlers=[logging.StreamHandler(sys.stdout)],
     )
     app.logger.setLevel(getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
-    if config.WEBUI_WORKERS > 1 and config.ENABLE_IN_MEMORY_CACHE:
+    webui_workers = int(getattr(config, "WEBUI_WORKERS", 1))
+    enable_in_memory_cache = bool(getattr(config, "ENABLE_IN_MEMORY_CACHE", True))
+    enable_in_memory_rate_limit = bool(getattr(config, "ENABLE_IN_MEMORY_RATE_LIMIT", True))
+
+    if webui_workers > 1 and enable_in_memory_cache:
         app.logger.warning(
             "In-memory response cache is enabled with %s workers. Cache entries are "
             "only process-local and may be inconsistent across workers.",
-            config.WEBUI_WORKERS,
+            webui_workers,
         )
-    elif config.WEBUI_WORKERS > 1:
+    elif webui_workers > 1:
         app.logger.info(
             "In-memory response cache disabled because %s workers are configured.",
-            config.WEBUI_WORKERS,
+            webui_workers,
         )
-    if config.WEBUI_WORKERS > 1 and config.ENABLE_IN_MEMORY_RATE_LIMIT:
+    if webui_workers > 1 and enable_in_memory_rate_limit:
         app.logger.warning(
             "In-memory rate limiting is enabled with %s workers. Limits remain "
             "process-local and may be inconsistent across workers.",
-            config.WEBUI_WORKERS,
+            webui_workers,
         )
-    elif config.WEBUI_WORKERS > 1:
+    elif webui_workers > 1:
         app.logger.info(
             "In-memory rate limiting disabled because %s workers are configured.",
-            config.WEBUI_WORKERS,
+            webui_workers,
         )
 
     # API Key authentication middleware

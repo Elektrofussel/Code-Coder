@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
+from coder.metrics import collect_metrics
 from coder.parallel import (
     apply_parallel_changes,
     cleanup_parallel_runs,
@@ -210,7 +211,15 @@ class SecurityValidationTest(unittest.TestCase):
     def test_parallel_runtime_snapshot_reads_queue_files(self) -> None:
         cfg = {
             'roles': {'coder': 'codex'},
-            'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]},
+            'parallel': {
+                'enabled': True,
+                'bossDynamicScaling': True,
+                'maxWorkers': 2,
+                'maxWorkersLimit': 4,
+                'allowFallbackAsWorker': True,
+                'fallbackWorkerPolicy': 'auto',
+                'workers': [{'agent': 'codex', 'count': 2}],
+            },
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -222,6 +231,10 @@ class SecurityValidationTest(unittest.TestCase):
             snap = parallel_runtime_snapshot(root, cfg)
 
         self.assertTrue(snap['enabled'])
+        self.assertTrue(snap['bossDynamicScaling'])
+        self.assertEqual(snap['maxWorkersLimit'], 4)
+        self.assertTrue(snap['allowFallbackAsWorker'])
+        self.assertEqual(snap['fallbackWorkerPolicy'], 'auto')
         self.assertEqual(len(snap['taskQueue']), 1)
         self.assertEqual(len(snap['verifierQueue']), 1)
         self.assertEqual(snap['workers'][0]['agent'], 'codex')
@@ -235,6 +248,33 @@ class SecurityValidationTest(unittest.TestCase):
             snap = parallel_runtime_snapshot(Path(tmp), cfg)
         self.assertEqual(snap['taskQueue'], [])
         self.assertEqual(snap['verifierQueue'], [])
+
+    def test_parallel_runtime_snapshot_exposes_worker_tasks(self) -> None:
+        cfg = {
+            'roles': {'coder': 'codex'},
+            'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue_dir = root / '.coder' / 'parallel'
+            queue_dir.mkdir(parents=True)
+            write_parallel_json(
+                queue_dir / 'coder_workers.json',
+                {
+                    'tasks': [
+                        {'taskId': 'task-1', 'workerId': 'coder-1', 'agent': 'codex', 'status': 'running'},
+                        {'taskId': 'task-2', 'workerId': 'coder-2', 'agent': 'codex', 'status': 'blocked'},
+                    ],
+                    'workers': [
+                        {'id': 'coder-1', 'agent': 'codex', 'status': 'running', 'taskId': 'task-1'},
+                        {'id': 'coder-2', 'agent': 'codex', 'status': 'blocked', 'taskId': 'task-2'},
+                    ],
+                },
+            )
+            snap = parallel_runtime_snapshot(root, cfg)
+        self.assertEqual(len(snap['workerTasks']), 2)
+        self.assertEqual(snap['workerTasks'][0]['taskId'], 'task-1')
+        self.assertEqual(snap['workers'][1]['status'], 'blocked')
 
 
 class WorkspaceIsolationTest(unittest.TestCase):
@@ -564,6 +604,36 @@ class RunParallelTasksTest(unittest.TestCase):
             self.assertEqual(results[0]['status'], 'blocked')
             self.assertIn('provider timeout', results[0]['raw'])
 
+    def test_run_parallel_tasks_cleans_failed_worker_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'project'
+            root.mkdir()
+            (root / 'file.txt').write_text('hello')
+
+            tasks = [{'id': 'task-1', 'coder_prompt': 'crash'}]
+            workers = [{'id': 'coder-1', 'agent': 'codex', 'status': 'idle'}]
+            observed_workspaces: list[Path] = []
+
+            def failing_runner(task: dict, worker: dict, workspace: Path) -> dict:
+                observed_workspaces.append(workspace)
+                raise RuntimeError('provider timeout')
+
+            results = run_parallel_tasks(
+                tasks=tasks,
+                workers=workers,
+                run_id='test-run',
+                loop=1,
+                project_root=root,
+                run_worker=failing_runner,
+            )
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]['status'], 'blocked')
+            self.assertEqual(results[0]['changedFiles'], [])
+            self.assertEqual(results[0]['deletedFiles'], [])
+            self.assertTrue(observed_workspaces)
+            self.assertFalse(observed_workspaces[0].exists())
+
     def test_run_parallel_tasks_empty_returns_empty(self) -> None:
         results = run_parallel_tasks(
             tasks=[],
@@ -814,6 +884,45 @@ class WriteParallelJsonTest(unittest.TestCase):
             data = json.loads(path.read_text())
             self.assertEqual(data['key'], 'value')
 
+    def test_write_parallel_json_stays_readable_under_concurrent_access(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            import threading
+
+            path = Path(tmp) / 'state.json'
+            payload = {
+                'loop': 1,
+                'tasks': [{'id': f'task-{i}', 'status': 'running'} for i in range(50)],
+            }
+            errors: list[str] = []
+
+            def writer() -> None:
+                for _ in range(100):
+                    write_parallel_json(path, payload)
+
+            def reader() -> None:
+                for _ in range(100):
+                    if not path.exists():
+                        continue
+                    try:
+                        data = json.loads(path.read_text(encoding='utf-8'))
+                    except json.JSONDecodeError as exc:
+                        errors.append(str(exc))
+                        continue
+                    if 'tasks' not in data:
+                        errors.append('missing tasks key')
+
+            threads = [
+                threading.Thread(target=writer),
+                threading.Thread(target=reader),
+                threading.Thread(target=reader),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+            self.assertEqual(errors, [])
+
 
 class WorkspaceCleanupTest(unittest.TestCase):
     def _make_runs(self, runs_dir: Path, count: int) -> list[Path]:
@@ -1003,6 +1112,94 @@ class WorkerStatusTrackingTest(unittest.TestCase):
             task_ids = {t['taskId'] for t in data['tasks']}
             # All 3 tasks should have been tracked
             self.assertGreaterEqual(len(task_ids), 2)
+
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='prompt')
+    @patch('coder.orchestrator.apply_structured_coder_changes', return_value=[])
+    def test_workers_state_is_finalized_after_loop(self, mock_apply, mock_prompt, mock_coder) -> None:
+        from coder.parallel import workers_state_path
+
+        def fake_coder(*args, **kwargs):
+            dispatch = kwargs.get('dispatch') or {}
+            task_goal = str(dispatch.get('goal') or '')
+            if task_goal == 'g2':
+                return ('raw', {'status': 'blocked', 'changes': [], 'tests': [], 'summary': 'needs fix'}, 'codex')
+            return ('raw', {'status': 'implemented', 'changes': [], 'tests': [], 'summary': 'ok'}, 'codex')
+
+        mock_coder.side_effect = fake_coder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir(parents=True)
+            (root / 'f.py').write_text('x')
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'model': 'codex'}},
+                'fallbacks': {},
+            }
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'a', 'goal': 'g1'},
+                    {'id': 'task-2', 'coder_prompt': 'b', 'goal': 'g2'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 2, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 60, 'keepRuns': 1,
+            }
+
+            run_parallel_coder_loop(cfg, 'plan', 1, root, {'runId': 'r-final'}, dispatch, [], None, parallel_settings)
+
+            data = json.loads(workers_state_path(root).read_text())
+
+        statuses = {item['taskId']: item['status'] for item in data['tasks']}
+        self.assertEqual(statuses['task-1'], 'implemented')
+        self.assertEqual(statuses['task-2'], 'blocked')
+        self.assertNotIn('running', statuses.values())
+
+
+class MetricsParallelStatusTest(unittest.TestCase):
+    def test_collect_metrics_counts_parallel_queue_states(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue_dir = root / '.coder' / 'parallel'
+            queue_dir.mkdir(parents=True)
+            write_parallel_json(
+                queue_dir / 'task_queue.json',
+                {
+                    'tasks': [
+                        {'taskId': 'task-1', 'status': 'queued'},
+                        {'taskId': 'task-2', 'status': 'running'},
+                        {'taskId': 'task-3', 'status': 'implemented'},
+                        {'taskId': 'task-4', 'status': 'blocked'},
+                    ]
+                },
+            )
+            write_parallel_json(
+                queue_dir / 'coder_workers.json',
+                {
+                    'workers': [
+                        {'id': 'coder-1', 'agent': 'codex', 'status': 'running', 'taskId': 'task-2'},
+                        {'id': 'coder-2', 'agent': 'codex', 'status': 'blocked', 'taskId': 'task-4'},
+                    ]
+                },
+            )
+
+            with patch('coder.metrics.load_cfg', return_value={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]}}), \
+                patch('coder.metrics.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'runId': 'run-1', 'loop': 2}):
+                metrics = collect_metrics(root)
+
+        parallel = metrics['parallel']
+        self.assertEqual(parallel['active_workers'], 1)
+        self.assertEqual(parallel['task_queue_total'], 4)
+        self.assertEqual(parallel['task_queue_pending'], 1)
+        self.assertEqual(parallel['task_queue_running'], 1)
+        self.assertEqual(parallel['task_queue_completed'], 2)
+        self.assertEqual(parallel['task_queue_blocked'], 1)
 
 
 class VerifierBacklogThrottleTest(unittest.TestCase):
@@ -1405,6 +1602,153 @@ class DynamicWorkerPoolTest(unittest.TestCase):
         result = self.resolve(self.cfg, self.settings, dispatch)
         ids = [w['id'] for w in result['workers']]
         self.assertEqual(ids, ['coder-1', 'coder-2', 'coder-3'])
+
+
+class StructuredWriteConflictDetectionTest(unittest.TestCase):
+    """Regression tests for the two-pass merge introduced to catch conflicts that only appear
+    after apply_structured_changes_to_workspace materialises file_writes into the workspace.
+
+    Previously, detect_parallel_conflicts ran on the *pre-structured-write* changedFiles snapshot,
+    so two tasks writing the same path exclusively through file_writes were both allowed to merge
+    and the last writer would silently overwrite the first.
+    """
+
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='prompt')
+    @patch('coder.orchestrator.apply_structured_coder_changes', return_value=[])
+    def test_file_writes_conflict_is_blocked(self, mock_apply, mock_prompt, mock_coder) -> None:
+        """Two tasks whose only overlap is a file introduced via coder JSON file_writes must
+        have one of them blocked — not silently merged with last-writer-wins semantics."""
+        from coder.orchestrator import run_parallel_coder_loop
+
+        # Both tasks claim to write src/shared.py exclusively through file_writes.
+        # Neither task edits a file that is already in the workspace, so the initial
+        # collect_workspace_changes snapshot would see no changed files for either —
+        # meaning the old single-pass code would detect zero conflicts.
+        shared_content_a = 'VERSION = "task-a"'
+        shared_content_b = 'VERSION = "task-b"'
+
+        call_count = [0]
+
+        def fake_coder(*args, **kwargs):
+            idx = call_count[0]
+            call_count[0] += 1
+            content = shared_content_a if idx == 0 else shared_content_b
+            return (
+                'raw',
+                {
+                    'status': 'implemented',
+                    'changes': [],
+                    'tests': [],
+                    'summary': 'ok',
+                    'file_writes': [{'path': 'src/shared.py', 'content': content}],
+                },
+                'codex',
+            )
+
+        mock_coder.side_effect = fake_coder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir(parents=True)
+            # src/shared.py does NOT exist in the base project — both tasks create it fresh.
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'model': 'codex'}},
+                'fallbacks': {},
+            }
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'write shared', 'goal': 'g1'},
+                    {'id': 'task-2', 'coder_prompt': 'write shared too', 'goal': 'g2'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 2, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 60, 'keepRuns': 1,
+            }
+
+            _raw, _coder_json, merged = run_parallel_coder_loop(
+                cfg, 'plan', 1, root, {'runId': 'r-sw'}, dispatch, [], None, parallel_settings,
+            )
+
+        # Exactly one task must have been blocked (conflict on src/shared.py).
+        # merged_tasks only contains non-blocked results; task_details (all tasks) are in coder_json.
+        task_details = _coder_json.get('parallelTasks', [])
+        statuses = [t.get('status') for t in task_details]
+        blocked = [s for s in statuses if s == 'blocked']
+        self.assertEqual(
+            len(blocked),
+            1,
+            f'Expected exactly 1 blocked task due to file_writes conflict; got statuses={statuses}',
+        )
+
+    @patch('coder.orchestrator.run_coder_with_fallback')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='prompt')
+    @patch('coder.orchestrator.apply_structured_coder_changes', return_value=[])
+    def test_non_overlapping_file_writes_both_merged(self, mock_apply, mock_prompt, mock_coder) -> None:
+        """Two tasks writing distinct paths via file_writes must both be merged successfully."""
+        call_count = [0]
+
+        def fake_coder(*args, **kwargs):
+            idx = call_count[0]
+            call_count[0] += 1
+            path = 'src/module_a.py' if idx == 0 else 'src/module_b.py'
+            return (
+                'raw',
+                {
+                    'status': 'implemented',
+                    'changes': [],
+                    'tests': [],
+                    'summary': 'ok',
+                    'file_writes': [{'path': path, 'content': f'# {path}'}],
+                },
+                'codex',
+            )
+
+        mock_coder.side_effect = fake_coder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.coder').mkdir(parents=True)
+
+            cfg = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {'codex': {'cmd': 'codex', 'model': 'codex'}},
+                'fallbacks': {},
+            }
+            dispatch = {
+                'coding_tasks': [
+                    {'id': 'task-1', 'coder_prompt': 'write a', 'goal': 'g1'},
+                    {'id': 'task-2', 'coder_prompt': 'write b', 'goal': 'g2'},
+                ],
+            }
+            workers = [
+                {'id': 'coder-1', 'agent': 'codex', 'status': 'idle'},
+                {'id': 'coder-2', 'agent': 'codex', 'status': 'idle'},
+            ]
+            parallel_settings = {
+                'enabled': True, 'maxWorkers': 2, 'workers': workers,
+                'verifierBacklogThreshold': 2, 'workerTimeoutSecs': 60, 'keepRuns': 1,
+            }
+
+            _raw, _coder_json, merged = run_parallel_coder_loop(
+                cfg, 'plan', 1, root, {'runId': 'r-sw2'}, dispatch, [], None, parallel_settings,
+            )
+
+        task_details = _coder_json.get('parallelTasks', [])
+        statuses = [t.get('status') for t in task_details]
+        blocked = [s for s in statuses if s == 'blocked']
+        self.assertEqual(
+            len(blocked),
+            0,
+            f'Non-overlapping file_writes should produce no conflicts; got statuses={statuses}',
+        )
 
 
 if __name__ == '__main__':

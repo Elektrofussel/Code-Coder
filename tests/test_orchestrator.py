@@ -1552,6 +1552,173 @@ line 2",
         self.assertIn('dispatch_json', plan['cachedArtifacts'])
         self.assertIn('coder_json', plan['cachedArtifacts'])
 
+    def test_resolve_runtime_recovery_action_restores_parallel_coder_task_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            parallel_dir = coder_dir / 'parallel'
+            parallel_dir.mkdir(parents=True)
+            (coder_dir / 'resume_points.json').write_text(
+                json.dumps({'runId': 'run-p', 'latestLoop': 2, 'safePoint': 'after_coder', 'resumeable': True, 'pendingItems': ['verify'], 'lastReviewStatus': ''}),
+                encoding='utf-8',
+            )
+            (coder_dir / 'loop_state.json').write_text(
+                json.dumps({'last_loop': 1, 'pending_items': ['verify'], 'history': [{'loop': 1, 'coder': 'codex'}]}),
+                encoding='utf-8',
+            )
+            (coder_dir / 'boss_dispatch_2.json').write_text('{"status":"dispatch","goal":"goal"}', encoding='utf-8')
+            (coder_dir / 'boss_dispatch_2.md').write_text('{"status":"dispatch","goal":"goal"}', encoding='utf-8')
+            (coder_dir / 'coder_loop_2.json').write_text(
+                json.dumps(
+                    {
+                        'status': 'partial',
+                        'summary': 'parallel done',
+                        'parallelTasks': [
+                            {'taskId': 'task-1', 'workerId': 'coder-1', 'agent': 'codex', 'status': 'implemented', 'changedFiles': ['src/a.py']},
+                            {'taskId': 'task-2', 'workerId': 'coder-2', 'agent': 'codex', 'status': 'blocked', 'changedFiles': ['src/b.py']},
+                        ],
+                    }
+                ),
+                encoding='utf-8',
+            )
+            (coder_dir / 'coder_loop_2.md').write_text('{"status":"partial","summary":"parallel done"}', encoding='utf-8')
+            (parallel_dir / 'coder_task_2_task-1.json').write_text(
+                json.dumps(
+                    {
+                        'dispatch': {'goal': 'subtask-a', 'coder_prompt': 'implement a'},
+                        'result': {'status': 'implemented', 'summary': 'ok'},
+                        'meta': {'taskId': 'task-1', 'workerId': 'coder-1', 'agent': 'codex', 'changedFiles': ['src/a.py'], 'deletedFiles': []},
+                    }
+                ),
+                encoding='utf-8',
+            )
+
+            plan = resolve_runtime_recovery_action(root, 'resume')
+
+        self.assertTrue(plan['ok'])
+        self.assertEqual(plan['resumeStage'], 'verifier')
+        merged = plan['cachedArtifacts'].get('merged_parallel_tasks') or []
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]['taskId'], 'task-1')
+        self.assertEqual(merged[0]['dispatch']['goal'], 'subtask-a')
+        self.assertEqual(merged[0]['json']['status'], 'implemented')
+
+    @patch('coder.orchestrator.run_boss_stage_with_policy')
+    @patch('coder.orchestrator.run_parallel_verifier_queue')
+    @patch('coder.orchestrator.run_verifier_with_retry')
+    @patch('coder.orchestrator.write_handoff')
+    @patch('coder.orchestrator.build_boss_review_prompt', return_value='review')
+    @patch('coder.orchestrator.build_boss_dispatch_prompt', return_value='dispatch')
+    @patch('coder.orchestrator.build_coder_execution_prompt', return_value='coder')
+    @patch('coder.orchestrator.agent_from_cfg')
+    @patch('coder.orchestrator.open_boss_live')
+    @patch('coder.orchestrator.load_warmup_profiles', return_value={})
+    @patch('coder.orchestrator.record_resume_checkpoint')
+    @patch('coder.orchestrator.supervisor_snapshot')
+    @patch('coder.orchestrator.set_state')
+    @patch('coder.orchestrator.clear_pause_request')
+    @patch('coder.orchestrator.reconcile_runtime_state')
+    @patch('coder.orchestrator._ensure_cc_gate')
+    @patch('coder.orchestrator.save_cfg')
+    @patch('coder.orchestrator.load_cfg')
+    def test_run_resume_verifier_uses_parallel_queue_when_cached_tasks_exist(
+        self,
+        load_cfg_mock,
+        save_cfg_mock,
+        cc_gate_mock,
+        reconcile_mock,
+        clear_pause_mock,
+        set_state_mock,
+        supervisor_mock,
+        checkpoint_mock,
+        warmup_mock,
+        open_boss_live_mock,
+        agent_from_cfg_mock,
+        coder_prompt_mock,
+        dispatch_prompt_mock,
+        review_prompt_mock,
+        handoff_mock,
+        serial_verifier_mock,
+        parallel_verifier_mock,
+        boss_stage_mock,
+    ) -> None:
+        from coder.orchestrator import run as orchestrator_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project_file = root / 'Projekt.md'
+            project_file.write_text('# Project\n', encoding='utf-8')
+            coder_dir = root / '.coder'
+            coder_dir.mkdir()
+            (coder_dir / 'PLAN.md').write_text('PLAN\n', encoding='utf-8')
+
+            load_cfg_mock.return_value = {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'agents': {
+                    'claude': {'cmd': 'claude'},
+                    'codex': {'cmd': 'codex'},
+                    'minimax': {'cmd': 'minimax'},
+                },
+                'fallbacks': {},
+                'parallel': {
+                    'enabled': True,
+                    'bossDynamicScaling': True,
+                    'maxWorkers': 2,
+                    'maxWorkersLimit': 2,
+                    'workers': [{'agent': 'codex', 'count': 2}],
+                },
+                'lastProjectRoot': str(root),
+                'lastProjectFile': str(project_file),
+            }
+
+            boss_agent = AgentSpec(name='claude', cmd='claude', model='claude')
+            verifier_agent = AgentSpec(name='minimax', cmd='minimax', model='minimax')
+            agent_from_cfg_mock.side_effect = [boss_agent, verifier_agent]
+            parallel_verifier_mock.return_value = (
+                '{"status":"accepted","summary":"ok"}',
+                {'status': 'accepted', 'summary': 'ok', 'must_fix': [], 'findings': []},
+            )
+            serial_verifier_mock.return_value = (
+                '{"status":"accepted","summary":"serial"}',
+                {'status': 'accepted', 'summary': 'serial', 'must_fix': [], 'findings': []},
+            )
+            boss_stage_mock.return_value = (
+                '{"status":"done","summary":"done"}',
+                {'status': 'done', 'summary': 'done', 'changes_required': [], 'decision': 'done'},
+            )
+
+            cached_artifacts = {
+                'dispatch_raw': '{"status":"dispatch","goal":"goal"}',
+                'dispatch_json': {'status': 'dispatch', 'goal': 'goal', 'summary': 'goal', 'coding_tasks': [{'id': 'task-1', 'coder_prompt': 'do a', 'goal': 'a'}, {'id': 'task-2', 'coder_prompt': 'do b', 'goal': 'b'}]},
+                'coder_raw': '{"status":"partial","summary":"parallel"}',
+                'coder_json': {
+                    'status': 'partial',
+                    'summary': 'parallel',
+                    'parallelTasks': [
+                        {'taskId': 'task-1', 'status': 'implemented'},
+                        {'taskId': 'task-2', 'status': 'implemented'},
+                    ],
+                },
+                'coder_used': 'parallel',
+                'merged_parallel_tasks': [
+                    {'taskId': 'task-1', 'workerId': 'coder-1', 'agent': 'codex', 'raw': '{}', 'json': {'status': 'implemented'}, 'dispatch': {'goal': 'a', 'coder_prompt': 'do a'}},
+                    {'taskId': 'task-2', 'workerId': 'coder-2', 'agent': 'codex', 'raw': '{}', 'json': {'status': 'implemented'}, 'dispatch': {'goal': 'b', 'coder_prompt': 'do b'}},
+                ],
+            }
+
+            orchestrator_run(
+                str(project_file),
+                max_loops=1,
+                live=False,
+                start_loop=1,
+                resume_stage='verifier',
+                seed_loop_state={'last_loop': 0, 'pending_items': ['verify'], 'history': []},
+                cached_artifacts=cached_artifacts,
+            )
+
+        parallel_verifier_mock.assert_called_once()
+        serial_verifier_mock.assert_not_called()
+
     def test_resolve_runtime_recovery_action_for_restart_loop_filters_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1940,6 +2107,27 @@ line 2",
             self.assertEqual(protocol_text, 'old protocol')
             self.assertEqual(coder_log_text, '')
 
+    @patch('coder.orchestrator.os.getpid', return_value=4242)
+    def test_prepare_run_workspace_resets_parallel_runtime_state(self, getpid_mock) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            coder_dir = root / '.coder'
+            parallel_dir = coder_dir / 'parallel'
+            parallel_dir.mkdir(parents=True)
+            (parallel_dir / 'task_queue.json').write_text('{"tasks":[{"taskId":"task-1","status":"running"}]}', encoding='utf-8')
+            (parallel_dir / 'verifier_queue.json').write_text('{"tasks":[{"taskId":"task-1","status":"needs_fix"}]}', encoding='utf-8')
+            (parallel_dir / 'coder_workers.json').write_text('{"workers":[{"id":"coder-1","status":"running"}]}', encoding='utf-8')
+            (parallel_dir / 'coder_task_1_task-1.json').write_text('{"status":"implemented"}', encoding='utf-8')
+
+            meta = prepare_run_workspace(root, {'boss': 'claude'}, 2)
+
+            archived = list((coder_dir / 'runs').glob(f'legacy-{meta["runId"]}/.coder/parallel/*'))
+            self.assertTrue(archived)
+            self.assertFalse((parallel_dir / 'task_queue.json').exists())
+            self.assertFalse((parallel_dir / 'verifier_queue.json').exists())
+            self.assertFalse((parallel_dir / 'coder_workers.json').exists())
+            self.assertFalse((parallel_dir / 'coder_task_1_task-1.json').exists())
+
     def test_append_protocol_mirrors_into_current_run_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1989,6 +2177,35 @@ line 2",
         set_state_mock.assert_called_once()
         cleanup_mock.assert_called_once()
 
+    @patch('coder.orchestrator_process.cleanup_orphan_agent_processes', return_value=[111, 222])
+    @patch('coder.orchestrator_process._mark_watchdog_terminal')
+    @patch('coder.config.set_state')
+    @patch('coder.orchestrator_process._pid_alive', return_value=False)
+    def test_reconcile_runtime_state_clears_parallel_runtime_state(
+        self,
+        pid_alive_mock,
+        set_state_mock,
+        mark_watchdog_mock,
+        cleanup_mock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parallel_dir = root / '.coder' / 'parallel'
+            parallel_dir.mkdir(parents=True)
+            (parallel_dir / 'task_queue.json').write_text('{"tasks":[{"taskId":"task-1","status":"running"}]}', encoding='utf-8')
+            (parallel_dir / 'coder_workers.json').write_text('{"workers":[{"id":"coder-1","status":"running"}]}', encoding='utf-8')
+            (parallel_dir / 'coder_task_1_task-1.json').write_text('{"status":"implemented"}', encoding='utf-8')
+            with patch('coder.orchestrator_process.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'roles': {'boss': 'claude'}}), patch(
+                'coder.orchestrator_process.load_cfg',
+                return_value={'workspace': str(root), 'roles': {'boss': 'claude'}},
+            ), patch('coder.orchestrator_state.load_current_run', return_value={'pid': 999}):
+                state = reconcile_runtime_state({'workspace': str(root), 'roles': {'boss': 'claude'}}, repair=True)
+
+        self.assertEqual(state['status'], 'idle')
+        self.assertFalse((parallel_dir / 'task_queue.json').exists())
+        self.assertFalse((parallel_dir / 'coder_workers.json').exists())
+        self.assertFalse((parallel_dir / 'coder_task_1_task-1.json').exists())
+
     @patch('coder.orchestrator.has_tmux', return_value=False)
     @patch('coder.orchestrator_process._mark_watchdog_terminal')
     @patch('coder.config.set_state')
@@ -2015,6 +2232,42 @@ line 2",
 
         self.assertEqual(result['killedPids'], [333, 444])
         set_state_mock.assert_called_once()
+
+    @patch('coder.orchestrator.has_tmux', return_value=False)
+    @patch('coder.orchestrator_process._mark_watchdog_terminal')
+    @patch('coder.config.set_state')
+    @patch('coder.orchestrator_process.cleanup_orphan_agent_processes', return_value=[333])
+    @patch('coder.orchestrator_process._terminate_pids', return_value=[444])
+    @patch('coder.orchestrator_process._pid_alive', return_value=True)
+    @patch('coder.orchestrator_process.get_state', return_value={'status': 'running', 'projectRoot': '/tmp/demo', 'roles': {'boss': 'claude'}, 'runPid': 777})
+    @patch('coder.orchestrator_process.load_cfg', return_value={'workspace': '/tmp/demo', 'roles': {'boss': 'claude'}})
+    def test_stop_active_run_clears_parallel_runtime_state(
+        self,
+        load_cfg_mock,
+        get_state_mock,
+        pid_alive_mock,
+        terminate_mock,
+        cleanup_mock,
+        set_state_mock,
+        mark_watchdog_mock,
+        has_tmux_mock,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parallel_dir = root / '.coder' / 'parallel'
+            parallel_dir.mkdir(parents=True)
+            (parallel_dir / 'task_queue.json').write_text('{"tasks":[{"taskId":"task-1","status":"running"}]}', encoding='utf-8')
+            (parallel_dir / 'verifier_queue.json').write_text('{"tasks":[{"taskId":"task-1","status":"needs_fix"}]}', encoding='utf-8')
+            (parallel_dir / 'coder_workers.json').write_text('{"workers":[{"id":"coder-1","status":"running"}]}', encoding='utf-8')
+            (parallel_dir / 'verifier_task_1_task-1.json').write_text('{"status":"accepted"}', encoding='utf-8')
+            with patch('coder.orchestrator_state.load_current_run', return_value={'pid': 777, 'status': 'running'}), \
+                patch('coder.orchestrator_process._collect_descendants', return_value={777, 778}):
+                stop_active_run(root, stop_boss=True)
+
+        self.assertFalse((parallel_dir / 'task_queue.json').exists())
+        self.assertFalse((parallel_dir / 'verifier_queue.json').exists())
+        self.assertFalse((parallel_dir / 'coder_workers.json').exists())
+        self.assertFalse((parallel_dir / 'verifier_task_1_task-1.json').exists())
 
     @patch('coder.orchestrator.get_state', return_value={'status': 'idle'})
     @patch('coder.orchestrator.load_cfg', return_value={'roles': {'boss': 'claude'}})

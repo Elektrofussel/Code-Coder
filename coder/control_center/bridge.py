@@ -19,7 +19,7 @@ from .registry import (
     SubscriptionRegistry,
     is_control_center_initialized,
 )
-from .models import AccessType
+from .models import AccessType, get_default_provider
 from .setup import (
     CLAUDE_RUNTIME_ALLOWED_TOOLS,
     CLAUDE_RUNTIME_SETTING_SOURCES,
@@ -61,8 +61,11 @@ def _prefer_agent(candidate, current) -> bool:
 
 def cc_provider_to_agent_name(provider_id: str) -> str:
     """Map a CC provider ID to the main config agent name."""
-    candidate = _PROVIDER_AGENT_ALIASES.get(provider_id, provider_id)
-    return candidate if candidate in AGENT_CATALOG else provider_id
+    normalized = str(provider_id or "").strip()
+    if not normalized:
+        return ""
+    candidate = _PROVIDER_AGENT_ALIASES.get(normalized, normalized)
+    return candidate if candidate in AGENT_CATALOG else normalized
 
 
 def _command_available(cmd: str) -> bool:
@@ -114,12 +117,15 @@ def sync_cc_to_config() -> dict:
         return cfg
 
     pr = ProviderRegistry()
-    pr.load_defaults()  # Ensure supported_roles stay in sync with code changes
     sr = SubscriptionRegistry()
     ar = AgentRegistry()
 
     cc_agents = ar.list_all()
     cc_providers = {p.id: p for p in pr.list_all()}
+    for provider_id, provider in list(cc_providers.items()):
+        default = get_default_provider(provider_id)
+        if default:
+            provider.supported_roles = default.supported_roles
     cc_subscriptions = {s.id: s for s in sr.list_all()}
 
     if not cc_agents:
@@ -149,6 +155,12 @@ def sync_cc_to_config() -> dict:
     canonical_agents: dict[str, object] = {}
     for cc_agent in active_cc_agents:
         candidate_name = cc_provider_to_agent_name(cc_agent.preferred_provider_id)
+        if not candidate_name:
+            logger.warning(
+                "Skipping Control Center agent %s because it has no preferred provider configured",
+                getattr(cc_agent, "name", "<unknown>"),
+            )
+            continue
         current = canonical_agents.get(candidate_name)
         if _prefer_agent(cc_agent, current):
             canonical_agents[candidate_name] = cc_agent

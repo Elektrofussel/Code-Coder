@@ -12,6 +12,27 @@ METRICS_FILE = Path.home() / '.coder' / 'metrics.json'
 METRICS_PROM = Path.home() / '.coder' / 'metrics.prom'
 
 
+def _task_queue_status_counts(tasks: list[dict]) -> dict[str, int]:
+    counts = {
+        'total': len(tasks or []),
+        'pending': 0,
+        'running': 0,
+        'completed': 0,
+        'blocked': 0,
+    }
+    for task in tasks or []:
+        status = str(task.get('status') or task.get('stage') or '').strip().lower()
+        if status in {'queued', 'pending', 'waiting'}:
+            counts['pending'] += 1
+        elif status in {'running', 'dispatch', 'starting', 'warmup', 'recovering'}:
+            counts['running'] += 1
+        else:
+            counts['completed'] += 1
+            if status in {'blocked', 'failed', 'error', 'cancelled'}:
+                counts['blocked'] += 1
+    return counts
+
+
 def collect_metrics(project_root: Path | None = None) -> dict:
     """Collect current runtime metrics."""
     cfg = load_cfg()
@@ -41,12 +62,16 @@ def collect_metrics(project_root: Path | None = None) -> dict:
         try:
             from .orchestrator import parallel_runtime_snapshot
             parallel = parallel_runtime_snapshot(project_root, cfg)
+            task_counts = _task_queue_status_counts(list(parallel.get('taskQueue') or []))
             metrics['parallel'] = {
                 'enabled': parallel.get('enabled', False),
                 'max_workers': parallel.get('maxWorkers', 0),
                 'active_workers': len([w for w in (parallel.get('workers') or []) if w.get('status') == 'running']),
-                'task_queue_total': len(parallel.get('taskQueue', [])),
-                'task_queue_pending': len([t for t in parallel.get('taskQueue', []) if t.get('stage') not in ('accepted', 'merged', 'cancelled')]),
+                'task_queue_total': task_counts['total'],
+                'task_queue_pending': task_counts['pending'],
+                'task_queue_running': task_counts['running'],
+                'task_queue_completed': task_counts['completed'],
+                'task_queue_blocked': task_counts['blocked'],
                 'verifier_queue': len(parallel.get('verifierQueue', [])),
             }
         except Exception:
@@ -127,6 +152,18 @@ def export_metrics_prometheus(path: str | Path | None = None) -> str:
         lines.append('# HELP code_coder_task_queue_total Total tasks in queue')
         lines.append('# TYPE code_coder_task_queue_total gauge')
         lines.append(f'code_coder_task_queue_total {parallel.get("task_queue_total", 0)}')
+
+        lines.append('# HELP code_coder_task_queue_pending Pending tasks in queue')
+        lines.append('# TYPE code_coder_task_queue_pending gauge')
+        lines.append(f'code_coder_task_queue_pending {parallel.get("task_queue_pending", 0)}')
+
+        lines.append('# HELP code_coder_task_queue_running Running tasks in queue')
+        lines.append('# TYPE code_coder_task_queue_running gauge')
+        lines.append(f'code_coder_task_queue_running {parallel.get("task_queue_running", 0)}')
+
+        lines.append('# HELP code_coder_task_queue_completed Completed tasks in queue')
+        lines.append('# TYPE code_coder_task_queue_completed gauge')
+        lines.append(f'code_coder_task_queue_completed {parallel.get("task_queue_completed", 0)}')
 
         lines.append('# HELP code_coder_verifier_queue Verifier queue length')
         lines.append('# TYPE code_coder_verifier_queue gauge')

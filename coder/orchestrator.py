@@ -843,10 +843,27 @@ def parallel_runtime_snapshot(project_root: Path, cfg: dict) -> dict:
             verifier_queue = data if isinstance(data, dict) else {}
         else:
             workers_state = data if isinstance(data, dict) else {}
+    worker_tasks = list((workers_state or {}).get('tasks') or [])
+    workers = list((workers_state or {}).get('workers') or settings.get('workers') or [])
+    if not workers and worker_tasks:
+        workers = [
+            {
+                'id': str(item.get('workerId') or ''),
+                'agent': str(item.get('agent') or ''),
+                'status': str(item.get('status') or 'idle'),
+                'taskId': str(item.get('taskId') or ''),
+            }
+            for item in worker_tasks
+        ]
     return {
         'enabled': bool(settings.get('enabled')),
+        'bossDynamicScaling': bool(settings.get('bossDynamicScaling')),
         'maxWorkers': int(settings.get('maxWorkers') or 1),
-        'workers': list((workers_state or {}).get('workers') or settings.get('workers') or []),
+        'maxWorkersLimit': int(settings.get('maxWorkersLimit') or 1),
+        'allowFallbackAsWorker': bool(settings.get('allowFallbackAsWorker')),
+        'fallbackWorkerPolicy': str(settings.get('fallbackWorkerPolicy') or 'explicit'),
+        'workers': workers,
+        'workerTasks': worker_tasks,
         'taskQueue': list((task_queue or {}).get('tasks') or []),
         'verifierQueue': list((verifier_queue or {}).get('tasks') or []),
     }
@@ -1034,6 +1051,24 @@ def run_parallel_coder_loop(
     )
     # Prune old run directories after each parallel loop.
     cleanup_parallel_runs(project_root, keep=int(parallel_settings.get('keepRuns') or 5))
+
+    # Pass 1: materialise structured writes (file_writes/mkdirs/deletions from coder JSON) into
+    # every worker workspace that isn't already blocked, then re-collect the true file footprint.
+    # Conflict detection MUST happen after this pass so that files introduced only via file_writes
+    # are visible to detect_parallel_conflicts — otherwise two tasks writing the same path through
+    # file_writes would both pass the check and the last writer would silently win.
+    for result in results:
+        coder_json_pre = dict(result.get('json') or {})
+        if str(coder_json_pre.get('status') or '').lower() == 'blocked':
+            continue
+        workspace_pre = Path(result.get('workspace') or project_root)
+        apply_structured_changes_to_workspace(workspace_pre, project_root, coder_json_pre)
+        if not dry_run:
+            changes_pre = collect_workspace_changes(project_root, workspace_pre)
+            result['changedFiles'] = changes_pre['changed']
+            result['deletedFiles'] = changes_pre['deleted']
+
+    # Pass 2: detect conflicts on the post-structured-write file footprint, then apply.
     conflicts = detect_parallel_conflicts(results)
     conflict_map = {str(item.get('taskId') or ''): list(item.get('paths') or []) for item in conflicts}
     aggregated_changes: list[str] = []
@@ -1050,17 +1085,7 @@ def run_parallel_coder_loop(
             coder_json['summary'] = detail
             coder_json['notes'] = detail
         elif str(coder_json.get('status') or '').lower() != 'blocked':
-            # Apply structured changes to worker workspace BEFORE collecting changes
-            # This ensures file_writes from API-based coders are actually written to the workspace
-            workspace = Path(result.get('workspace') or project_root)
-            structured_applied = apply_structured_changes_to_workspace(workspace, project_root, coder_json)
-            # Now collect changes (including the newly written files)
-            if not dry_run:
-                # Re-collect workspace changes after applying structured changes
-                changes = collect_workspace_changes(project_root, workspace)
-                result['changedFiles'] = changes['changed']
-                result['deletedFiles'] = changes['deleted']
-
+            # Structured changes already applied to workspace in Pass 1; just apply to project root.
             # Dry-Run: skip actual file changes, just report what would be merged.
             if dry_run:
                 changed = list(result.get('changedFiles') or [])
@@ -1095,7 +1120,42 @@ def run_parallel_coder_loop(
         parallel_artifact = parallel_dir(project_root) / f'coder_task_{loop}_{task_id}.json'
         write_parallel_json(parallel_artifact, {'dispatch': result.get('dispatch') or {}, 'result': coder_json, 'meta': detail})
 
-    write_parallel_json(task_queue_path(project_root), _parallel_state_payload(loop, task_details, workers, stage='coder-finished'))
+    with _status_lock:
+        final_worker_tasks = [
+            {
+                'taskId': str(item.get('taskId') or ''),
+                'workerId': str(item.get('workerId') or ''),
+                'agent': str(item.get('agent') or ''),
+                'status': str(item.get('status') or 'idle'),
+                'title': str(item.get('title') or ''),
+                'summary': str(item.get('summary') or ''),
+                'changedFiles': list(item.get('changedFiles') or []),
+                'deletedFiles': list(item.get('deletedFiles') or []),
+            }
+            for item in task_details
+        ]
+        final_workers_view = [
+            {
+                'id': item.get('workerId'),
+                'agent': item.get('agent'),
+                'status': item.get('status'),
+                'taskId': item.get('taskId'),
+            }
+            for item in final_worker_tasks
+        ]
+        write_parallel_json(
+            workers_state_path(project_root),
+            {
+                'loop': int(loop),
+                'tasks': final_worker_tasks,
+                'workers': final_workers_view,
+                'updatedAt': ts(),
+            },
+        )
+        write_parallel_json(
+            task_queue_path(project_root),
+            _parallel_state_payload(loop, task_details, workers, stage='coder-finished'),
+        )
     overall_status = 'implemented'
     if not merged_tasks:
         overall_status = 'blocked'
@@ -2388,6 +2448,7 @@ def run(
                 coder_raw = str(loop_cached_artifacts.get('coder_raw') or '')
                 coder_json = loop_cached_artifacts.get('coder_json')
                 coder_used = str(loop_cached_artifacts.get('coder_used') or roles['coder'])
+                merged_parallel_tasks = list(loop_cached_artifacts.get('merged_parallel_tasks') or [])
                 if not isinstance(coder_json, dict):
                     append_protocol(project_root, 'system', f'loop-{i}-blocked', f'Resume moeglich, aber coder_loop_{i}.json fehlt fuer Stage {loop_resume_stage}')
                     break
@@ -2446,6 +2507,8 @@ def run(
                         verifier_fallback=verifier_fb,
                     )
                 else:
+                    if parallel_mode and not merged_parallel_tasks:
+                        append_protocol(project_root, 'system', f'parallel-resume-fallback-{i}', 'Keine persistierten Parallel-Task-Artefakte fuer den Resume-Verifier gefunden; serialer Verifier-Fallback wird verwendet.')
                     verifier_raw, verifier_json = run_verifier_with_retry(
                         verifier,
                         plan,
@@ -4359,4 +4422,3 @@ def main() -> None:
 
 if __name__ == '__main__':
     main()
-

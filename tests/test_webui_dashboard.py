@@ -62,6 +62,40 @@ class TestDashboardAPI:
         
         data = response.get_json()
         assert data['success'] is True
+
+    def test_get_metrics_surfaces_parallel_queue_breakdown(self, client, tmp_path, monkeypatch):
+        from coder.parallel import write_parallel_json
+
+        queue_dir = tmp_path / '.coder' / 'parallel'
+        queue_dir.mkdir(parents=True)
+        write_parallel_json(
+            queue_dir / 'task_queue.json',
+            {'tasks': [{'taskId': 'task-1', 'status': 'queued'}, {'taskId': 'task-2', 'status': 'running'}]},
+        )
+        write_parallel_json(
+            queue_dir / 'coder_workers.json',
+            {'workers': [{'id': 'coder-1', 'agent': 'codex', 'status': 'running', 'taskId': 'task-2'}]},
+        )
+
+        monkeypatch.setattr(
+            'coder.metrics.load_cfg',
+            lambda: {
+                'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
+                'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]},
+            },
+        )
+        monkeypatch.setattr(
+            'coder.metrics.get_state',
+            lambda: {'status': 'running', 'projectRoot': str(tmp_path), 'runId': 'run-1', 'loop': 1},
+        )
+
+        response = client.get(f'/api/dashboard/metrics?project_root={tmp_path}')
+        assert response.status_code == 200
+
+        data = response.get_json()['data']
+        assert data['parallel']['active_workers'] == 1
+        assert data['parallel']['task_queue_pending'] == 1
+        assert data['parallel']['task_queue_running'] == 1
     
     def test_get_system_info(self, client):
         """Test GET /api/system/info endpoint."""

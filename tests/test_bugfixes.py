@@ -14,6 +14,8 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 # Add parent to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -231,6 +233,37 @@ class TestWebuiRegressionFixes:
             config.ENABLE_IN_MEMORY_CACHE = original_cache_setting
             clear_cache()
 
+    def test_create_app_tolerates_partial_config_modules(self):
+        """WebUI startup should not crash if older deployments miss newer config fields."""
+        from coder.webui import config
+        from coder.webui.server import create_app
+
+        had_workers = hasattr(config, "WEBUI_WORKERS")
+        had_cache = hasattr(config, "ENABLE_IN_MEMORY_CACHE")
+        had_rate = hasattr(config, "ENABLE_IN_MEMORY_RATE_LIMIT")
+        original_workers = getattr(config, "WEBUI_WORKERS", None)
+        original_cache = getattr(config, "ENABLE_IN_MEMORY_CACHE", None)
+        original_rate = getattr(config, "ENABLE_IN_MEMORY_RATE_LIMIT", None)
+        try:
+            if had_workers:
+                delattr(config, "WEBUI_WORKERS")
+            if had_cache:
+                delattr(config, "ENABLE_IN_MEMORY_CACHE")
+            if had_rate:
+                delattr(config, "ENABLE_IN_MEMORY_RATE_LIMIT")
+
+            app = create_app()
+            client = app.test_client()
+            response = client.get("/api/health")
+            assert response.status_code == 200
+        finally:
+            if had_workers:
+                setattr(config, "WEBUI_WORKERS", original_workers)
+            if had_cache:
+                setattr(config, "ENABLE_IN_MEMORY_CACHE", original_cache)
+            if had_rate:
+                setattr(config, "ENABLE_IN_MEMORY_RATE_LIMIT", original_rate)
+
     def test_audit_logs_include_sensitive_get_requests(self):
         """Sensitive GET endpoints should be written to the audit log."""
         from coder.webui.server import create_app
@@ -253,6 +286,68 @@ class TestWebuiRegressionFixes:
             finally:
                 middleware.AUDIT_BUFFER.clear()
                 middleware.AUDIT_LOG_FILE = original_log_file
+
+    def test_json_db_migration_is_idempotent(self, tmp_path):
+        """JSON->DB migration should be rerunnable without duplicate legacy sessions."""
+        from coder.webui import database as dbmod
+        from coder.webui.models import Base, Project, ChatSession, ChatMessage, Setting
+
+        db_path = tmp_path / "coder.db"
+        projects_file = tmp_path / "projects.json"
+        chat_dir = tmp_path / "chat_history"
+        chat_dir.mkdir()
+
+        project_id = "11111111-1111-1111-1111-111111111111"
+        projects_file.write_text(
+            json.dumps(
+                {
+                    "projects": [
+                        {
+                            "id": project_id,
+                            "name": "Alpha",
+                            "path": "/tmp/alpha",
+                            "isActive": True,
+                            "tags": ["alpha"],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        (chat_dir / f"{project_id}.jsonl").write_text(
+            json.dumps({"role": "user", "content": "hello", "timestamp": time.time()}) + "\n",
+            encoding="utf-8",
+        )
+
+        engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+        Base.metadata.create_all(bind=engine)
+
+        original_projects_file = dbmod.PROJECTS_FILE
+        original_chat_history_dir = dbmod.CHAT_HISTORY_DIR
+        original_lock_file = dbmod.MIGRATION_LOCK_FILE
+        original_session_local = dbmod.SessionLocal
+        try:
+            dbmod.PROJECTS_FILE = projects_file
+            dbmod.CHAT_HISTORY_DIR = chat_dir
+            dbmod.MIGRATION_LOCK_FILE = tmp_path / ".json_migration.lock"
+            dbmod.SessionLocal = SessionLocal
+
+            dbmod.migrate_from_json()
+            dbmod.migrate_from_json()
+
+            with dbmod.get_db() as db:
+                assert db.query(Project).count() == 1
+                assert db.query(ChatSession).count() == 1
+                assert db.query(ChatMessage).count() == 1
+                marker = db.get(Setting, dbmod.MIGRATION_SETTING_KEY)
+                assert marker is not None
+        finally:
+            dbmod.PROJECTS_FILE = original_projects_file
+            dbmod.CHAT_HISTORY_DIR = original_chat_history_dir
+            dbmod.MIGRATION_LOCK_FILE = original_lock_file
+            dbmod.SessionLocal = original_session_local
+            engine.dispose()
 
     def test_backup_import_rejects_path_traversal_archive(self):
         """Backup import must reject archives with escaping members."""
@@ -412,6 +507,358 @@ class TestWebuiRegressionFixes:
         assert branches[0]["current"] is True
         assert branches[0]["remote"] is False
         assert branches[2]["remote"] is True
+
+    def test_config_migration_normalizes_webui_agent_fields_and_drops_empty_names(self):
+        """WebUI snake_case agent fields should be canonicalized for the orchestrator."""
+        from coder.config import _migrate_cfg
+
+        migrated, changed = _migrate_cfg({
+            "agents": {
+                "": {"cmd": "claude"},
+                "minimax": {
+                    "cmd": "claude",
+                    "provider_base_url": "https://api.minimax.io/anthropic",
+                    "provider_env_key": "MINIMAX_API_KEY",
+                    "permission_mode": "acceptEdits",
+                    "yolo_flags": "--dangerously-skip-permissions",
+                    "system_prompt": "hello",
+                },
+            },
+            "roles": {},
+            "fallbacks": {},
+        })
+
+        assert changed is True
+        assert "" not in migrated["agents"]
+        agent = migrated["agents"]["minimax"]
+        assert agent["providerBaseUrl"] == "https://api.minimax.io/anthropic"
+        assert agent["providerEnvKey"] == "MINIMAX_API_KEY"
+        assert agent["permissionMode"] == "acceptEdits"
+        assert agent["yoloFlags"] == "--dangerously-skip-permissions"
+        assert agent["systemPrompt"] == "hello"
+        assert "provider_base_url" not in agent
+        assert "permission_mode" not in agent
+
+    def test_noninteractive_control_center_setup_syncs_runtime_config(self, tmp_path):
+        """Successful Control Center setup should sync the main runtime config immediately."""
+        import importlib
+        from coder import config as cfg_mod
+        from coder.control_center import registry as reg_mod
+        from coder.control_center.setup import run_setup_wizard
+
+        original_cfg_base = cfg_mod.BASE
+        original_cfg_file = cfg_mod.CFG
+        original_log = cfg_mod.LOG
+        original_state = cfg_mod.STATE
+        original_providers = reg_mod.CC_PROVIDERS
+        original_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        original_agents = reg_mod.CC_AGENTS
+        original_cc_config = reg_mod.CC_CONFIG
+        original_cc_base = reg_mod.CC_BASE
+        original_cc_cache = dict(reg_mod._cc_payload_cache)
+        try:
+            cfg_mod.BASE = tmp_path / "coder-home"
+            cfg_mod.CFG = cfg_mod.BASE / "config.json"
+            cfg_mod.LOG = cfg_mod.BASE / "runs.log"
+            cfg_mod.STATE = cfg_mod.BASE / "state.json"
+            cfg_mod.invalidate_cfg_cache()
+
+            reg_mod.CC_BASE = tmp_path / "control_center"
+            reg_mod.CC_PROVIDERS = reg_mod.CC_BASE / "providers.json"
+            reg_mod.CC_SUBSCRIPTIONS = reg_mod.CC_BASE / "subscriptions.json"
+            reg_mod.CC_AGENTS = reg_mod.CC_BASE / "agents.json"
+            reg_mod.CC_CONFIG = reg_mod.CC_BASE / "config.json"
+            reg_mod._cc_payload_cache.clear()
+            importlib.reload(reg_mod)
+            reg_mod.CC_BASE = tmp_path / "control_center"
+            reg_mod.CC_PROVIDERS = reg_mod.CC_BASE / "providers.json"
+            reg_mod.CC_SUBSCRIPTIONS = reg_mod.CC_BASE / "subscriptions.json"
+            reg_mod.CC_AGENTS = reg_mod.CC_BASE / "agents.json"
+            reg_mod.CC_CONFIG = reg_mod.CC_BASE / "config.json"
+            reg_mod._cc_payload_cache.clear()
+
+            result = run_setup_wizard(
+                interactive=False,
+                provider_id="anthropic",
+                subscription_name="claude",
+                agent_name="main",
+                agent_role="boss",
+                strict=False,
+            )
+
+            assert result["success"] is True
+            cfg = cfg_mod.load_cfg()
+            assert "claude" in cfg.get("agents", {})
+            assert "" not in cfg.get("agents", {})
+        finally:
+            cfg_mod.BASE = original_cfg_base
+            cfg_mod.CFG = original_cfg_file
+            cfg_mod.LOG = original_log
+            cfg_mod.STATE = original_state
+            cfg_mod.invalidate_cfg_cache()
+            reg_mod.CC_BASE = original_cc_base
+            reg_mod.CC_PROVIDERS = original_providers
+            reg_mod.CC_SUBSCRIPTIONS = original_subscriptions
+            reg_mod.CC_AGENTS = original_agents
+            reg_mod.CC_CONFIG = original_cc_config
+            reg_mod._cc_payload_cache.clear()
+            reg_mod._cc_payload_cache.update(original_cc_cache)
+
+    def test_control_center_webui_setup_endpoint(self, tmp_path):
+        """The WebUI should expose a usable Control Center setup contract."""
+        from coder import config as cfg_mod
+        from coder.control_center import registry as reg_mod
+        from coder.webui.server import create_app
+
+        original_cfg_base = cfg_mod.BASE
+        original_cfg_file = cfg_mod.CFG
+        original_log = cfg_mod.LOG
+        original_state = cfg_mod.STATE
+        original_providers = reg_mod.CC_PROVIDERS
+        original_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        original_agents = reg_mod.CC_AGENTS
+        original_cc_config = reg_mod.CC_CONFIG
+        original_cc_base = reg_mod.CC_BASE
+        original_cc_cache = dict(reg_mod._cc_payload_cache)
+        try:
+            cfg_mod.BASE = tmp_path / "coder-home"
+            cfg_mod.CFG = cfg_mod.BASE / "config.json"
+            cfg_mod.LOG = cfg_mod.BASE / "runs.log"
+            cfg_mod.STATE = cfg_mod.BASE / "state.json"
+            cfg_mod.invalidate_cfg_cache()
+
+            reg_mod.CC_BASE = tmp_path / "control_center"
+            reg_mod.CC_PROVIDERS = reg_mod.CC_BASE / "providers.json"
+            reg_mod.CC_SUBSCRIPTIONS = reg_mod.CC_BASE / "subscriptions.json"
+            reg_mod.CC_AGENTS = reg_mod.CC_BASE / "agents.json"
+            reg_mod.CC_CONFIG = reg_mod.CC_BASE / "config.json"
+            reg_mod._cc_payload_cache.clear()
+
+            app = create_app()
+            client = app.test_client()
+
+            status_before = client.get("/api/control-center/status")
+            assert status_before.status_code == 200
+            before_data = status_before.get_json()["data"]
+            assert before_data["initialized"] is False
+            assert before_data["providers"] == 0
+            assert before_data["providers_detail"] == []
+
+            setup = client.post(
+                "/api/control-center/setup",
+                json={
+                    "provider_id": "anthropic",
+                    "subscription_name": "claude",
+                    "agent_name": "main",
+                    "agent_role": "boss",
+                    "strict": False,
+                },
+            )
+            assert setup.status_code == 200
+            payload = setup.get_json()
+            assert payload["success"] is True
+
+            status_after = client.get("/api/control-center/status")
+            assert status_after.status_code == 200
+            data = status_after.get_json()["data"]
+            assert data["initialized"] is True
+            assert data["system_mode"] in {"DEGRADED", "READY"}
+        finally:
+            cfg_mod.BASE = original_cfg_base
+            cfg_mod.CFG = original_cfg_file
+            cfg_mod.LOG = original_log
+            cfg_mod.STATE = original_state
+            cfg_mod.invalidate_cfg_cache()
+            reg_mod.CC_BASE = original_cc_base
+            reg_mod.CC_PROVIDERS = original_providers
+            reg_mod.CC_SUBSCRIPTIONS = original_subscriptions
+            reg_mod.CC_AGENTS = original_agents
+            reg_mod.CC_CONFIG = original_cc_config
+            reg_mod._cc_payload_cache.clear()
+            reg_mod._cc_payload_cache.update(original_cc_cache)
+
+    def test_control_center_webui_setup_accepts_verified_oauth(self, tmp_path):
+        """Verified OAuth logins should satisfy strict setup in the WebUI."""
+        from coder import config as cfg_mod
+        from coder.control_center import registry as reg_mod
+        from coder.webui.server import create_app
+        from unittest.mock import patch
+
+        original_cfg_base = cfg_mod.BASE
+        original_cfg_file = cfg_mod.CFG
+        original_log = cfg_mod.LOG
+        original_state = cfg_mod.STATE
+        original_providers = reg_mod.CC_PROVIDERS
+        original_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        original_agents = reg_mod.CC_AGENTS
+        original_cc_config = reg_mod.CC_CONFIG
+        original_cc_base = reg_mod.CC_BASE
+        original_cc_cache = dict(reg_mod._cc_payload_cache)
+        try:
+            cfg_mod.BASE = tmp_path / "coder-home"
+            cfg_mod.CFG = cfg_mod.BASE / "config.json"
+            cfg_mod.LOG = cfg_mod.BASE / "runs.log"
+            cfg_mod.STATE = cfg_mod.BASE / "state.json"
+            cfg_mod.invalidate_cfg_cache()
+
+            reg_mod.CC_BASE = tmp_path / "control_center"
+            reg_mod.CC_PROVIDERS = reg_mod.CC_BASE / "providers.json"
+            reg_mod.CC_SUBSCRIPTIONS = reg_mod.CC_BASE / "subscriptions.json"
+            reg_mod.CC_AGENTS = reg_mod.CC_BASE / "agents.json"
+            reg_mod.CC_CONFIG = reg_mod.CC_BASE / "config.json"
+            reg_mod._cc_payload_cache.clear()
+
+            app = create_app()
+            client = app.test_client()
+            with patch("coder.webui.routes.control_center._get_oauth_session", return_value={
+                "id": "sess-1",
+                "provider_id": "anthropic",
+                "verified": True,
+            }), patch("coder.webui.routes.control_center._terminate_oauth_session") as terminate:
+                response = client.post(
+                    "/api/control-center/setup",
+                    json={
+                        "provider_id": "anthropic",
+                        "subscription_name": "claude",
+                        "agent_name": "main",
+                        "agent_role": "boss",
+                        "oauth_session_id": "sess-1",
+                        "strict": True,
+                    },
+                )
+            assert response.status_code == 200
+            payload = response.get_json()
+            assert payload["success"] is True
+            subscription = payload["data"]["subscription"]
+            assert subscription["credential_ref"]
+            assert payload["data"]["system_mode"] == "READY"
+            terminate.assert_called_once_with("sess-1")
+        finally:
+            cfg_mod.BASE = original_cfg_base
+            cfg_mod.CFG = original_cfg_file
+            cfg_mod.LOG = original_log
+            cfg_mod.STATE = original_state
+            cfg_mod.invalidate_cfg_cache()
+            reg_mod.CC_BASE = original_cc_base
+            reg_mod.CC_PROVIDERS = original_providers
+            reg_mod.CC_SUBSCRIPTIONS = original_subscriptions
+            reg_mod.CC_AGENTS = original_agents
+            reg_mod.CC_CONFIG = original_cc_config
+            reg_mod._cc_payload_cache.clear()
+            reg_mod._cc_payload_cache.update(original_cc_cache)
+
+    def test_control_center_oauth_session_routes(self):
+        """OAuth session routes should expose start, input, verify and stop contracts."""
+        from unittest.mock import patch
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+        fake_session = {
+            "id": "sess-1",
+            "provider_id": "anthropic",
+            "hint": "hint",
+            "command_display": "claude",
+            "runner_user": None,
+            "running": True,
+            "returncode": None,
+            "verified": False,
+            "output": "hello",
+            "created_at": 1,
+            "updated_at": 1,
+        }
+
+        with patch("coder.webui.routes.control_center._start_oauth_session", return_value=(fake_session, None)):
+            response = client.post("/api/control-center/oauth/start", json={"provider_id": "anthropic"})
+        assert response.status_code == 200
+        assert response.get_json()["data"]["id"] == "sess-1"
+
+        with patch("coder.webui.routes.control_center._get_oauth_session", return_value=fake_session):
+            status_response = client.get("/api/control-center/oauth/sess-1")
+        assert status_response.status_code == 200
+        assert status_response.get_json()["data"]["provider_id"] == "anthropic"
+
+        with patch("coder.webui.routes.control_center._send_oauth_session_input", return_value=(True, None)), \
+             patch("coder.webui.routes.control_center._get_oauth_session", return_value=fake_session):
+            input_response = client.post("/api/control-center/oauth/sess-1/input", json={"text": "/login\n"})
+        assert input_response.status_code == 200
+
+        verified_session = dict(fake_session)
+        verified_session["verified"] = True
+        verified_session["verification_detail"] = "ok"
+        with patch("coder.webui.routes.control_center._verify_oauth_session", return_value=(verified_session, None)):
+            verify_response = client.post("/api/control-center/oauth/sess-1/verify")
+        assert verify_response.status_code == 200
+        assert verify_response.get_json()["data"]["verified"] is True
+
+        with patch("coder.webui.routes.control_center._terminate_oauth_session", return_value=True):
+            delete_response = client.delete("/api/control-center/oauth/sess-1")
+        assert delete_response.status_code == 200
+
+    def test_control_center_oauth_session_input_rejects_oversized_payload(self):
+        """OAuth PTY writes should reject oversized input before reaching the terminal."""
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+
+        response = client.post("/api/control-center/oauth/sess-1/input", json={"text": "x" * 2048})
+        assert response.status_code == 400
+        assert "Input too long" in response.get_json()["error"]
+
+    def test_control_center_setup_rejects_unverified_oauth_session(self):
+        """Strict OAuth setup must use a verified server-side session."""
+        from unittest.mock import patch
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+
+        with patch("coder.webui.routes.control_center._get_oauth_session", return_value={
+            "id": "sess-1",
+            "provider_id": "anthropic",
+            "verified": False,
+        }):
+            response = client.post(
+                "/api/control-center/setup",
+                json={
+                    "provider_id": "anthropic",
+                    "subscription_name": "claude",
+                    "agent_name": "main",
+                    "agent_role": "boss",
+                    "oauth_session_id": "sess-1",
+                    "strict": True,
+                },
+            )
+        assert response.status_code == 400
+        assert "not verified yet" in response.get_json()["error"]
+
+    def test_control_center_setup_rejects_oauth_provider_mismatch(self):
+        """OAuth setup must not accept a verified session for a different provider."""
+        from unittest.mock import patch
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+
+        with patch("coder.webui.routes.control_center._get_oauth_session", return_value={
+            "id": "sess-1",
+            "provider_id": "openai",
+            "verified": True,
+        }):
+            response = client.post(
+                "/api/control-center/setup",
+                json={
+                    "provider_id": "anthropic",
+                    "subscription_name": "claude",
+                    "agent_name": "main",
+                    "agent_role": "boss",
+                    "oauth_session_id": "sess-1",
+                    "strict": True,
+                },
+            )
+        assert response.status_code == 400
+        assert "provider mismatch" in response.get_json()["error"]
 
     def test_update_lock_prevents_parallel_updates(self):
         """Concurrent update attempts should fail fast while a lock exists."""

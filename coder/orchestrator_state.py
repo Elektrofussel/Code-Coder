@@ -22,6 +22,20 @@ from .defaults import (
 )
 
 
+def _atomic_write(path: Path, text: str) -> None:
+    """Write text atomically when possible to avoid truncated JSON state."""
+    tmp_path = path.with_suffix(path.suffix + '.tmp')
+    try:
+        tmp_path.write_text(text, encoding='utf-8')
+        tmp_path.replace(path)
+    except OSError:
+        path.write_text(text, encoding='utf-8')
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Agent log helpers
 # ---------------------------------------------------------------------------
@@ -70,8 +84,9 @@ def load_loop_state(project_root: Path) -> dict:
 def save_loop_state(project_root: Path, state: dict) -> None:
     path = loop_state_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
-    _write_current_run_copy(project_root, '.coder/loop_state.json', json.dumps(state, ensure_ascii=False, indent=2) + '\n')
+    text = json.dumps(state, ensure_ascii=False, indent=2)
+    _atomic_write(path, text)
+    _write_current_run_copy(project_root, '.coder/loop_state.json', text + '\n')
     try:
         # NOTE: cross-module dependency – supervisor_snapshot lives in orchestrator.py
         from .orchestrator import supervisor_snapshot
@@ -102,7 +117,7 @@ def load_current_run(project_root: Path) -> dict:
 def save_current_run(project_root: Path, data: dict) -> None:
     path = current_run_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2))
     try:
         # NOTE: cross-module dependency – supervisor_snapshot lives in orchestrator.py
         from .orchestrator import supervisor_snapshot
@@ -172,7 +187,7 @@ def save_resume_points_state(project_root: Path, data: dict) -> None:
     payload = dict(data)
     payload['checkpoints'] = checkpoints
     text = json.dumps(payload, ensure_ascii=False, indent=2)
-    path.write_text(text, encoding='utf-8')
+    _atomic_write(path, text)
     _write_current_run_copy(project_root, f'.coder/{RESUME_POINTS_FILE}', text + '\n')
 
 
@@ -235,7 +250,7 @@ def save_recovery_history(project_root: Path, data: dict) -> None:
     payload['events'] = list(payload.get('events') or [])[-RECOVERY_HISTORY_LIMIT:]
     payload['updatedAt'] = payload.get('updatedAt') or ts()
     text = json.dumps(payload, ensure_ascii=False, indent=2)
-    path.write_text(text, encoding='utf-8')
+    _atomic_write(path, text)
     _write_current_run_copy(project_root, f'.coder/{RECOVERY_HISTORY_FILE}', text + '\n')
 
 
@@ -343,7 +358,7 @@ def save_pause_request_state(project_root: Path, data: dict) -> None:
         'appliedAt': str(data.get('appliedAt') or ''),
     }
     text = json.dumps(payload, ensure_ascii=False, indent=2)
-    path.write_text(text, encoding='utf-8')
+    _atomic_write(path, text)
     _write_current_run_copy(project_root, f'.coder/{PAUSE_REQUEST_FILE}', text + '\n')
 
 
@@ -396,7 +411,7 @@ def save_supervisor_state(project_root: Path, data: dict) -> None:
     path = supervisor_state_path(project_root)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(data, ensure_ascii=False, indent=2)
-    path.write_text(text, encoding='utf-8')
+    _atomic_write(path, text)
     _write_current_run_copy(project_root, f'.coder/{SUPERVISOR_FILE}', text + '\n')
     resume = data.get('resume') or {}
     resume_state = load_resume_points_state(project_root)
@@ -444,6 +459,8 @@ def _runtime_glob_paths(project_root: Path) -> list[Path]:
         'boss_review_*.md',
         'boss_loop_*.json',
         'boss_loop_*.md',
+        'parallel/coder_task_*.json',
+        'parallel/verifier_task_*.json',
     ]
     paths: list[Path] = []
     for pattern in patterns:
@@ -462,6 +479,9 @@ def _runtime_root_paths(project_root: Path) -> list[Path]:
         project_root / '.coder' / RESUME_POINTS_FILE,
         project_root / '.coder' / RECOVERY_HISTORY_FILE,
         project_root / '.coder' / CURRENT_RUN_FILE,
+        project_root / '.coder' / 'parallel' / 'task_queue.json',
+        project_root / '.coder' / 'parallel' / 'verifier_queue.json',
+        project_root / '.coder' / 'parallel' / 'coder_workers.json',
     ]
 
 
@@ -494,6 +514,30 @@ def _reset_runtime_files(project_root: Path) -> None:
             path.unlink()
         except FileNotFoundError:
             pass
+
+
+def clear_parallel_runtime_state(project_root: Path) -> None:
+    """Remove volatile parallel queue/task state without touching archived workspaces."""
+    for path in _runtime_root_paths(project_root):
+        if '/parallel/' not in str(path).replace('\\', '/'):
+            continue
+        try:
+            if path.exists():
+                path.unlink()
+        except FileNotFoundError:
+            pass
+    parallel_dir = project_root / '.coder' / 'parallel'
+    if parallel_dir.exists():
+        for path in sorted(parallel_dir.glob('coder_task_*.json')):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+        for path in sorted(parallel_dir.glob('verifier_task_*.json')):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def prepare_run_workspace(project_root: Path, roles: dict, max_loops: int, initial_loop_state: dict | None = None) -> dict:

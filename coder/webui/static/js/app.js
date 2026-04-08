@@ -974,6 +974,373 @@ class Router {
         document.querySelectorAll('.settings-section input, .settings-section select').forEach(el => {
             el.addEventListener('change', () => this._saveSettingsToStorage());
         });
+
+        this._initControlCenterSettings();
+    }
+
+    _initControlCenterSettings() {
+        if (!this._ccSettingsBound) {
+            document.getElementById('cc-provider-id')?.addEventListener('change', () => this._updateControlCenterProviderUI());
+            document.getElementById('cc-refresh-status')?.addEventListener('click', () => this._loadControlCenterStatus());
+            document.getElementById('cc-sync-config')?.addEventListener('click', async () => {
+                try {
+                    await AppState.api.syncControlCenter();
+                    Toasts?.success('Control Center synced to runtime config');
+                    await Promise.allSettled([
+                        this._loadControlCenterStatus(),
+                        AppState.agentsView?.loadAgents?.(),
+                        AppState.rolesView?.loadRoles?.(),
+                    ]);
+                } catch (error) {
+                    Toasts?.error(error.message || 'Failed to sync Control Center');
+                }
+            });
+            document.getElementById('cc-setup-form')?.addEventListener('submit', async (event) => {
+                event.preventDefault();
+                await this._submitControlCenterSetup();
+            });
+            document.getElementById('cc-start-oauth')?.addEventListener('click', async () => this._startControlCenterOAuth());
+            document.getElementById('cc-verify-oauth')?.addEventListener('click', async () => this._verifyControlCenterOAuth());
+            document.getElementById('cc-cancel-oauth')?.addEventListener('click', async () => this._cancelControlCenterOAuth());
+            document.getElementById('cc-send-oauth-input')?.addEventListener('click', async () => this._sendControlCenterOAuthInput());
+            document.getElementById('cc-oauth-input')?.addEventListener('keypress', async (event) => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    await this._sendControlCenterOAuthInput();
+                }
+            });
+            this._ccSettingsBound = true;
+        }
+        this._loadControlCenterStatus();
+    }
+
+    _selectedControlCenterProvider() {
+        const providerId = document.getElementById('cc-provider-id')?.value || '';
+        const providers = this._ccCatalogProviders || [];
+        return providers.find(provider => provider.id === providerId) || null;
+    }
+
+    _updateControlCenterProviderUI() {
+        const provider = this._selectedControlCenterProvider();
+        const apiKeyInput = document.getElementById('cc-api-key');
+        const startButton = document.getElementById('cc-start-oauth');
+        const verifyButton = document.getElementById('cc-verify-oauth');
+        const sendButton = document.getElementById('cc-send-oauth-input');
+        const oauthInput = document.getElementById('cc-oauth-input');
+        const hint = document.getElementById('cc-oauth-hint');
+        const authTypes = provider?.auth_types || [];
+        const supportsOAuth = authTypes.includes('oauth') || authTypes.includes('device_auth');
+        const supportsApiKey = authTypes.includes('api_key');
+
+        if (apiKeyInput) {
+            apiKeyInput.disabled = !supportsApiKey;
+            apiKeyInput.placeholder = supportsApiKey ? 'Optional secret' : 'This provider uses OAuth / device auth';
+        }
+        if (startButton) startButton.disabled = !supportsOAuth;
+        if (verifyButton) verifyButton.disabled = !supportsOAuth || !this._ccOauthSessionId;
+        if (sendButton) sendButton.disabled = !supportsOAuth || !this._ccOauthSessionId;
+        if (oauthInput) oauthInput.disabled = !supportsOAuth || !this._ccOauthSessionId;
+        if (hint) {
+            if (!supportsOAuth) {
+                hint.textContent = 'This provider does not use OAuth/device auth.';
+            } else if (!this._ccOauthSessionId) {
+                hint.textContent = provider?.id === 'anthropic'
+                    ? 'Start the session, then send /login once Claude is ready.'
+                    : 'Start the session to begin device/OAuth login.';
+            }
+        }
+    }
+
+    _renderControlCenterOAuthSession(session) {
+        const output = document.getElementById('cc-oauth-output');
+        const hint = document.getElementById('cc-oauth-hint');
+        this._ccOauthSessionId = session?.id || null;
+        this._ccOauthVerified = Boolean(session?.verified);
+        this._ccOauthProviderId = session?.provider_id || null;
+        if (output) {
+            output.textContent = session?.output || '';
+            output.scrollTop = output.scrollHeight;
+        }
+        if (hint) {
+            const detail = session?.verification_detail ? ` | ${session.verification_detail}` : '';
+            hint.textContent = session
+                ? `${session.command_display}${session.verified ? ' | verified' : session.running ? ' | running' : ' | finished'}${detail}`
+                : 'No OAuth session started.';
+        }
+        this._updateControlCenterProviderUI();
+    }
+
+    async _pollControlCenterOAuthSession() {
+        if (!this._ccOauthSessionId) return;
+        try {
+            const response = await AppState.api.getControlCenterOAuthSession(this._ccOauthSessionId);
+            this._renderControlCenterOAuthSession(response.data);
+            if (response.data?.running) {
+                this._ccOauthPollTimer = window.setTimeout(() => this._pollControlCenterOAuthSession(), 1500);
+            }
+        } catch (error) {
+            this._renderControlCenterOAuthSession(null);
+            Toasts?.error(error.message || 'OAuth session lost');
+        }
+    }
+
+    async _startControlCenterOAuth() {
+        const provider = this._selectedControlCenterProvider();
+        if (!provider) {
+            Toasts?.warning('Choose a provider first');
+            return;
+        }
+        try {
+            if (this._ccOauthPollTimer) {
+                window.clearTimeout(this._ccOauthPollTimer);
+            }
+            const response = await AppState.api.startControlCenterOAuth(provider.id);
+            this._renderControlCenterOAuthSession(response.data);
+            this._pollControlCenterOAuthSession();
+        } catch (error) {
+            Toasts?.error(error.message || 'Failed to start OAuth login');
+        }
+    }
+
+    async _sendControlCenterOAuthInput() {
+        if (!this._ccOauthSessionId) {
+            Toasts?.warning('Start an OAuth session first');
+            return;
+        }
+        const input = document.getElementById('cc-oauth-input');
+        const text = input?.value || '';
+        if (!text) return;
+        try {
+            const response = await AppState.api.sendControlCenterOAuthInput(this._ccOauthSessionId, `${text}\n`);
+            this._renderControlCenterOAuthSession(response.data);
+            input.value = '';
+        } catch (error) {
+            Toasts?.error(error.message || 'Failed to send OAuth input');
+        }
+    }
+
+    async _verifyControlCenterOAuth() {
+        if (!this._ccOauthSessionId) {
+            Toasts?.warning('Start an OAuth session first');
+            return;
+        }
+        try {
+            const response = await AppState.api.verifyControlCenterOAuth(this._ccOauthSessionId);
+            this._renderControlCenterOAuthSession(response.data);
+            if (response.data?.verified) {
+                Toasts?.success('OAuth login verified');
+            } else {
+                Toasts?.warning('OAuth login probe did not verify the session');
+            }
+        } catch (error) {
+            Toasts?.error(error.message || 'OAuth verification failed');
+        }
+    }
+
+    async _cancelControlCenterOAuth() {
+        if (!this._ccOauthSessionId) return;
+        try {
+            await AppState.api.cancelControlCenterOAuth(this._ccOauthSessionId);
+        } catch (error) {
+            Toasts?.error(error.message || 'Failed to stop OAuth session');
+        } finally {
+            if (this._ccOauthPollTimer) {
+                window.clearTimeout(this._ccOauthPollTimer);
+                this._ccOauthPollTimer = null;
+            }
+            this._renderControlCenterOAuthSession(null);
+        }
+    }
+
+    async _loadControlCenterStatus() {
+        const summary = document.getElementById('cc-status-summary');
+        const details = document.getElementById('cc-status-details');
+        const providerSelect = document.getElementById('cc-provider-id');
+        if (summary) {
+            summary.innerHTML = `
+                <i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i>
+                <p>Loading Control Center status...</p>
+            `;
+        }
+        if (details) {
+            details.innerHTML = '';
+        }
+        try {
+            const [statusResponse, catalogResponse] = await Promise.all([
+                AppState.api.getControlCenterStatus(),
+                AppState.api.getControlCenterCatalog(),
+            ]);
+            const data = statusResponse.data || {};
+            const catalog = catalogResponse.data || {};
+            this._ccCatalogProviders = Array.isArray(catalog.providers) ? catalog.providers : [];
+            if (providerSelect && Array.isArray(catalog.providers)) {
+                const currentValue = providerSelect.value;
+                providerSelect.innerHTML = catalog.providers.map(provider => (
+                    `<option value="${this.escapeHtml(provider.id)}">${this.escapeHtml(provider.display_name || provider.id)}</option>`
+                )).join('');
+                if (currentValue && catalog.providers.some(provider => provider.id === currentValue)) {
+                    providerSelect.value = currentValue;
+                }
+            }
+            this._updateControlCenterProviderUI();
+            if (summary) {
+                const restrictions = data.restrictions || {};
+                const providers = Number(data.providers || 0);
+                const subscriptions = Number(data.subscriptions || 0);
+                const agents = Number(data.agents || 0);
+                const systemMode = String(data.system_mode || 'UNKNOWN').toUpperCase();
+                const modeClass = systemMode === 'READY'
+                    ? 'ready'
+                    : systemMode === 'DEGRADED'
+                        ? 'degraded'
+                        : 'blocked';
+                summary.innerHTML = `
+                    <div class="cc-summary-hero">
+                        <div class="cc-summary-topline">
+                            <div>
+                                <div class="cc-mode-badge ${modeClass}">${this.escapeHtml(systemMode)}</div>
+                                <div class="cc-summary-note">${this.escapeHtml(restrictions.description || '')}</div>
+                            </div>
+                            <div class="cc-summary-note">
+                                Execution allowed: <strong>${restrictions.agent_execution ? 'Yes' : 'No'}</strong><br>
+                                Initialized: <strong>${data.initialized ? 'Yes' : 'No'}</strong>
+                            </div>
+                        </div>
+                        <div class="cc-stats-grid">
+                            <div class="cc-stat-tile">
+                                <div class="cc-stat-value">${providers}</div>
+                                <div class="cc-stat-label">Providers</div>
+                            </div>
+                            <div class="cc-stat-tile">
+                                <div class="cc-stat-value">${subscriptions}</div>
+                                <div class="cc-stat-label">Subscriptions</div>
+                            </div>
+                            <div class="cc-stat-tile">
+                                <div class="cc-stat-value">${agents}</div>
+                                <div class="cc-stat-label">Agents</div>
+                            </div>
+                            <div class="cc-stat-tile">
+                                <div class="cc-stat-value">${restrictions.agent_execution ? 'On' : 'Off'}</div>
+                                <div class="cc-stat-label">Execution</div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+            if (details) {
+                const providersDetail = Array.isArray(data.providers_detail) ? data.providers_detail : [];
+                const subscriptionsDetail = Array.isArray(data.subscriptions_detail) ? data.subscriptions_detail : [];
+                const agentsDetail = Array.isArray(data.agents_detail) ? data.agents_detail : [];
+                details.innerHTML = `
+                    ${this._renderControlCenterEntitySection('Configured Providers', providersDetail, (provider) => `
+                        <div class="detail-row">
+                            <span class="detail-label">${this.escapeHtml(provider.display_name || provider.name || provider.id || 'provider')}</span>
+                            <span class="detail-value">${this.escapeHtml(provider.id || '')} · ${this.escapeHtml((provider.auth_types || []).join(', ') || 'unknown auth')}</span>
+                        </div>
+                    `)}
+                    ${this._renderControlCenterEntitySection('Configured Subscriptions', subscriptionsDetail, (subscription) => `
+                        <div class="detail-row">
+                            <span class="detail-label">${this.escapeHtml(subscription.name || 'subscription')}</span>
+                            <span class="detail-value">${this.escapeHtml(subscription.provider_id || 'unknown provider')} · ${this.escapeHtml(subscription.access_type || 'unknown access')} · ${this.escapeHtml(subscription.validation_status || subscription.state || 'unknown')}</span>
+                        </div>
+                    `)}
+                    ${this._renderControlCenterEntitySection('Configured Agents', agentsDetail, (agent) => `
+                        <div class="detail-row">
+                            <span class="detail-label">${this.escapeHtml(agent.name || 'agent')}</span>
+                            <span class="detail-value">${this.escapeHtml(agent.role || 'unknown role')} · ${this.escapeHtml(agent.preferred_provider_id || 'unknown provider')} · ${this.escapeHtml(agent.state || 'unknown state')}${agent.model ? ` · ${this.escapeHtml(this._redactControlCenterValue(agent.model))}` : ''}</span>
+                        </div>
+                    `)}
+                `;
+            }
+        } catch (error) {
+            if (summary) {
+                summary.innerHTML = `
+                    <i class="fas fa-exclamation-circle" aria-hidden="true"></i>
+                    <p>${this.escapeHtml(error.message || 'Failed to load Control Center status')}</p>
+                `;
+            }
+            if (details) {
+                details.innerHTML = '';
+            }
+        }
+    }
+
+    _renderControlCenterEntitySection(title, items, rowRenderer) {
+        const safeItems = Array.isArray(items) ? items : [];
+        return `
+            <div class="cc-entity-card">
+                <div class="cc-entity-header">
+                    <h4>${this.escapeHtml(title)}</h4>
+                    <span class="cc-entity-count">${safeItems.length} item${safeItems.length === 1 ? '' : 's'}</span>
+                </div>
+                <div>
+                    ${safeItems.length ? `
+                    <div class="detail-table">
+                        ${safeItems.map(item => rowRenderer(item)).join('')}
+                    </div>
+                    ` : `
+                    <div class="empty-state" style="padding:var(--sp-md);">
+                        <i class="fas fa-inbox" aria-hidden="true"></i>
+                        <p>No entries yet.</p>
+                    </div>
+                    `}
+                </div>
+            </div>
+        `;
+    }
+
+    _redactControlCenterValue(value) {
+        const text = String(value || '').trim();
+        if (!text) return '';
+        if (text.length > 24 || /^sk[-_]/i.test(text) || /[A-Za-z0-9_\-]{20,}/.test(text)) {
+            return `${text.slice(0, 4)}...${text.slice(-4)}`;
+        }
+        return text;
+    }
+
+    async _submitControlCenterSetup() {
+        const submitButton = document.getElementById('cc-run-setup');
+        const payload = {
+            provider_id: document.getElementById('cc-provider-id')?.value || '',
+            subscription_name: document.getElementById('cc-subscription-name')?.value || 'default',
+            agent_name: document.getElementById('cc-agent-name')?.value || 'main',
+            agent_role: document.getElementById('cc-agent-role')?.value || 'coder',
+            model: document.getElementById('cc-model')?.value || '',
+            api_key: document.getElementById('cc-api-key')?.value || '',
+            oauth_session_id: this._ccOauthVerified && this._ccOauthProviderId === (document.getElementById('cc-provider-id')?.value || '')
+                ? this._ccOauthSessionId
+                : '',
+            strict: Boolean(document.getElementById('cc-strict-mode')?.checked),
+        };
+
+        try {
+            if (submitButton) {
+                submitButton.disabled = true;
+                submitButton.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> <span>Applying...</span>';
+            }
+            const response = await AppState.api.setupControlCenter(payload);
+            const errors = response.data?.errors || [];
+            const warnings = response.data?.warnings || [];
+            if (response.success) {
+                const msg = warnings.length ? `Control Center configured (warning: ${warnings[0]})` : 'Control Center configured';
+                Toasts?.success(msg);
+                document.getElementById('cc-api-key').value = '';
+            } else {
+                Toasts?.error(errors[0] || response.message || 'Control Center setup failed');
+            }
+            await Promise.allSettled([
+                this._loadControlCenterStatus(),
+                AppState.agentsView?.loadAgents?.(),
+                AppState.rolesView?.loadRoles?.(),
+            ]);
+        } catch (error) {
+            Toasts?.error(error.message || 'Control Center setup failed');
+        } finally {
+            if (submitButton) {
+                submitButton.disabled = false;
+                submitButton.innerHTML = '<i class="fas fa-play"></i> <span>Apply Setup</span>';
+            }
+        }
     }
 
     _settingsFieldMap() {

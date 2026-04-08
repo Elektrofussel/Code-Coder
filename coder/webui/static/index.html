@@ -1061,6 +1061,10 @@
                                 <i class="fas fa-robot" aria-hidden="true"></i>
                                 <span data-i18n="settings.nav.agentSettings">Agent Settings</span>
                             </button>
+                            <button class="settings-nav-item" data-settings="controlCenter" role="tab" aria-selected="false" tabindex="-1">
+                                <i class="fas fa-sliders-h" aria-hidden="true"></i>
+                                <span>Control Center</span>
+                            </button>
                         </div>
                         <div class="settings-content">
                             <!-- General -->
@@ -1221,6 +1225,176 @@
                                         <input type="checkbox" id="setting-retry-on-error" checked aria-label="Retry on error">
                                         <span class="toggle-slider"></span>
                                     </label>
+                                </div>
+                            </div>
+
+                            <!-- Control Center -->
+                            <div class="settings-section" id="settings-controlCenter" role="tabpanel" hidden>
+                                <h2>Control Center</h2>
+                                <p style="color:var(--text-secondary); margin-bottom:var(--sp-md); font-size:0.95rem;">
+                                    Configure provider, subscription and role assignment for this host.
+                                </p>
+                                <div class="cc-layout">
+                                    <div class="cc-main-column">
+                                        <div class="card cc-status-card">
+                                            <div class="card-header">
+                                                <i class="fas fa-heartbeat" aria-hidden="true"></i>
+                                                <h3>Current State</h3>
+                                                <button class="btn btn-secondary btn-sm" id="cc-refresh-status" type="button">
+                                                    <i class="fas fa-sync-alt" aria-hidden="true"></i>
+                                                    <span>Refresh</span>
+                                                </button>
+                                            </div>
+                                            <div class="card-body">
+                                                <div id="cc-status-summary" class="empty-state">
+                                                    <i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i>
+                                                    <p>Loading Control Center status...</p>
+                                                </div>
+                                                <div id="cc-status-details" class="cc-status-details"></div>
+                                            </div>
+                                        </div>
+                                        <div class="card cc-setup-card">
+                                            <div class="card-header">
+                                                <i class="fas fa-cog" aria-hidden="true"></i>
+                                                <h3>Setup And Access</h3>
+                                            </div>
+                                            <div class="card-body">
+                                                <form id="cc-setup-form" class="cc-form">
+                                                    <div class="cc-form-section">
+                                                        <div class="cc-form-section-header">
+                                                            <h4>Identity</h4>
+                                                            <p>Choose the provider, subscription and role this agent should use on the host.</p>
+                                                        </div>
+                                                        <div class="cc-form-grid">
+                                                            <div class="cc-field">
+                                                                <label for="cc-provider-id">Provider</label>
+                                                                <select id="cc-provider-id"></select>
+                                                            </div>
+                                                            <div class="cc-field">
+                                                                <label for="cc-subscription-name">Subscription Name</label>
+                                                                <input type="text" id="cc-subscription-name" value="default">
+                                                            </div>
+                                                            <div class="cc-field">
+                                                                <label for="cc-agent-name">Agent Name</label>
+                                                                <input type="text" id="cc-agent-name" value="main">
+                                                            </div>
+                                                            <div class="cc-field">
+                                                                <label for="cc-agent-role">Agent Role</label>
+                                                                <select id="cc-agent-role">
+                                                                    <option value="boss">boss</option>
+                                                                    <option value="coder">coder</option>
+                                                                    <option value="verifier">verifier</option>
+                                                                    <option value="fallback">fallback</option>
+                                                                </select>
+                                                            </div>
+                                                            <div class="cc-field cc-field-full">
+                                                                <label for="cc-model">Model Override</label>
+                                                                <input type="text" id="cc-model" placeholder="Leave empty for provider default">
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="cc-form-section">
+                                                        <div class="cc-form-section-header">
+                                                            <h4>Credentials</h4>
+                                                            <p>Use an API key where supported, or finish the OAuth/device login flow below.</p>
+                                                        </div>
+                                                        <div class="cc-form-grid">
+                                                            <div class="cc-field cc-field-full">
+                                                                <label for="cc-api-key">API Key</label>
+                                                                <input type="password" id="cc-api-key" placeholder="Optional secret">
+                                                                <span class="cc-field-help">Leave empty for OAuth-based providers like Claude, Codex or Kimi.</span>
+                                                            </div>
+                                                            <div class="cc-field cc-field-full">
+                                                                <label>Strict Mode</label>
+                                                                <div class="cc-inline-toggle">
+                                                                    <label class="toggle">
+                                                                        <input type="checkbox" id="cc-strict-mode" aria-label="Enable strict Control Center setup mode">
+                                                                        <span class="toggle-slider"></span>
+                                                                    </label>
+                                                                    <span class="cc-field-help">Require validated credentials before accepting the setup.</span>
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div class="cc-form-section">
+                                                        <div class="cc-form-section-header">
+                                                            <h4>OAuth / Device Login</h4>
+                                                            <p>Start the provider login, follow the CLI output, then verify it before applying setup.</p>
+                                                        </div>
+                                                        <div class="cc-oauth-toolbar">
+                                                            <button class="btn btn-secondary" id="cc-start-oauth" type="button">
+                                                                <i class="fas fa-right-to-bracket" aria-hidden="true"></i>
+                                                                <span>Start OAuth Login</span>
+                                                            </button>
+                                                            <button class="btn btn-secondary" id="cc-verify-oauth" type="button">
+                                                                <i class="fas fa-check-circle" aria-hidden="true"></i>
+                                                                <span>Verify Login</span>
+                                                            </button>
+                                                            <button class="btn btn-secondary" id="cc-cancel-oauth" type="button">
+                                                                <i class="fas fa-stop" aria-hidden="true"></i>
+                                                                <span>Stop Session</span>
+                                                            </button>
+                                                        </div>
+                                                        <div class="cc-oauth-input-row">
+                                                            <input type="text" id="cc-oauth-input" placeholder="/login">
+                                                            <button class="btn btn-secondary" id="cc-send-oauth-input" type="button">
+                                                                <i class="fas fa-paper-plane" aria-hidden="true"></i>
+                                                                <span>Send</span>
+                                                            </button>
+                                                        </div>
+                                                        <div class="cc-oauth-note">
+                                                            <strong>Provider hint:</strong>
+                                                            <span id="cc-oauth-hint">No OAuth session started.</span>
+                                                        </div>
+                                                        <pre id="cc-oauth-output" class="cc-oauth-output"></pre>
+                                                    </div>
+                                                    <div class="cc-action-bar">
+                                                        <button class="btn btn-primary" id="cc-run-setup" type="submit">
+                                                            <i class="fas fa-play" aria-hidden="true"></i>
+                                                            <span>Apply Setup</span>
+                                                        </button>
+                                                        <button class="btn btn-secondary" id="cc-sync-config" type="button">
+                                                            <i class="fas fa-sync" aria-hidden="true"></i>
+                                                            <span>Sync To Runtime Config</span>
+                                                        </button>
+                                                    </div>
+                                                </form>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="cc-side-column">
+                                        <div class="card cc-help-card">
+                                            <div class="card-header">
+                                                <i class="fas fa-map-signs" aria-hidden="true"></i>
+                                                <h3>How To Use It</h3>
+                                            </div>
+                                            <div class="card-body">
+                                                <div class="cc-help-steps">
+                                                    <div class="cc-help-step">
+                                                        <span class="cc-step-number">1</span>
+                                                        <div>
+                                                            <strong>Pick provider and role</strong>
+                                                            <p>Choose what this agent should do before you authenticate it.</p>
+                                                        </div>
+                                                    </div>
+                                                    <div class="cc-help-step">
+                                                        <span class="cc-step-number">2</span>
+                                                        <div>
+                                                            <strong>Authenticate</strong>
+                                                            <p>Use API key or OAuth/device login depending on the provider.</p>
+                                                        </div>
+                                                    </div>
+                                                    <div class="cc-help-step">
+                                                        <span class="cc-step-number">3</span>
+                                                        <div>
+                                                            <strong>Apply and sync</strong>
+                                                            <p>Apply setup, then sync runtime config so the rest of the system sees the mapping.</p>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>

@@ -90,6 +90,45 @@ def load_loop_artifact(project_root: Path, stem: str, loop: int) -> tuple[str, d
     return raw, parsed
 
 
+def _load_parallel_coder_task_artifacts(project_root: Path, loop: int, coder_json: dict | None) -> list[dict]:
+    tasks = list((coder_json or {}).get('parallelTasks') or [])
+    if not tasks:
+        return []
+    artifacts: list[dict] = []
+    parallel_root = project_root / '.coder' / 'parallel'
+    for task in tasks:
+        if str(task.get('status') or '').lower() == 'blocked':
+            continue
+        task_id = str(task.get('taskId') or '').strip()
+        if not task_id:
+            continue
+        path = parallel_root / f'coder_task_{int(loop)}_{task_id}.json'
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding='utf-8', errors='ignore'))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        result = dict(data.get('result') or {})
+        dispatch = dict(data.get('dispatch') or {})
+        meta = dict(data.get('meta') or {})
+        artifacts.append(
+            {
+                'taskId': task_id,
+                'workerId': str(meta.get('workerId') or task.get('workerId') or ''),
+                'agent': str(meta.get('agent') or task.get('agent') or ''),
+                'raw': str(data.get('raw') or json.dumps(result, ensure_ascii=False)),
+                'json': result,
+                'dispatch': dispatch,
+                'changedFiles': list(meta.get('changedFiles') or task.get('changedFiles') or []),
+                'deletedFiles': list(meta.get('deletedFiles') or task.get('deletedFiles') or []),
+            }
+        )
+    return artifacts
+
+
 def _history_before_loop(history: list[dict], loop: int) -> list[dict]:
     trimmed: list[dict] = []
     for entry in history:
@@ -184,6 +223,9 @@ def resolve_runtime_recovery_action(
         cached['coder_raw'] = coder_raw
         cached['coder_json'] = coder_json
         cached['coder_used'] = str(next((item.get('coder') for item in history if int(item.get('loop', 0) or 0) == start_loop and item.get('coder')), cfg.get('roles', {}).get('coder', '')))
+        merged_parallel_tasks = _load_parallel_coder_task_artifacts(project_root, start_loop, coder_json)
+        if merged_parallel_tasks:
+            cached['merged_parallel_tasks'] = merged_parallel_tasks
     if resume_stage == 'review':
         verifier_raw, verifier_json = load_loop_artifact(project_root, 'verifier_loop', start_loop)
         if not verifier_json:
@@ -612,5 +654,4 @@ def supervisor_snapshot(project_root: Path, cfg: dict | None = None, persist: bo
     if persist:
         save_supervisor_state(project_root, data)
     return data
-
 

@@ -135,11 +135,42 @@ def _migrate_cfg(cfg: dict) -> tuple[dict, bool]:
         data['parallel'] = normalized_parallel
         changed = True
 
+    canonical_agent_field_map = {
+        'provider_base_url': 'providerBaseUrl',
+        'provider_env_key': 'providerEnvKey',
+        'provider_key_source': 'providerKeySource',
+        'execution_mode': 'executionMode',
+        'permission_mode': 'permissionMode',
+        'yolo_flags': 'yoloFlags',
+        'append_system_prompt': 'appendSystemPrompt',
+        'append_system_prompt_file': 'appendSystemPromptFile',
+        'system_prompt': 'systemPrompt',
+        'system_prompt_file': 'systemPromptFile',
+        'output_format': 'outputFormat',
+        'setting_sources': 'settingSources',
+        'include_partial_messages': 'includePartialMessages',
+        'allow_dangerously_skip_permissions': 'allowDangerouslySkipPermissions',
+        'allowed_tools': 'allowedTools',
+        'cc_provider_id': 'ccProviderId',
+        'cc_subscription_id': 'ccSubscriptionId',
+        'cc_credential_ref': 'ccCredentialRef',
+    }
+
     for name, entry in list(agents.items()):
+        if not str(name or '').strip():
+            del agents[name]
+            changed = True
+            continue
         if not isinstance(entry, dict):
             agents[name] = {'cmd': agent_default_cmd(name)} if name in AGENT_CATALOG else {}
             entry = agents[name]
             changed = True
+        for legacy_key, canonical_key in canonical_agent_field_map.items():
+            if legacy_key in entry:
+                legacy_value = entry.pop(legacy_key)
+                if canonical_key not in entry or entry.get(canonical_key) in (None, ''):
+                    entry[canonical_key] = legacy_value
+                changed = True
         if name in AGENT_CATALOG:
             if not entry.get('cmd'):
                 entry['cmd'] = agent_default_cmd(name)

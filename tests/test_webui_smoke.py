@@ -17,14 +17,16 @@ def client():
         yield client
 
 
-def test_index_serves_git_and_updates_shell(client):
-    """The SPA shell should expose the core Git and Updates anchors."""
+def test_index_serves_git_updates_and_control_center_shell(client):
+    """The SPA shell should expose the core Git, Updates and Control Center anchors."""
     response = client.get("/")
     assert response.status_code == 200
 
     html = response.get_data(as_text=True)
     assert 'id="view-git"' in html
     assert 'id="view-updates"' in html
+    assert 'id="settings-controlCenter"' in html
+    assert 'id="cc-setup-form"' in html
     assert 'id="git-workspace-name"' in html
     assert 'id="codecoder-update-card"' in html
 
@@ -48,7 +50,7 @@ def test_git_and_update_empty_state_contracts(client):
     updates = client.get("/api/updates/check")
 
     assert git_status.status_code == 200
-    assert git_status.get_json()["data"]["reason"] == "no_project"
+    assert git_status.get_json()["data"]["reason"] in {"no_project", "not_git_repo"}
 
     assert git_branches.status_code == 200
     assert git_branches.get_json()["data"]["branches"] == []

@@ -186,6 +186,7 @@ def _mark_watchdog_terminal(project_root: Path, status: str, detail: str) -> Non
 
 def reconcile_runtime_state(cfg: dict | None = None, repair: bool = True) -> dict:
     from .orchestrator_state import (
+        clear_parallel_runtime_state,
         load_current_run,
         save_current_run,
     )
@@ -224,12 +225,14 @@ def reconcile_runtime_state(cfg: dict | None = None, repair: bool = True) -> dic
             run_meta['staleReason'] = reason
             save_current_run(project_root, run_meta)
         if project_root.exists():
+            clear_parallel_runtime_state(project_root)
             supervisor_snapshot(project_root, cfg=cfg, persist=True)
     return corrected
 
 
 def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) -> dict:
     from .orchestrator_state import (
+        clear_parallel_runtime_state,
         load_current_run,
         save_current_run,
         clear_pause_request,
@@ -277,6 +280,7 @@ def stop_active_run(project_root: Path | None = None, stop_boss: bool = True) ->
         save_current_run(project_root, run_meta)
     clear_pause_request(project_root)
     if project_root.exists():
+        clear_parallel_runtime_state(project_root)
         supervisor_snapshot(project_root, cfg=cfg, persist=True)
     return {'projectRoot': str(project_root), 'killedPids': sorted(set(killed))}
 

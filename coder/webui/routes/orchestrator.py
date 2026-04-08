@@ -21,8 +21,23 @@ from typing import Any, Generator
 from flask import Blueprint, jsonify, request, Response
 
 from ..services.project_registry import get_registry
+from ...config import load_cfg, get_state
+from ...orchestrator_process import _pid_alive, reconcile_runtime_state, stop_active_run
+from ...orchestrator_recovery import supervisor_snapshot
+from ...orchestrator_state import clear_pause_request, load_current_run, request_pause_run
 
 bp = Blueprint("orchestrator", __name__, url_prefix="/api/orchestrator")
+
+ACTIVE_RUNTIME_STATUSES = {
+    "running",
+    "warmup",
+    "recovering",
+    "dispatch",
+    "starting",
+    "slow",
+    "degraded",
+}
+CONTROLLABLE_RUNTIME_STATUSES = ACTIVE_RUNTIME_STATUSES | {"paused"}
 
 # ============================================================================
 # GLOBAL STATE VARIABLES - READ CAREFULLY
@@ -170,6 +185,223 @@ class OrchestratorRunState:
 
 # Global state instance - never reassigned to avoid race conditions
 _run_state = OrchestratorRunState()
+_supervisor_status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_supervisor_status_cache_lock = threading.Lock()
+_SUPERVISOR_STATUS_TTL_SECONDS = 2.0
+
+
+def _get_project(project_id: str | None = None) -> dict[str, Any] | None:
+    """Return the requested or active project."""
+    registry = get_registry()
+    if project_id:
+        return registry.get_project(project_id)
+    return registry.get_active_project()
+
+
+def _invalidate_supervisor_status_cache(project_id: str | None = None) -> None:
+    """Invalidate cached supervisor payloads after state-changing operations."""
+    with _supervisor_status_cache_lock:
+        if project_id is None:
+            _supervisor_status_cache.clear()
+            return
+        _supervisor_status_cache.pop(project_id, None)
+
+
+def _live_memory_status(project_id: str | None) -> dict[str, Any] | None:
+    """Return authoritative in-process state for active WebUI-started runs."""
+    if not project_id:
+        return None
+    with _run_state._lock:
+        process = _run_state.process
+        if _run_state.project_id != project_id or process is None or process.poll() is not None:
+            return None
+    payload = _run_state.get_status()
+    payload["source"] = "memory"
+    return payload
+
+
+def _status_from_supervisor(
+    project_id: str | None = None,
+    *,
+    allow_repair: bool = False,
+    persist: bool = False,
+) -> dict[str, Any] | None:
+    """Build a status payload from persisted runtime files when available."""
+    project = _get_project(project_id)
+    if not project:
+        return None
+
+    project_root = Path(project["path"])
+    if not project_root.exists():
+        return {
+            "status": OrchestratorStatus.IDLE.value,
+            "projectId": project["id"],
+            "projectPath": project["path"],
+            "isRunning": False,
+            "source": "project-missing",
+        }
+
+    memory_status = _live_memory_status(project["id"])
+    if memory_status is not None:
+        return {
+            **memory_status,
+            "projectId": project["id"],
+            "projectPath": project["path"],
+        }
+
+    cache_key = project["id"]
+    now = time.time()
+    if not allow_repair and not persist:
+        with _supervisor_status_cache_lock:
+            cached = _supervisor_status_cache.get(cache_key)
+            if cached and (now - cached[0]) < _SUPERVISOR_STATUS_TTL_SECONDS:
+                return dict(cached[1])
+
+    cfg = load_cfg()
+    if allow_repair:
+        reconcile_runtime_state(cfg=cfg, repair=True)
+    snapshot = supervisor_snapshot(project_root, cfg=cfg, persist=persist)
+    run = snapshot.get("run") or {}
+    state = snapshot.get("state") or {}
+    status = str(state.get("status") or OrchestratorStatus.IDLE.value)
+
+    payload = {
+        "status": status,
+        "projectId": project["id"],
+        "projectPath": project["path"],
+        "startTime": run.get("startedAt"),
+        "endTime": run.get("finishedAt"),
+        "duration": None,
+        "errorMessage": state.get("staleReason") or run.get("lastError") or "",
+        "isRunning": status in ("running", "warmup", "recovering", "dispatch", "starting", "slow", "degraded"),
+        "runId": run.get("runId") or state.get("runId") or "",
+        "runPid": state.get("runPid") or run.get("pid") or 0,
+        "source": "supervisor",
+        "supervisor": snapshot,
+    }
+    if not allow_repair and not persist:
+        with _supervisor_status_cache_lock:
+            _supervisor_status_cache[cache_key] = (now, dict(payload))
+    return payload
+
+
+def _tail_runtime_logs(project_path: str, lines: int) -> list[str]:
+    """Read recent runtime logs from persisted live log files."""
+    root = Path(project_path)
+    if not root.exists():
+        return []
+
+    log_specs = (
+        ("boss", root / ".coder" / "boss_live.log"),
+        ("coder", root / ".coder" / "coder_live.log"),
+        ("verifier", root / ".coder" / "verifier_live.log"),
+    )
+    collected: list[str] = []
+    per_file = max(1, lines // len(log_specs)) if lines > 0 else 1
+
+    for actor, path in log_specs:
+        if not path.exists():
+            continue
+        try:
+            raw_lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-per_file:]
+        except OSError:
+            continue
+        for line in raw_lines:
+            text = line.strip()
+            if text:
+                collected.append(f"[{actor}] {text}")
+
+    return collected[-lines:]
+
+
+def _resolve_project_file(project_path: str) -> str | None:
+    """Best-effort resolution of the project file for CLI `coder run`."""
+    project_root = Path(project_path).resolve()
+    cfg = load_cfg()
+    candidates: list[Path] = []
+
+    last_project_file = str(cfg.get("lastProjectFile") or "").strip()
+    if last_project_file:
+        last_path = Path(last_project_file).expanduser()
+        if not last_path.is_absolute():
+            last_path = (project_root / last_path).resolve()
+        try:
+            if last_path.exists() and project_root in {last_path.parent.resolve(), last_path.resolve().parent.parent if last_path.parent.name == ".coder" else last_path.parent.resolve()}:
+                candidates.append(last_path.resolve())
+        except OSError:
+            pass
+
+    for name in ("Projekt.md", "project.md", "Project.md"):
+        candidate = project_root / name
+        if candidate.exists():
+            candidates.append(candidate.resolve())
+
+    try:
+        markdown_files = sorted(project_root.glob("*.md"))
+    except OSError:
+        markdown_files = []
+    candidates.extend(path.resolve() for path in markdown_files)
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        return key
+    return None
+
+
+def _build_run_args(project_path: str, data: dict[str, Any]) -> list[str]:
+    """Build a safe default `coder run` invocation for WebUI starts."""
+    custom_args = data.get("args")
+    if isinstance(custom_args, list) and custom_args:
+        return [str(arg) for arg in custom_args if str(arg).strip()]
+
+    args = ["run", "--no-live"]
+    project_file = str(data.get("projectFile") or "").strip() or _resolve_project_file(project_path)
+    if project_file:
+        args.extend(["--project", project_file])
+
+    max_loops = data.get("maxLoops", data.get("max_loops", 3))
+    try:
+        loops_value = max(1, int(max_loops))
+    except (TypeError, ValueError):
+        loops_value = 3
+    args.extend(["--max-loops", str(loops_value)])
+
+    if bool(data.get("noAgents")):
+        args.append("--no-agents")
+    if bool(data.get("warmupRefresh")):
+        args.append("--warmup-refresh")
+    elif bool(data.get("warmup")):
+        args.append("--warmup")
+    if bool(data.get("parallel")):
+        args.append("--parallel")
+
+    max_parallel = data.get("maxParallel", data.get("max_parallel", 0))
+    try:
+        max_parallel_value = max(0, int(max_parallel))
+    except (TypeError, ValueError):
+        max_parallel_value = 0
+    if max_parallel_value:
+        args.extend(["--max-parallel", str(max_parallel_value)])
+
+    workers = str(data.get("workers") or "").strip()
+    if workers:
+        args.extend(["--workers", workers])
+
+    worker_timeout = data.get("workerTimeout", data.get("worker_timeout", 0))
+    try:
+        worker_timeout_value = max(0, int(worker_timeout))
+    except (TypeError, ValueError):
+        worker_timeout_value = 0
+    if worker_timeout_value:
+        args.extend(["--worker-timeout", str(worker_timeout_value)])
+
+    if bool(data.get("dryRun")):
+        args.append("--dry-run")
+    return args
 
 
 def _find_coder_script() -> str | None:
@@ -206,14 +438,9 @@ def _find_coder_script() -> str | None:
 
 
 def _run_coder_process(project_path: str, args: list[str] | None = None) -> subprocess.Popen:
-    """Start the coder process for a project."""
-    coder_script = _find_coder_script()
-    
-    if not coder_script:
-        raise RuntimeError("Could not find coder script. Make sure coder is installed.")
-    
-    cmd = [sys.executable, "-m", "coder"] if coder_script.endswith(".py") else [coder_script]
-    
+    """Start the repo-local orchestrator process for a project."""
+    cmd = [sys.executable, "-m", "coder.orchestrator"]
+
     if args:
         cmd.extend(args)
     
@@ -290,6 +517,40 @@ def _monitor_process(process: subprocess.Popen, project_id: str) -> None:
             _run_state.end_time = time.time()
 
 
+def _start_monitor_thread(process: subprocess.Popen, project_id: str) -> threading.Thread:
+    """Start the background monitor thread for a spawned orchestrator process."""
+    monitor_thread = threading.Thread(
+        target=_monitor_process,
+        args=(process, project_id),
+        daemon=True,
+    )
+    monitor_thread.start()
+    return monitor_thread
+
+
+def _capture_startup_failure(process: subprocess.Popen, wait_seconds: float = 0.4) -> tuple[bool, dict[str, Any] | None]:
+    """Wait briefly for immediate bootstrap failures and surface them as API errors."""
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        if process.poll() is not None:
+            if process.returncode == 0:
+                return False, None
+            with _run_state._lock:
+                logs = list(_run_state.log_buffer)[-10:]
+            payload = _run_state.get_status()
+            error = logs[-1] if logs else (payload.get("errorMessage") or f"Process exited with code {process.returncode}")
+            return True, {
+                "success": False,
+                "error": error,
+                "data": {
+                    **payload,
+                    "logs": logs,
+                },
+            }
+        time.sleep(0.05)
+    return False, None
+
+
 @bp.route("/status", methods=["GET"])
 def get_status() -> Any:
     """Get current orchestrator status.
@@ -301,18 +562,14 @@ def get_status() -> Any:
         JSON response with current status.
     """
     project_id = request.args.get("project")
-    
-    # If project specified, verify it matches current run
-    if project_id and _run_state.project_id != project_id:
+
+    runtime_status = _status_from_supervisor(project_id)
+    if runtime_status is not None:
         return jsonify({
             "success": True,
-            "data": {
-                "status": OrchestratorStatus.IDLE.value,
-                "projectId": project_id,
-                "isRunning": False,
-            },
+            "data": runtime_status,
         })
-    
+
     return jsonify({
         "success": True,
         "data": _run_state.get_status(),
@@ -350,6 +607,14 @@ def start_orchestrator() -> Any:
                 "error": f"Project not found: {project_id}",
             }), 404
         
+        runtime_status = _status_from_supervisor(project_id, allow_repair=True, persist=True)
+        if runtime_status and runtime_status.get("status") in CONTROLLABLE_RUNTIME_STATUSES:
+            return jsonify({
+                "success": False,
+                "error": "Orchestrator is already active for this project",
+                "data": runtime_status,
+            }), 409
+
         # Check if already running
         with _run_state._lock:
             if _run_state.process is not None and _run_state.process.poll() is None:
@@ -361,7 +626,7 @@ def start_orchestrator() -> Any:
         
         # Get optional parameters
         data = request.get_json(silent=True) or {}
-        args = data.get("args", [])
+        args = _build_run_args(project["path"], data)
         
         # Reset state (thread-safe)
         _run_state.reset_state()
@@ -370,18 +635,18 @@ def start_orchestrator() -> Any:
             project_path=project["path"],
             start_time=time.time(),
         )
+        _invalidate_supervisor_status_cache(project_id)
+        supervisor_snapshot(Path(project["path"]), cfg=load_cfg(), persist=True)
         
         # Start the process
         process = _run_coder_process(project["path"], args)
         _run_state.set_process(process)
         
         # Start monitoring thread
-        monitor_thread = threading.Thread(
-            target=_monitor_process,
-            args=(process, project_id),
-            daemon=True,
-        )
-        monitor_thread.start()
+        _start_monitor_thread(process, project_id)
+        failed, failure = _capture_startup_failure(process)
+        if failed and failure is not None:
+            return jsonify(failure), 500
         
         return jsonify({
             "success": True,
@@ -425,6 +690,14 @@ def start_run() -> Any:
             "error": f"Project not found: {project_id}",
         }), 404
     
+    runtime_status = _status_from_supervisor(project_id, allow_repair=True, persist=True)
+    if runtime_status and runtime_status.get("status") in CONTROLLABLE_RUNTIME_STATUSES:
+        return jsonify({
+            "success": False,
+            "error": "Orchestrator is already active for this project",
+            "data": runtime_status,
+        }), 409
+
     # Check if already running
     with _run_state._lock:
         if _run_state.process is not None and _run_state.process.poll() is None:
@@ -436,7 +709,7 @@ def start_run() -> Any:
     
     # Get optional parameters
     data = request.get_json(silent=True) or {}
-    args = data.get("args", [])
+    args = _build_run_args(project["path"], data)
     
     # Reset state (thread-safe)
     _run_state.reset_state()
@@ -445,6 +718,8 @@ def start_run() -> Any:
         project_path=project["path"],
         start_time=time.time(),
     )
+    _invalidate_supervisor_status_cache(project_id)
+    supervisor_snapshot(Path(project["path"]), cfg=load_cfg(), persist=True)
     
     try:
         # Start the process
@@ -452,12 +727,10 @@ def start_run() -> Any:
         _run_state.set_process(process)
         
         # Start monitoring thread
-        monitor_thread = threading.Thread(
-            target=_monitor_process,
-            args=(process, project_id),
-            daemon=True,
-        )
-        monitor_thread.start()
+        _start_monitor_thread(process, project_id)
+        failed, failure = _capture_startup_failure(process)
+        if failed and failure is not None:
+            return jsonify(failure), 500
         
         return jsonify({
             "success": True,
@@ -466,9 +739,10 @@ def start_run() -> Any:
         }), 201
         
     except Exception as e:
-        _run_state.status = OrchestratorStatus.ERROR
-        _run_state.error_message = str(e)
-        _run_state.end_time = time.time()
+        with _run_state._lock:
+            _run_state.status = OrchestratorStatus.ERROR
+            _run_state.error_message = str(e)
+            _run_state.end_time = time.time()
         
         return jsonify({
             "success": False,
@@ -487,42 +761,35 @@ def pause_run() -> Any:
         JSON response confirming pause request.
     """
     project_id = request.args.get("project")
-    
-    with _run_state._lock:
-        if project_id and _run_state.project_id != project_id:
-            return jsonify({
-                "success": False,
-                "error": "Project mismatch",
-            }), 400
-        
-        if _run_state.status != OrchestratorStatus.RUNNING:
-            return jsonify({
-                "success": False,
-                "error": "Orchestrator is not running",
-                "data": _run_state.get_status(),
-            }), 409
-        
-        _run_state.status = OrchestratorStatus.PAUSED
-        
-        # Write pause request file for the orchestrator to detect
-        if _run_state.project_path:
-            pause_file = Path(_run_state.project_path) / ".coder" / "pause_request.json"
-            try:
-                pause_file.parent.mkdir(parents=True, exist_ok=True)
-                pause_file.write_text(json.dumps({
-                    "timestamp": time.time(),
-                    "requested": True,
-                }))
-            except Exception as e:
-                return jsonify({
-                    "success": False,
-                    "error": f"Failed to create pause request: {e}",
-                }), 500
-    
+    project = _get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    status = _status_from_supervisor(project["id"], allow_repair=True, persist=True)
+    if not status or status["status"] not in ACTIVE_RUNTIME_STATUSES:
+        return jsonify({
+            "success": False,
+            "error": "Orchestrator is not running",
+            "data": status or _run_state.get_status(),
+        }), 409
+
+    payload = request_pause_run(Path(project["path"]), reason="pause requested via webui", requested_by="webui")
+    _invalidate_supervisor_status_cache(project["id"])
+    if _run_state.project_id == project["id"]:
+        with _run_state._lock:
+            _run_state.status = OrchestratorStatus.PAUSED
+
     return jsonify({
         "success": True,
         "message": "Pause requested",
-        "data": _run_state.get_status(),
+        "data": {
+            "status": "pause-requested",
+            "projectId": project["id"],
+            "pause": payload,
+        },
     })
 
 
@@ -537,35 +804,64 @@ def resume_run() -> Any:
         JSON response confirming resume.
     """
     project_id = request.args.get("project")
-    
-    with _run_state._lock:
-        if project_id and _run_state.project_id != project_id:
-            return jsonify({
-                "success": False,
-                "error": "Project mismatch",
-            }), 400
-        
-        if _run_state.status != OrchestratorStatus.PAUSED:
-            return jsonify({
-                "success": False,
-                "error": "Orchestrator is not paused",
-                "data": _run_state.get_status(),
-            }), 409
-        
-        _run_state.status = OrchestratorStatus.RUNNING
-        
-        # Remove pause request file
-        if _run_state.project_path:
-            pause_file = Path(_run_state.project_path) / ".coder" / "pause_request.json"
-            try:
-                if pause_file.exists():
-                    pause_file.unlink()
-            except Exception:
-                pass
-    
+    project = _get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    status = _status_from_supervisor(project["id"], allow_repair=True, persist=True)
+    if not status or status["status"] != "paused":
+        return jsonify({
+            "success": False,
+            "error": "Orchestrator is not paused",
+            "data": status or _run_state.get_status(),
+        }), 409
+
+    clear_pause_request(Path(project["path"]))
+    current = load_current_run(Path(project["path"]))
+    _invalidate_supervisor_status_cache(project["id"])
+    run_pid = int(current.get("pid") or 0)
+    if run_pid and _pid_alive(run_pid):
+        return jsonify({
+            "success": True,
+            "message": "Pause cleared; run will continue from the live process",
+            "data": _status_from_supervisor(project["id"], allow_repair=True, persist=True) or _run_state.get_status(),
+        })
+
+    args = ["resume"]
+    if current.get("maxLoops"):
+        args.extend(["--max-loops", str(current["maxLoops"])])
+
+    _run_state.reset_state()
+    _run_state.set_running(
+        project_id=project["id"],
+        project_path=project["path"],
+        start_time=time.time(),
+    )
+    _invalidate_supervisor_status_cache(project["id"])
+    try:
+        process = _run_coder_process(project["path"], args)
+        _run_state.set_process(process)
+        _start_monitor_thread(process, project["id"])
+        failed, failure = _capture_startup_failure(process)
+        if failed and failure is not None:
+            return jsonify(failure), 500
+    except Exception as e:
+        with _run_state._lock:
+            _run_state.status = OrchestratorStatus.ERROR
+            _run_state.error_message = str(e)
+            _run_state.end_time = time.time()
+            _run_state.process = None
+        return jsonify({
+            "success": False,
+            "error": f"Failed to resume orchestrator: {e}",
+        }), 500
+
     return jsonify({
         "success": True,
-        "message": "Orchestrator resumed",
+        "message": "Orchestrator resume started",
         "data": _run_state.get_status(),
     })
 
@@ -583,39 +879,43 @@ def stop_run() -> Any:
     """
     project_id = request.args.get("project")
     force = request.args.get("force", "false").lower() == "true"
-    
-    with _run_state._lock:
-        if project_id and _run_state.project_id != project_id:
-            return jsonify({
-                "success": False,
-                "error": "Project mismatch",
-            }), 400
-        
-        if _run_state.process is None or _run_state.process.poll() is not None:
-            return jsonify({
-                "success": False,
-                "error": "Orchestrator is not running",
-                "data": _run_state.get_status(),
-            }), 409
-        
-        _run_state.request_stop()
-        
-        # Try graceful termination first
-        try:
-            if force:
-                _run_state.process.kill()
-            else:
-                _run_state.process.terminate()
-        except Exception as e:
-            return jsonify({
-                "success": False,
-                "error": f"Failed to stop process: {e}",
-            }), 500
-    
+    project = _get_project(project_id)
+    if not project:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    status = _status_from_supervisor(project["id"], allow_repair=True, persist=True)
+    active = status and status["status"] in CONTROLLABLE_RUNTIME_STATUSES
+    if not active and (_run_state.process is None or _run_state.process.poll() is not None):
+        return jsonify({
+            "success": False,
+            "error": "Orchestrator is not running",
+            "data": status or _run_state.get_status(),
+        }), 409
+
+    if _run_state.project_id == project["id"] and _run_state.process is not None and _run_state.process.poll() is None:
+        with _run_state._lock:
+            _run_state.request_stop()
+            try:
+                if force:
+                    _run_state.process.kill()
+                else:
+                    _run_state.process.terminate()
+            except Exception as e:
+                return jsonify({
+                    "success": False,
+                    "error": f"Failed to stop process: {e}",
+                }), 500
+    else:
+        stop_active_run(project_root=Path(project["path"]), stop_boss=True)
+    _invalidate_supervisor_status_cache(project["id"])
+
     return jsonify({
         "success": True,
         "message": "Stop requested",
-        "data": _run_state.get_status(),
+        "data": _status_from_supervisor(project["id"], allow_repair=True, persist=True) or _run_state.get_status(),
     })
 
 
@@ -632,23 +932,36 @@ def get_logs() -> Any:
     """
     project_id = request.args.get("project")
     lines = request.args.get("lines", 100, type=int)
-    
+    project = _get_project(project_id)
+
+    if project and (_run_state.project_id != project["id"] or not _run_state.log_buffer):
+        runtime_logs = _tail_runtime_logs(project["path"], lines)
+        runtime_status = _status_from_supervisor(project["id"]) or {}
+        return jsonify({
+            "success": True,
+            "data": {
+                "logs": runtime_logs,
+                "projectId": project["id"],
+                "status": runtime_status.get("status", OrchestratorStatus.IDLE.value),
+                "source": "runtime",
+            },
+        })
+
     with _run_state._lock:
         if project_id and _run_state.project_id != project_id:
             return jsonify({
                 "success": True,
                 "data": {"logs": [], "projectId": project_id},
             })
-        
-        # Get last N lines from buffer
         log_list = list(_run_state.log_buffer)[-lines:] if _run_state.log_buffer else []
-    
+
     return jsonify({
         "success": True,
         "data": {
             "logs": log_list,
             "projectId": _run_state.project_id,
             "status": _run_state.status.value,
+            "source": "memory",
         },
     })
 
@@ -664,9 +977,13 @@ def stream_logs() -> Response:
         SSE stream of log lines.
     """
     project_id = request.args.get("project")
-    
-    # Verify project if specified
-    if project_id and _run_state.project_id != project_id:
+
+    project = _get_project(project_id) if project_id else None
+    runtime_status = _status_from_supervisor(project_id) if project_id else None
+    runtime_active = bool(runtime_status and runtime_status.get("status") in CONTROLLABLE_RUNTIME_STATUSES)
+
+    # Verify project if specified and no persisted runtime is available
+    if project_id and _run_state.project_id != project_id and not runtime_active:
         def empty_stream() -> Generator[str, None, None]:
             yield "data: {\"type\": \"error\", \"message\": \"No active run for this project\"}\n\n"
             yield "data: [DONE]\n\n"
@@ -679,7 +996,42 @@ def stream_logs() -> Response:
                 "X-Accel-Buffering": "no",
             },
         )
-    
+
+    if project and runtime_active and (_run_state.project_id != project["id"] or _run_state.process is None or _run_state.process.poll() is not None):
+        def runtime_stream() -> Generator[str, None, None]:
+            sent = 0
+            idle_cycles = 0
+            while True:
+                logs = _tail_runtime_logs(project["path"], 500)
+                if sent > len(logs):
+                    sent = 0
+                for line in logs[sent:]:
+                    yield f"data: {json.dumps({'type': 'log', 'message': line})}\n\n"
+                sent = len(logs)
+
+                current = _status_from_supervisor(project["id"]) or {}
+                yield f"data: {json.dumps({'type': 'status', 'data': current})}\n\n"
+
+                current_status = str(current.get("status") or OrchestratorStatus.IDLE.value)
+                if current_status not in CONTROLLABLE_RUNTIME_STATUSES:
+                    idle_cycles += 1
+                else:
+                    idle_cycles = 0
+
+                if idle_cycles >= 2:
+                    yield "data: [DONE]\n\n"
+                    break
+                time.sleep(1)
+
+        return Response(
+            runtime_stream(),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     def event_stream() -> Generator[str, None, None]:
         """Generate SSE events from log buffer and new logs."""
         messages = []

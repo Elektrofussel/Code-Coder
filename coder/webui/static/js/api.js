@@ -733,6 +733,61 @@ class APIClient {
     }
 
     // ============================================
+    // Control Center API
+    // ============================================
+
+    async getControlCenterStatus() {
+        return this.fetch('/control-center/status');
+    }
+
+    async getControlCenterCatalog() {
+        return this.fetch('/control-center/catalog');
+    }
+
+    async setupControlCenter(payload) {
+        return this.fetch('/control-center/setup', {
+            method: 'POST',
+            body: payload,
+        });
+    }
+
+    async syncControlCenter() {
+        return this.fetch('/control-center/sync', {
+            method: 'POST',
+        });
+    }
+
+    async startControlCenterOAuth(providerId) {
+        return this.fetch('/control-center/oauth/start', {
+            method: 'POST',
+            body: { provider_id: providerId },
+        });
+    }
+
+    async getControlCenterOAuthSession(sessionId) {
+        return this.fetch(`/control-center/oauth/${sessionId}`);
+    }
+
+    async sendControlCenterOAuthInput(sessionId, text) {
+        return this.fetch(`/control-center/oauth/${sessionId}/input`, {
+            method: 'POST',
+            body: { text },
+        });
+    }
+
+    async verifyControlCenterOAuth(sessionId) {
+        return this.fetch(`/control-center/oauth/${sessionId}/verify`, {
+            method: 'POST',
+        });
+    }
+
+    async cancelControlCenterOAuth(sessionId) {
+        return this.fetch(`/control-center/oauth/${sessionId}`, {
+            method: 'DELETE',
+        });
+    }
+
+    // ============================================
     // System API
     // ============================================
 
