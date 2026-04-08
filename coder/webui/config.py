@@ -76,3 +76,10 @@ _cache_default = "false" if WEBUI_WORKERS > 1 else "true"
 ENABLE_IN_MEMORY_CACHE = (
     os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_CACHE", _cache_default).lower() == "true"
 )
+
+# In-memory rate limiting is also process-local. Disable it automatically when
+# multiple workers are configured unless explicitly forced on.
+_rate_limit_default = "false" if WEBUI_WORKERS > 1 else "true"
+ENABLE_IN_MEMORY_RATE_LIMIT = (
+    os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_RATE_LIMIT", _rate_limit_default).lower() == "true"
+)

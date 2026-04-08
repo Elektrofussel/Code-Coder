@@ -75,6 +75,45 @@ def _get_project_path(project_id: str | None = None) -> Path | None:
     return Path(project["path"])
 
 
+def _get_project(project_id: str | None = None) -> dict[str, Any] | None:
+    """Return the requested project or the active project."""
+    registry = get_registry()
+    if project_id:
+        return registry.get_project(project_id)
+    return registry.get_active_project()
+
+
+def _empty_git_payload(reason: str, project: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return a consistent empty-state payload for read-only git endpoints."""
+    project_data = None
+    if project:
+        project_data = {
+            "id": project.get("id"),
+            "name": project.get("name"),
+            "path": project.get("path"),
+        }
+
+    return {
+        "available": False,
+        "reason": reason,
+        "project": project_data,
+        "branch": "",
+        "ahead": 0,
+        "behind": 0,
+        "modified": [],
+        "staged": [],
+        "untracked": [],
+        "renamed": [],
+        "deleted": [],
+        "isClean": True,
+        "isGitRepo": False,
+        "branches": [],
+        "current": "",
+        "commits": [],
+        "count": 0,
+    }
+
+
 def _is_git_repo(path: Path) -> bool:
     """Check if a directory is a git repository.
     
@@ -311,20 +350,20 @@ def get_status() -> Any:
         JSON response with git status information.
     """
     project_id = request.args.get("project")
-    project_path = _get_project_path(project_id)
+    project = _get_project(project_id)
+    project_path = Path(project["path"]) if project else None
     
     if not project_path:
         return jsonify({
-            "success": False,
-            "error": "Project not found",
-        }), 404
+            "success": True,
+            "data": _empty_git_payload("no_project"),
+        })
     
     if not _is_git_repo(project_path):
         return jsonify({
-            "success": False,
-            "error": "Not a git repository",
-            "isGitRepo": False,
-        }), 400
+            "success": True,
+            "data": _empty_git_payload("not_git_repo", project=project),
+        })
     
     # Get porcelain status
     rc, stdout, stderr = _run_git_command(
@@ -416,6 +455,14 @@ def get_status() -> Any:
             "renamed": renamed,
             "deleted": deleted,
             "isClean": not (modified or staged or untracked or renamed or deleted),
+            "available": True,
+            "reason": None,
+            "project": {
+                "id": project.get("id"),
+                "name": project.get("name"),
+                "path": project.get("path"),
+            },
+            "isGitRepo": True,
         },
     })
 
@@ -431,19 +478,20 @@ def get_branches() -> Any:
         JSON response with list of branches.
     """
     project_id = request.args.get("project")
-    project_path = _get_project_path(project_id)
+    project = _get_project(project_id)
+    project_path = Path(project["path"]) if project else None
     
     if not project_path:
         return jsonify({
-            "success": False,
-            "error": "Project not found",
-        }), 404
+            "success": True,
+            "data": _empty_git_payload("no_project"),
+        })
     
     if not _is_git_repo(project_path):
         return jsonify({
-            "success": False,
-            "error": "Not a git repository",
-        }), 400
+            "success": True,
+            "data": _empty_git_payload("not_git_repo", project=project),
+        })
     
     rc, stdout, stderr = _run_git_command(
         project_path,
@@ -467,6 +515,14 @@ def get_branches() -> Any:
     return jsonify({
         "success": True,
         "data": {
+            "available": True,
+            "reason": None,
+            "project": {
+                "id": project.get("id"),
+                "name": project.get("name"),
+                "path": project.get("path"),
+            },
+            "isGitRepo": True,
             "branches": branches,
             "current": current_branch,
         },
@@ -484,19 +540,20 @@ def get_current_branch() -> Any:
         JSON response with current branch name.
     """
     project_id = request.args.get("project")
-    project_path = _get_project_path(project_id)
+    project = _get_project(project_id)
+    project_path = Path(project["path"]) if project else None
     
     if not project_path:
         return jsonify({
-            "success": False,
-            "error": "Project not found",
-        }), 404
+            "success": True,
+            "data": _empty_git_payload("no_project"),
+        })
     
     if not _is_git_repo(project_path):
         return jsonify({
-            "success": False,
-            "error": "Not a git repository",
-        }), 400
+            "success": True,
+            "data": _empty_git_payload("not_git_repo", project=project),
+        })
     
     rc, stdout, stderr = _run_git_command(
         project_path,
@@ -513,6 +570,14 @@ def get_current_branch() -> Any:
     return jsonify({
         "success": True,
         "data": {
+            "available": True,
+            "reason": None,
+            "project": {
+                "id": project.get("id"),
+                "name": project.get("name"),
+                "path": project.get("path"),
+            },
+            "isGitRepo": True,
             "branch": stdout.strip(),
         },
     })
@@ -614,19 +679,20 @@ def get_log() -> Any:
         JSON response with commit history.
     """
     project_id = request.args.get("project")
-    project_path = _get_project_path(project_id)
+    project = _get_project(project_id)
+    project_path = Path(project["path"]) if project else None
     
     if not project_path:
         return jsonify({
-            "success": False,
-            "error": "Project not found",
-        }), 404
+            "success": True,
+            "data": _empty_git_payload("no_project"),
+        })
     
     if not _is_git_repo(project_path):
         return jsonify({
-            "success": False,
-            "error": "Not a git repository",
-        }), 400
+            "success": True,
+            "data": _empty_git_payload("not_git_repo", project=project),
+        })
     
     limit = request.args.get("limit", "20")
     skip = request.args.get("skip", "0")
@@ -692,6 +758,14 @@ def get_log() -> Any:
     return jsonify({
         "success": True,
         "data": {
+            "available": True,
+            "reason": None,
+            "project": {
+                "id": project.get("id"),
+                "name": project.get("name"),
+                "path": project.get("path"),
+            },
+            "isGitRepo": True,
             "commits": commits,
             "count": len(commits),
         },

@@ -156,10 +156,35 @@ class GitManager {
                 AppState.api.getGitLog(10, 0),
             ]);
 
-            this.currentStatus = status.data || status;
-            this.branches = branches.data?.branches || branches.branches || [];
-            this.currentBranch = currentBranch.data?.branch || currentBranch.branch || '';
-            this.commits = log.data?.commits || log.commits || [];
+            const statusData = status.data || status;
+            const branchesData = branches.data || branches;
+            const branchData = currentBranch.data || currentBranch;
+            const logData = log.data || log;
+
+            if (
+                statusData.available === false ||
+                branchesData.available === false ||
+                branchData.available === false ||
+                logData.available === false
+            ) {
+                this.currentStatus = statusData;
+                this.branches = [];
+                this.currentBranch = '';
+                this.commits = [];
+                this.renderUnavailableState({
+                    message: statusData.reason === 'not_git_repo'
+                        ? 'Not a git repository'
+                        : 'Project not found',
+                    status: 200,
+                    data: statusData,
+                });
+                return;
+            }
+
+            this.currentStatus = statusData;
+            this.branches = branchesData.branches || [];
+            this.currentBranch = branchData.branch || '';
+            this.commits = logData.commits || [];
 
             this.updateUI();
         } catch (error) {
@@ -171,8 +196,9 @@ class GitManager {
     renderUnavailableState(error) {
         this.updateWorkspaceInfo();
         const message = error?.message || 'Failed to load git status';
-        const isNoProject = message.includes('Project not found') || error?.status === 404;
-        const isNotRepo = message.includes('Not a git repository') || error?.status === 400;
+        const reason = error?.data?.reason || null;
+        const isNoProject = reason === 'no_project' || message.includes('Project not found') || error?.status === 404;
+        const isNotRepo = reason === 'not_git_repo' || message.includes('Not a git repository') || error?.status === 400;
         const title = isNoProject
             ? 'No active workspace'
             : (isNotRepo ? 'Workspace is not a Git repository' : 'Failed to load git status');

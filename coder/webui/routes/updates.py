@@ -44,6 +44,8 @@ def _find_repo_root() -> Path:
 REPO_PATH = _find_repo_root()
 INSTALL_SCRIPT = REPO_PATH / "install-coder.sh"
 UPDATE_LOCK_FILE = webui_config.DATA_DIR / "update.lock"
+LAST_UPDATE_FILE = webui_config.DATA_DIR / "last_update.json"
+UPDATE_LOCK_MAX_AGE_SECONDS = 1800
 
 
 def _get_update_branch() -> str:
@@ -57,6 +59,140 @@ def _get_update_branch() -> str:
     if not branch or branch == "HEAD":
         return "main"
     return branch
+
+
+def _get_current_head() -> str:
+    """Return the current HEAD commit SHA or an empty string on failure."""
+    rc, stdout, _ = _run_command(
+        ["git", "rev-parse", "HEAD"],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    return stdout.strip() if rc == 0 else ""
+
+
+def _write_last_update_state(state: dict[str, Any]) -> None:
+    """Persist the latest update state for diagnostics and rollback hints."""
+    LAST_UPDATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LAST_UPDATE_FILE.write_text(json.dumps(state, indent=2, sort_keys=True))
+
+
+def _read_last_update_state() -> dict[str, Any] | None:
+    """Return the persisted update state if present."""
+    if not LAST_UPDATE_FILE.exists():
+        return None
+    try:
+        return json.loads(LAST_UPDATE_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {
+            "status": "unknown",
+            "error": f"Failed to parse {LAST_UPDATE_FILE.name}",
+        }
+
+
+def _read_update_lock() -> dict[str, Any] | None:
+    """Return the current update lock payload if it exists."""
+    if not UPDATE_LOCK_FILE.exists():
+        return None
+    try:
+        return json.loads(UPDATE_LOCK_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {"status": "invalid"}
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """Check whether a process is still alive."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _clear_stale_update_lock() -> dict[str, Any] | None:
+    """Remove an abandoned update lock and return the stale payload."""
+    lock_data = _read_update_lock()
+    if not lock_data:
+        return None
+
+    pid = lock_data.get("pid")
+    started_at = float(lock_data.get("started_at", 0) or 0)
+    age = time.time() - started_at if started_at else UPDATE_LOCK_MAX_AGE_SECONDS + 1
+    pid_alive = isinstance(pid, int) and _pid_is_alive(pid)
+
+    if lock_data.get("status") == "invalid" or not pid_alive or age > UPDATE_LOCK_MAX_AGE_SECONDS:
+        UPDATE_LOCK_FILE.unlink(missing_ok=True)
+        return {
+            "pid": pid,
+            "started_at": started_at,
+            "age_seconds": int(age),
+            "pid_alive": pid_alive,
+        }
+
+    return None
+
+
+def _get_recent_stashes(limit: int = 5) -> list[dict[str, str]]:
+    """Return recent git stash entries for maintenance visibility."""
+    rc, stdout, _ = _run_command(
+        ["git", "stash", "list", f"--max-count={limit}", "--pretty=format:%gd|%ct|%s"],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc != 0:
+        return []
+
+    stashes: list[dict[str, str]] = []
+    for line in stdout.splitlines():
+        if not line or "|" not in line:
+            continue
+        ref, timestamp, message = (line.split("|", 2) + ["", "", ""])[:3]
+        stashes.append({
+            "ref": ref.strip(),
+            "timestamp": timestamp.strip(),
+            "message": message.strip(),
+        })
+    return stashes
+
+
+def _get_projects_file_summary() -> dict[str, Any]:
+    """Summarize the persisted project registry file."""
+    projects_file = webui_config.PROJECTS_FILE
+    summary: dict[str, Any] = {
+        "path": str(projects_file),
+        "exists": projects_file.exists(),
+    }
+    if not projects_file.exists():
+        summary.update({"project_count": 0, "active_project_id": None})
+        return summary
+
+    try:
+        data = json.loads(projects_file.read_text())
+    except (json.JSONDecodeError, OSError) as exc:
+        summary["error"] = str(exc)
+        return summary
+
+    projects = data.get("projects", [])
+    summary.update({
+        "project_count": len(projects),
+        "active_project_id": data.get("activeProjectId"),
+        "size_bytes": projects_file.stat().st_size,
+    })
+    return summary
+
+
+def _build_maintenance_snapshot() -> dict[str, Any]:
+    """Build maintenance metadata for stashes and persisted workspace data."""
+    stashes = _get_recent_stashes()
+    update_lock = _read_update_lock()
+    return {
+        "recent_stashes": stashes,
+        "stash_count": len(stashes),
+        "projects_file": _get_projects_file_summary(),
+        "update_lock": update_lock,
+    }
 
 
 def _run_command(
@@ -150,6 +286,7 @@ def _get_git_remote_version() -> dict[str, Any]:
         return {
             "remote_version": remote_version or "unknown",
             "local_version": APP_VERSION,
+            "branch": update_branch,
             "commits_behind": commits_behind,
             "has_local_changes": has_local_changes,
             "update_available": _is_update_available(remote_version, APP_VERSION, commits_behind),
@@ -363,8 +500,11 @@ def check_updates() -> Any:
             "update_available": git_info.get("update_available", False),
             "commits_behind": git_info.get("commits_behind", 0),
             "has_local_changes": git_info.get("has_local_changes", False),
+            "branch": git_info.get("branch", _get_update_branch()),
             "repo_path": str(REPO_PATH),
             "install_script_available": INSTALL_SCRIPT.exists(),
+            "maintenance": _build_maintenance_snapshot(),
+            "last_update": _read_last_update_state(),
         }
         
         if "error" in git_info:
@@ -401,6 +541,13 @@ def _install_generator(
         return json.dumps(data)
 
     UPDATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    stale_lock = _clear_stale_update_lock()
+    if stale_lock:
+        _write_last_update_state({
+            "status": "recovered_stale_lock",
+            "finished_at": time.time(),
+            "stale_lock": stale_lock,
+        })
     if UPDATE_LOCK_FILE.exists():
         yield emit("error", "Another update is already in progress.")
         return
@@ -409,6 +556,17 @@ def _install_generator(
     try:
         yield emit("status", "Starting update process...")
         update_branch = _get_update_branch()
+        pre_update_commit = _get_current_head()
+        update_state: dict[str, Any] = {
+            "status": "running",
+            "method": method,
+            "force": force,
+            "branch": update_branch,
+            "repo_path": str(REPO_PATH),
+            "started_at": time.time(),
+            "pre_update_commit": pre_update_commit,
+        }
+        _write_last_update_state(update_state)
         
         # Check local changes
         _, status_output, _ = _run_command(
@@ -419,6 +577,12 @@ def _install_generator(
         has_local_changes = bool(status_output.strip())
         
         if has_local_changes and not force:
+            update_state.update({
+                "status": "blocked",
+                "finished_at": time.time(),
+                "error": "Local changes detected",
+            })
+            _write_last_update_state(update_state)
             yield emit("error", 
                        "Local changes detected. Use force=true to override.",
                        requires_force=True)
@@ -430,6 +594,8 @@ def _install_generator(
                 method = "script"
             else:
                 method = "git"
+            update_state["method"] = method
+            _write_last_update_state(update_state)
         
         yield emit("status", f"Using {method} update method on branch {update_branch}...")
         
@@ -465,16 +631,40 @@ def _install_generator(
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+                    update_state.update({
+                        "status": "failed",
+                        "finished_at": time.time(),
+                        "error": "Installation timed out after 15 minutes",
+                    })
+                    _write_last_update_state(update_state)
                     yield emit("error", "Installation timed out after 15 minutes")
                     return
                 
                 if process.returncode == 0:
+                    update_state.update({
+                        "status": "completed",
+                        "finished_at": time.time(),
+                        "post_update_commit": _get_current_head(),
+                    })
+                    _write_last_update_state(update_state)
                     yield emit("success", "Update completed successfully. Restart the WebUI to apply changes.", 
                               percent=100, needs_restart=True)
                 else:
+                    update_state.update({
+                        "status": "failed",
+                        "finished_at": time.time(),
+                        "error": f"Install script exited with code {process.returncode}",
+                    })
+                    _write_last_update_state(update_state)
                     yield emit("error", f"Update failed with code {process.returncode}")
                     
             except Exception as e:
+                update_state.update({
+                    "status": "failed",
+                    "finished_at": time.time(),
+                    "error": str(e),
+                })
+                _write_last_update_state(update_state)
                 yield emit("error", f"Failed to run install script: {str(e)}")
                 
         else:
@@ -485,6 +675,12 @@ def _install_generator(
                 timeout=120,
             )
             if rc != 0:
+                update_state.update({
+                    "status": "failed",
+                    "finished_at": time.time(),
+                    "error": f"Git fetch failed: {err}",
+                })
+                _write_last_update_state(update_state)
                 yield emit("error", f"Git fetch failed: {err}")
                 return
             
@@ -497,8 +693,17 @@ def _install_generator(
                     timeout=120,
                 )
                 if rc != 0:
+                    update_state.update({
+                        "status": "failed",
+                        "finished_at": time.time(),
+                        "error": f"Failed to stash changes: {err}",
+                    })
+                    _write_last_update_state(update_state)
                     yield emit("error", f"Failed to stash changes: {err}")
                     return
+                update_state["stash_ref"] = "stash@{0}"
+                _write_last_update_state(update_state)
+                yield emit("output", "Local changes stashed as stash@{0}")
             
             yield emit("progress", "Pulling updates...", percent=50)
             rc, out, err = _run_command(
@@ -508,11 +713,19 @@ def _install_generator(
             )
             
             if rc != 0:
+                update_state.update({
+                    "status": "failed",
+                    "finished_at": time.time(),
+                    "error": f"Git pull failed: {err}",
+                })
+                _write_last_update_state(update_state)
                 yield emit("error", f"Git pull failed: {err}")
                 return
             
             if out.strip():
                 yield emit("output", out.strip())
+            update_state["post_pull_commit"] = _get_current_head()
+            _write_last_update_state(update_state)
             
             yield emit("progress", "Reinstalling package...", percent=75)
             rc, out, err = _run_command(
@@ -522,12 +735,35 @@ def _install_generator(
             )
             
             if rc != 0:
+                update_state.update({
+                    "status": "failed",
+                    "finished_at": time.time(),
+                    "error": f"Package install failed: {err}",
+                })
+                _write_last_update_state(update_state)
                 yield emit("error", f"Package install failed: {err}")
                 return
             
             yield emit("output", "Package reinstalled successfully")
             yield emit("progress", "Update files installed. WebUI restart required to apply changes.", percent=95)
+            update_state.update({
+                "status": "completed",
+                "finished_at": time.time(),
+                "post_update_commit": _get_current_head(),
+            })
+            _write_last_update_state(update_state)
             yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True)
+    except Exception as e:
+        _write_last_update_state({
+            "status": "failed",
+            "method": method,
+            "force": force,
+            "branch": _get_update_branch(),
+            "repo_path": str(REPO_PATH),
+            "finished_at": time.time(),
+            "error": str(e),
+        })
+        raise
     finally:
         UPDATE_LOCK_FILE.unlink(missing_ok=True)
 
@@ -583,6 +819,20 @@ def install_update() -> Any:
             "success": False,
             "error": str(e),
         }), 500
+
+
+@bp.route("/maintenance", methods=["GET"])
+def get_update_maintenance() -> Any:
+    """Return maintenance metadata for update troubleshooting."""
+    return jsonify({
+        "success": True,
+        "data": {
+            "repo_path": str(REPO_PATH),
+            "branch": _get_update_branch(),
+            "maintenance": _build_maintenance_snapshot(),
+            "last_update": _read_last_update_state(),
+        },
+    })
 
 
 @bp.route("/agents", methods=["GET"])

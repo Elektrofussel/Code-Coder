@@ -40,6 +40,33 @@ class TestUpdatesAPI:
         data = response.get_json()
         assert 'repo_path' in data['data']
         assert 'install_script_available' in data['data']
+        assert 'branch' in data['data']
+        assert 'maintenance' in data['data']
+        assert 'last_update' in data['data']
+
+    def test_check_updates_contains_maintenance_snapshot(self, client):
+        """Test GET /api/updates/check returns maintenance metadata."""
+        response = client.get('/api/updates/check')
+        assert response.status_code == 200
+
+        data = response.get_json()
+        maintenance = data['data']['maintenance']
+        assert 'recent_stashes' in maintenance
+        assert 'stash_count' in maintenance
+        assert 'projects_file' in maintenance
+
+    def test_get_maintenance(self, client):
+        """Test GET /api/updates/maintenance returns maintenance status."""
+        response = client.get('/api/updates/maintenance')
+        assert response.status_code == 200
+
+        data = response.get_json()
+        assert data['success'] is True
+        assert 'data' in data
+        assert 'repo_path' in data['data']
+        assert 'branch' in data['data']
+        assert 'maintenance' in data['data']
+        assert 'last_update' in data['data']
 
     def test_install_update_returns_sse_stream(self, client):
         """Test POST /api/updates/install returns SSE stream."""
@@ -140,6 +167,7 @@ class TestUpdatesBlueprint:
         """Test that the updates blueprint is registered."""
         endpoints = [
             '/api/updates/check',
+            '/api/updates/maintenance',
             '/api/updates/agents',
             '/api/updates/webui',
         ]

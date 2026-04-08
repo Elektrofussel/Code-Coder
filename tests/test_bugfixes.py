@@ -401,10 +401,15 @@ class TestWebuiRegressionFixes:
     def test_update_lock_prevents_parallel_updates(self):
         """Concurrent update attempts should fail fast while a lock exists."""
         import json
+        import os
+        import time
         from coder.webui.routes import updates
 
         updates.UPDATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-        updates.UPDATE_LOCK_FILE.write_text(json.dumps({"pid": 1}))
+        updates.UPDATE_LOCK_FILE.write_text(json.dumps({
+            "pid": os.getpid(),
+            "started_at": time.time(),
+        }))
         try:
             events = list(updates._install_generator(method="git", force=False))
             assert events
@@ -413,6 +418,22 @@ class TestWebuiRegressionFixes:
             assert "already in progress" in payload["message"]
         finally:
             updates.UPDATE_LOCK_FILE.unlink(missing_ok=True)
+
+    def test_stale_update_lock_is_cleared(self):
+        """Abandoned update locks should not block future update attempts."""
+        import json
+        from coder.webui.routes import updates
+
+        updates.UPDATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        updates.UPDATE_LOCK_FILE.write_text(json.dumps({
+            "pid": 999999,
+            "started_at": 1,
+        }))
+        stale = updates._clear_stale_update_lock()
+
+        assert stale is not None
+        assert stale["pid"] == 999999
+        assert updates.UPDATE_LOCK_FILE.exists() is False
 
 
 if __name__ == "__main__":

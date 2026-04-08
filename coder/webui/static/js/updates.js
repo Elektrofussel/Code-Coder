@@ -215,8 +215,28 @@ class UpdatesManager {
             update_available,
             commits_behind,
             has_local_changes,
-            error
+            error,
+            branch,
+            maintenance,
+            last_update,
         } = this.updateStatus;
+        const stashCount = maintenance?.stash_count || 0;
+        const lastUpdateSummary = last_update?.status
+            ? `
+                <div class="status-detail">
+                    Last update: ${this.escapeHtml(last_update.status)}
+                    ${last_update.post_update_commit ? `· ${this.escapeHtml(last_update.post_update_commit.slice(0, 7))}` : ''}
+                    ${last_update.stash_ref ? `· stash ${this.escapeHtml(last_update.stash_ref)}` : ''}
+                </div>
+            `
+            : '';
+        const maintenanceSummary = `
+            <div class="status-detail">
+                Branch ${this.escapeHtml(branch || 'main')}
+                ${stashCount > 0 ? `· ${stashCount} recent stashes` : '· no recent stashes'}
+                ${maintenance?.projects_file?.project_count >= 0 ? `· ${maintenance.projects_file.project_count} persisted projects` : ''}
+            </div>
+        `;
 
         let statusHtml = '';
         let actionsHtml = '';
@@ -228,6 +248,8 @@ class UpdatesManager {
                     <div class="status-info">
                         <span class="status-title">Error checking updates</span>
                         <span class="status-detail">${this.escapeHtml(error)}</span>
+                        ${maintenanceSummary}
+                        ${lastUpdateSummary}
                     </div>
                 </div>
             `;
@@ -243,6 +265,8 @@ class UpdatesManager {
                             ${commits_behind > 0 ? `· ${commits_behind} commits behind` : ''}
                             ${has_local_changes ? '· Local changes detected' : ''}
                         </span>
+                        ${maintenanceSummary}
+                        ${lastUpdateSummary}
                     </div>
                 </div>
             `;
@@ -262,6 +286,8 @@ class UpdatesManager {
                             Running version ${this.escapeHtml(current_version)}
                             ${commits_behind > 0 ? `· ${commits_behind} commits behind (same version)` : ''}
                         </span>
+                        ${maintenanceSummary}
+                        ${lastUpdateSummary}
                     </div>
                 </div>
             `;
@@ -448,6 +474,8 @@ class UpdatesManager {
         if (!modal || !content) return;
 
         const hasLocalChanges = this.updateStatus?.has_local_changes;
+        const stashCount = this.updateStatus?.maintenance?.stash_count || 0;
+        const lastStashRef = this.updateStatus?.last_update?.stash_ref;
         
         content.innerHTML = `
             <div class="install-confirm-content">
@@ -456,6 +484,12 @@ class UpdatesManager {
                     <div class="warning-box">
                         <i class="fas fa-exclamation-triangle"></i>
                         <span>Local changes detected. They will be stashed during update.</span>
+                    </div>
+                ` : ''}
+                ${stashCount > 0 ? `
+                    <div class="warning-box">
+                        <i class="fas fa-layer-group"></i>
+                        <span>${stashCount} recent stash entries already exist${lastStashRef ? ` · latest tracked stash ${this.escapeHtml(lastStashRef)}` : ''}.</span>
                     </div>
                 ` : ''}
                 <div class="version-info">

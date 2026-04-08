@@ -186,6 +186,9 @@ def rate_limit(max_requests=100, window=60):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
+            if not config.ENABLE_IN_MEMORY_RATE_LIMIT:
+                return f(*args, **kwargs)
+
             key = request.remote_addr
             now = time.time()
             
@@ -224,6 +227,9 @@ def upload_rate_limit(max_uploads=10, window=60):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
+            if not config.ENABLE_IN_MEMORY_RATE_LIMIT:
+                return f(*args, **kwargs)
+
             key = request.remote_addr
             now = time.time()
             
@@ -299,6 +305,17 @@ def create_app() -> Flask:
     elif config.WEBUI_WORKERS > 1:
         app.logger.info(
             "In-memory response cache disabled because %s workers are configured.",
+            config.WEBUI_WORKERS,
+        )
+    if config.WEBUI_WORKERS > 1 and config.ENABLE_IN_MEMORY_RATE_LIMIT:
+        app.logger.warning(
+            "In-memory rate limiting is enabled with %s workers. Limits remain "
+            "process-local and may be inconsistent across workers.",
+            config.WEBUI_WORKERS,
+        )
+    elif config.WEBUI_WORKERS > 1:
+        app.logger.info(
+            "In-memory rate limiting disabled because %s workers are configured.",
             config.WEBUI_WORKERS,
         )
 

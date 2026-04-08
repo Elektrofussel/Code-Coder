@@ -71,23 +71,44 @@ def registered_git_project(tmp_path):
 class TestGitAPI:
     """Test git API endpoints."""
 
-    def test_git_status_no_project_returns_404(self, client):
-        """Test GET /api/git/status without project returns 404."""
+    def test_git_status_no_project_returns_empty_state(self, client):
+        """Test GET /api/git/status without project returns an empty-state payload."""
         response = client.get('/api/git/status')
-        assert response.status_code == 404
+        assert response.status_code == 200
 
         data = response.get_json()
-        assert data['success'] is False
+        assert data['success'] is True
+        assert data['data']['available'] is False
+        assert data['data']['reason'] == 'no_project'
+        assert data['data']['branch'] == ''
+        assert data['data']['project'] is None
 
-    def test_git_branches_no_project_returns_404(self, client):
-        """Test GET /api/git/branches without project returns 404."""
+    def test_git_branches_no_project_returns_empty_state(self, client):
+        """Test GET /api/git/branches without project returns an empty-state payload."""
         response = client.get('/api/git/branches')
-        assert response.status_code == 404
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert data['data']['available'] is False
+        assert data['data']['branches'] == []
 
-    def test_git_log_no_project_returns_404(self, client):
-        """Test GET /api/git/log without project returns 404."""
+    def test_git_log_no_project_returns_empty_state(self, client):
+        """Test GET /api/git/log without project returns an empty-state payload."""
         response = client.get('/api/git/log')
-        assert response.status_code == 404
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert data['data']['available'] is False
+        assert data['data']['commits'] == []
+
+    def test_git_branch_no_project_returns_empty_state(self, client):
+        """Test GET /api/git/branch without project returns an empty-state payload."""
+        response = client.get('/api/git/branch')
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert data['data']['available'] is False
+        assert data['data']['branch'] == ''
 
     def test_git_diff_no_project_returns_404(self, client):
         """Test GET /api/git/diff without project returns 404."""
@@ -229,11 +250,11 @@ class TestGitBlueprint:
 
     def test_blueprint_registered(self, client):
         """Test that the git blueprint is registered."""
-        # Check that routes exist by verifying the error type
+        # Check that the route exists and is handled by the git blueprint.
         response = client.get('/api/git/status')
-        # Should be 404 (project not found), not 404 (route not found)
-        assert response.status_code == 404
+        assert response.status_code == 200
 
         data = response.get_json()
-        # If error contains "Project" it's the right handler
-        assert 'error' in data
+        assert data['success'] is True
+        assert data['data']['available'] is False
+        assert data['data']['reason'] == 'no_project'
