@@ -26,6 +26,13 @@ class GitManager {
      * Bind event handlers
      */
     bindEvents() {
+        document.addEventListener('projectChanged', () => {
+            this.updateWorkspaceInfo();
+            if (AppState.currentView === 'git') {
+                this.refresh();
+            }
+        });
+
         // Branch selector change
         const branchSelect = document.getElementById('git-branch-select');
         if (branchSelect) {
@@ -125,9 +132,20 @@ class GitManager {
         const changesList = document.getElementById('git-changes');
         const stagedList = document.getElementById('git-staged');
         const commitsList = document.getElementById('git-commits');
+        const branchSelect = document.getElementById('git-branch-select');
 
         if (changesList) {
             changesList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading...</span></div>';
+        }
+        if (stagedList) {
+            stagedList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading...</span></div>';
+        }
+        if (commitsList) {
+            commitsList.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i><span>Loading...</span></div>';
+        }
+        if (branchSelect) {
+            branchSelect.innerHTML = '<option>Loading...</option>';
+            branchSelect.disabled = true;
         }
 
         try {
@@ -146,28 +164,105 @@ class GitManager {
             this.updateUI();
         } catch (error) {
             console.error('Failed to load git status:', error);
-            if (changesList) {
-                const isNotRepo = error.message?.includes('Not a git repository');
-                changesList.innerHTML = `
-                    <div class="empty-state">
-                        <i class="fas fa-${isNotRepo ? 'folder-open' : 'exclamation-circle'}"></i>
-                        <p>${isNotRepo ? 'Not a Git Repository' : 'Failed to load git status'}</p>
-                        ${isNotRepo ? '<small>Initialize a git repository to track changes</small>' : ''}
-                    </div>
-                `;
-            }
+            this.renderUnavailableState(error);
         }
+    }
+
+    renderUnavailableState(error) {
+        this.updateWorkspaceInfo();
+        const message = error?.message || 'Failed to load git status';
+        const isNoProject = message.includes('Project not found') || error?.status === 404;
+        const isNotRepo = message.includes('Not a git repository') || error?.status === 400;
+        const title = isNoProject
+            ? 'No active workspace'
+            : (isNotRepo ? 'Workspace is not a Git repository' : 'Failed to load git status');
+        const hint = isNoProject
+            ? 'Clone a repository or select a project first.'
+            : (isNotRepo ? 'Select a different workspace or clone a repository into a new project.' : message);
+        const icon = isNoProject ? 'folder-tree' : (isNotRepo ? 'folder-open' : 'exclamation-circle');
+        const actions = (isNoProject || isNotRepo) ? `
+            <div class="empty-actions">
+                <button class="btn btn-primary" id="git-empty-clone">
+                    <i class="fab fa-git-alt"></i>
+                    Clone Repository
+                </button>
+                <button class="btn btn-secondary" id="git-empty-projects">
+                    <i class="fas fa-folder-open"></i>
+                    Open Projects
+                </button>
+            </div>
+        ` : '';
+        const html = `
+            <div class="empty-state">
+                <i class="fas fa-${icon}"></i>
+                <p>${title}</p>
+                <small>${this.escapeHtml(hint)}</small>
+                ${actions}
+            </div>
+        `;
+
+        const changesList = document.getElementById('git-changes');
+        const stagedList = document.getElementById('git-staged');
+        const commitsList = document.getElementById('git-commits');
+        const branchName = document.getElementById('git-branch-name');
+        const branchSelect = document.getElementById('git-branch-select');
+        const ahead = document.getElementById('git-ahead');
+        const behind = document.getElementById('git-behind');
+        const loadMoreBtn = document.getElementById('git-load-more');
+
+        if (changesList) changesList.innerHTML = html;
+        if (stagedList) stagedList.innerHTML = html;
+        if (commitsList) commitsList.innerHTML = html;
+        if (branchName) branchName.textContent = isNoProject ? 'No workspace' : (isNotRepo ? 'Not a repo' : '-');
+        if (branchSelect) {
+            branchSelect.innerHTML = `<option>${isNoProject ? 'Select a workspace first' : 'Git repository required'}</option>`;
+            branchSelect.disabled = true;
+        }
+        if (ahead) ahead.textContent = '0';
+        if (behind) behind.textContent = '0';
+        if (loadMoreBtn) loadMoreBtn.disabled = true;
+
+        document.getElementById('git-empty-clone')?.addEventListener('click', () => {
+            if (AppState.projectsView?.showCloneProjectModal) {
+                AppState.projectsView.showCloneProjectModal();
+            } else if (window.router?.navigate) {
+                window.router.navigate('projects');
+            }
+        });
+
+        document.getElementById('git-empty-projects')?.addEventListener('click', () => {
+            if (window.router?.navigate) {
+                window.router.navigate('projects');
+            }
+        });
     }
 
     /**
      * Update all UI elements with current data
      */
     updateUI() {
+        this.updateWorkspaceInfo();
         this.updateBranchSelector();
         this.updateStats();
         this.updateChangesList();
         this.updateStagedList();
         this.updateCommitsList();
+    }
+
+    updateWorkspaceInfo() {
+        const workspaceName = document.getElementById('git-workspace-name');
+        const workspacePath = document.getElementById('git-workspace-path');
+        if (!workspaceName || !workspacePath) return;
+
+        const activeProject = AppState.projectsView?.getActiveProject?.() || null;
+        if (activeProject) {
+            workspaceName.textContent = activeProject.name || 'Unnamed workspace';
+            workspacePath.textContent = activeProject.path || activeProject.root || '';
+            return;
+        }
+
+        workspaceName.textContent = 'No workspace selected';
+        workspacePath.textContent = 'Select or clone a project to use Git.';
     }
 
     /**
@@ -176,6 +271,7 @@ class GitManager {
     updateBranchSelector() {
         const branchSelect = document.getElementById('git-branch-select');
         if (!branchSelect) return;
+        branchSelect.disabled = false;
 
         const localBranches = this.branches.filter(b => !b.remote);
         
@@ -330,6 +426,7 @@ class GitManager {
     updateCommitsList() {
         const commitsList = document.getElementById('git-commits');
         if (!commitsList) return;
+        const loadMoreBtn = document.getElementById('git-load-more');
 
         if (this.commits.length === 0) {
             commitsList.innerHTML = `
@@ -338,8 +435,11 @@ class GitManager {
                     <p>No commits yet</p>
                 </div>
             `;
+            if (loadMoreBtn) loadMoreBtn.disabled = true;
             return;
         }
+
+        if (loadMoreBtn) loadMoreBtn.disabled = false;
 
         commitsList.innerHTML = this.commits.map(commit => {
             const date = new Date(commit.timestamp * 1000);

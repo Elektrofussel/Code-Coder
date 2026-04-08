@@ -23,7 +23,7 @@ from ...provider_matrix import ordered_agent_names, AGENT_CATALOG
 from ...orchestrator_defs import configured_agents, CODER_HOME as ORCH_CODER_HOME
 from ...metrics import collect_metrics
 from ..services.project_registry import get_registry
-from ..server import sse_stream
+from ..server import sse_stream, cached
 
 bp = Blueprint("dashboard", __name__, url_prefix="/api")
 
@@ -235,6 +235,7 @@ def _get_recent_activity(limit: int = 10) -> list[dict[str, Any]]:
 
 
 @bp.route("/dashboard", methods=["GET"])
+@cached(timeout=30)
 def get_dashboard() -> Any:
     """Get dashboard overview data.
     
@@ -286,6 +287,7 @@ def get_dashboard() -> Any:
 
 
 @bp.route("/dashboard/metrics", methods=["GET"])
+@cached(timeout=30)
 def get_metrics() -> Any:
     """Get system metrics for charts/graphs.
     
@@ -315,6 +317,7 @@ def get_metrics() -> Any:
 
 
 @bp.route("/system/info", methods=["GET"])
+@cached(timeout=60)
 def get_system_info() -> Any:
     """Get system information.
     
@@ -463,25 +466,29 @@ def _log_stream_generator(lines: int = 100, follow: bool = False) -> Generator[s
                 f.seek(0, 2)
                 
                 while True:
-                    line = f.readline()
-                    if line:
-                        line = line.strip()
+                    try:
+                        line = f.readline()
                         if line:
-                            try:
-                                entry = json.loads(line)
-                                yield json.dumps({"type": "log", "data": entry})
-                            except json.JSONDecodeError:
-                                yield json.dumps({
-                                    "type": "log",
-                                    "data": {
-                                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                                        "level": "INFO",
-                                        "message": line,
-                                    }
-                                })
-                    else:
-                        # No new data, sleep briefly
-                        time.sleep(0.5)
+                            line = line.strip()
+                            if line:
+                                try:
+                                    entry = json.loads(line)
+                                    yield json.dumps({"type": "log", "data": entry})
+                                except json.JSONDecodeError:
+                                    yield json.dumps({
+                                        "type": "log",
+                                        "data": {
+                                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                                            "level": "INFO",
+                                            "message": line,
+                                        }
+                                    })
+                        else:
+                            # No new data, sleep briefly
+                            time.sleep(0.5)
+                    except (IOError, OSError, BrokenPipeError):
+                        # Client disconnected or pipe broken
+                        break
                         
     except (IOError, OSError) as e:
         yield json.dumps({"type": "error", "message": f"Error reading log: {str(e)}"})

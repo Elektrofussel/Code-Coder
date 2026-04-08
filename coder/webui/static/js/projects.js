@@ -556,9 +556,18 @@ class ProjectsView {
             const result = await response.json();
             
             if (result.success) {
-                Notifications.success(`Repository cloned successfully!`);
+                const projectId = result.data?.id;
+                if (projectId && AppState?.api?.setActiveProject) {
+                    await AppState.api.setActiveProject(projectId);
+                    this.activeProjectId = projectId;
+                }
+
+                Notifications.success(`Repository cloned successfully and set as active workspace`);
                 this.hideCloneProjectModal();
                 await this.loadProjects();
+                if (window.router?.navigate) {
+                    window.router.navigate('git');
+                }
             } else {
                 Notifications.error(result.error || 'Failed to clone repository');
             }

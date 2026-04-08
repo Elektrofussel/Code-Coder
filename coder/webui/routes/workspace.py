@@ -12,6 +12,7 @@ from typing import Any
 from flask import Blueprint, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
+from ..server import upload_rate_limit
 from ..services.project_registry import get_registry
 
 bp = Blueprint("workspace", __name__, url_prefix="/api/workspace")
@@ -333,6 +334,7 @@ def get_file_content(file_path: str) -> Any:
 
 
 @bp.route("/<path:file_path>/upload", methods=["POST"])
+@upload_rate_limit(max_uploads=10, window=60)
 def upload_file(file_path: str) -> Any:
     """Upload a file.
     
@@ -398,6 +400,17 @@ def upload_file(file_path: str) -> Any:
             "success": False,
             "error": f"Failed to create directories: {e}",
         }), 500
+    
+    # Check file size before saving
+    uploaded_file.seek(0, 2)  # Seek to end of file
+    file_size = uploaded_file.tell()  # Get current position (file size)
+    uploaded_file.seek(0)  # Reset to beginning for saving
+    
+    if file_size > config.MAX_UPLOAD_SIZE:
+        return jsonify({
+            "success": False,
+            "error": "File too large. Maximum size is 100MB.",
+        }), 413
     
     # Save file
     try:
@@ -861,7 +874,7 @@ def get_workspace_tree() -> Any:
     
     Query Parameters:
         project: Project ID (optional, uses active project if not provided).
-        depth: Maximum depth to traverse (default: 10).
+        depth: Maximum depth to traverse (default: 10, max: 20).
         
     Returns:
         JSON response with file tree.
@@ -876,10 +889,44 @@ def get_workspace_tree() -> Any:
                 "error": "Project not found or no active project",
             }), 404
         
-        max_depth = request.args.get("depth", 10, type=int)
+        # Validate depth parameter
+        try:
+            max_depth = request.args.get("depth", 10, type=int)
+        except (ValueError, TypeError):
+            return jsonify({
+                "success": False,
+                "error": "Invalid depth parameter",
+            }), 400
         
-        def build_tree(path: Path, current_depth: int = 0) -> dict[str, Any]:
+        if max_depth < 1:
+            return jsonify({
+                "success": False,
+                "error": "depth must be >= 1",
+            }), 400
+        if max_depth > 20:
+            return jsonify({
+                "success": False,
+                "error": "depth must be <= 20",
+            }), 400
+        
+        # Track visited paths to prevent infinite loops from circular symlinks
+        visited_paths: set[Path] = set()
+        
+        def build_tree(path: Path, current_depth: int = 0) -> dict[str, Any] | None:
             """Recursively build file tree."""
+            # Resolve path to catch circular symlinks
+            try:
+                resolved_path = path.resolve()
+            except (OSError, ValueError):
+                return None
+            
+            # Prevent infinite loops from circular symlinks
+            if resolved_path in visited_paths:
+                return None
+            
+            if path.is_dir():
+                visited_paths.add(resolved_path)
+            
             info = {
                 "name": path.name or "/",
                 "path": str(path.relative_to(project_path)) if path != project_path else "/",
@@ -902,7 +949,8 @@ def get_workspace_tree() -> Any:
                             continue
                         try:
                             child = build_tree(item, current_depth + 1)
-                            info["children"].append(child)
+                            if child is not None:
+                                info["children"].append(child)
                         except (OSError, PermissionError):
                             continue
                 except (OSError, PermissionError):
@@ -911,6 +959,12 @@ def get_workspace_tree() -> Any:
             return info
         
         tree = build_tree(project_path)
+        
+        if tree is None:
+            return jsonify({
+                "success": False,
+                "error": "Failed to build tree",
+            }), 500
         
         return jsonify({
             "success": True,

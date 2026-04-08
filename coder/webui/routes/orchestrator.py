@@ -24,6 +24,35 @@ from ..services.project_registry import get_registry
 
 bp = Blueprint("orchestrator", __name__, url_prefix="/api/orchestrator")
 
+# ============================================================================
+# GLOBAL STATE VARIABLES - READ CAREFULLY
+# ============================================================================
+#
+# The following variables hold shared state across all requests.
+# They are NOT suitable for multi-user deployments without additional
+# synchronization mechanisms.
+#
+# _run_state: OrchestratorRunState (Singleton Pattern)
+#   - Purpose: Tracks the current state of orchestrator execution including
+#     status, project association, process handle, logs, and error messages.
+#     Acts as a singleton to ensure only one orchestrator run at a time.
+#   - Thread-Safety: FULL - Uses threading.Lock internally for all operations
+#   - Memory: Fixed size (deque with maxlen=1000 for logs), no cleanup needed
+#   - Singleton Pattern: Never reassigned to avoid race conditions; 
+#     use reset_state() to clear instead of creating new instance
+#   - Limitations:
+#     * Only ONE orchestrator can run at a time (global singleton)
+#     * State is lost on server restart
+#     * Not suitable for multi-server deployments
+#     * Log buffer is circular (oldest logs discarded after 1000 entries)
+#
+# WARNING: For production multi-user deployments, consider using:
+#   - Database (PostgreSQL/MySQL) for state persistence
+#   - Message queue (Redis/RabbitMQ) for log streaming
+#   - Separate worker processes with job queue (Celery/RQ)
+#   - Kubernetes Jobs for orchestrator execution
+# ============================================================================
+
 
 class OrchestratorStatus(str, Enum):
     """Orchestrator execution statuses."""
@@ -104,9 +133,42 @@ class OrchestratorRunState:
     def reset_stop(self) -> None:
         """Reset stop event."""
         self._stop_event.clear()
+    
+    def reset_state(self) -> None:
+        """Reset all state fields to default values (thread-safe).
+        
+        This is used instead of creating a new instance to avoid race conditions.
+        """
+        with self._lock:
+            self.status = OrchestratorStatus.IDLE
+            self.project_id = None
+            self.project_path = None
+            self.process = None
+            self.start_time = None
+            self.end_time = None
+            self.error_message = None
+            self.log_buffer.clear()
+            self._log_subscribers.clear()
+            self._stop_event.clear()
+    
+    def set_running(self, project_id: str, project_path: str, start_time: float) -> None:
+        """Set state to running (thread-safe)."""
+        with self._lock:
+            self.status = OrchestratorStatus.RUNNING
+            self.project_id = project_id
+            self.project_path = project_path
+            self.start_time = start_time
+            self.end_time = None
+            self.error_message = None
+            self.log_buffer.clear()
+    
+    def set_process(self, process: subprocess.Popen) -> None:
+        """Set the process (thread-safe)."""
+        with self._lock:
+            self.process = process
 
 
-# Global state instance
+# Global state instance - never reassigned to avoid race conditions
 _run_state = OrchestratorRunState()
 
 
@@ -195,7 +257,8 @@ def _read_process_output(process: subprocess.Popen) -> Generator[str, None, None
                     process.kill()
                     process.wait()
                 break
-    except Exception as e:
+    except (IOError, OSError) as e:
+        # Broken pipe or other IO errors (client disconnected)
         yield f"[ERROR] Failed to read process output: {e}"
     finally:
         process.stdout.close()
@@ -271,8 +334,6 @@ def start_orchestrator() -> Any:
         JSON response confirming orchestrator start.
     """
     try:
-        global _run_state
-        
         project_id = request.args.get("project")
         if not project_id:
             return jsonify({
@@ -302,18 +363,17 @@ def start_orchestrator() -> Any:
         data = request.get_json(silent=True) or {}
         args = data.get("args", [])
         
-        # Reset state
-        _run_state = OrchestratorRunState(
-            status=OrchestratorStatus.RUNNING,
+        # Reset state (thread-safe)
+        _run_state.reset_state()
+        _run_state.set_running(
             project_id=project_id,
             project_path=project["path"],
             start_time=time.time(),
         )
-        _run_state.reset_stop()
         
         # Start the process
         process = _run_coder_process(project["path"], args)
-        _run_state.process = process
+        _run_state.set_process(process)
         
         # Start monitoring thread
         monitor_thread = threading.Thread(
@@ -349,8 +409,6 @@ def start_run() -> Any:
     Returns:
         JSON response confirming run start.
     """
-    global _run_state
-    
     project_id = request.args.get("project")
     if not project_id:
         return jsonify({
@@ -380,19 +438,18 @@ def start_run() -> Any:
     data = request.get_json(silent=True) or {}
     args = data.get("args", [])
     
-    # Reset state
-    _run_state = OrchestratorRunState(
-        status=OrchestratorStatus.RUNNING,
+    # Reset state (thread-safe)
+    _run_state.reset_state()
+    _run_state.set_running(
         project_id=project_id,
         project_path=project["path"],
         start_time=time.time(),
     )
-    _run_state.reset_stop()
     
     try:
         # Start the process
         process = _run_coder_process(project["path"], args)
-        _run_state.process = process
+        _run_state.set_process(process)
         
         # Start monitoring thread
         monitor_thread = threading.Thread(

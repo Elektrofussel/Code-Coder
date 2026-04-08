@@ -24,6 +24,7 @@ webui = [
     "flask>=2.3",
     "flask-cors>=4.0",
     "watchdog>=3.0",
+    "gunicorn>=21.2",
 ]
 
 [tool.setuptools.packages.find]

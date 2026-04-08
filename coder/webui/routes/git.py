@@ -4,9 +4,11 @@ Provides endpoints for git operations like status, commit, push, pull, etc.
 Uses subprocess to execute git commands safely.
 """
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from flask import Blueprint, jsonify, request
 
@@ -53,7 +55,8 @@ def _is_git_repo(path: Path) -> bool:
 def _run_git_command(
     path: Path,
     args: list[str],
-    check: bool = True
+    check: bool = True,
+    env: dict[str, str] | None = None
 ) -> tuple[int, str, str]:
     """Run a git command in the specified directory.
     
@@ -61,11 +64,17 @@ def _run_git_command(
         path: Working directory for the git command.
         args: List of git command arguments (without 'git').
         check: Whether to raise exception on non-zero exit.
+        env: Optional environment variables to set for the command.
         
     Returns:
         Tuple of (returncode, stdout, stderr).
     """
     cmd = ["git"] + args
+    
+    # Merge env with current environment
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
     
     try:
         result = subprocess.run(
@@ -74,6 +83,7 @@ def _run_git_command(
             capture_output=True,
             text=True,
             check=False,
+            env=run_env,
         )
         
         if check and result.returncode != 0:
@@ -86,6 +96,107 @@ def _run_git_command(
         return 1, "", str(e)
 
 
+def _find_ssh_key() -> str | None:
+    """Find available SSH key in ~/.ssh/.
+    
+    Returns:
+        Path to SSH key file or None if not found.
+    """
+    ssh_dir = Path.home() / ".ssh"
+    if not ssh_dir.exists():
+        return None
+    
+    # Common SSH key names
+    key_names = ["id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"]
+    
+    for key_name in key_names:
+        key_path = ssh_dir / key_name
+        if key_path.exists() and key_path.is_file():
+            return str(key_path)
+    
+    return None
+
+
+def _setup_git_auth(
+    repo_url: str,
+    env: dict[str, str],
+    auth_token: str | None = None,
+    auth_username: str | None = None,
+    auth_password: str | None = None,
+    ssh_key_path: str | None = None
+) -> tuple[dict[str, str], str]:
+    """Setup git authentication based on URL.
+    
+    Supports:
+    - SSH keys (id_rsa, id_ed25519, etc.)
+    - Personal Access Tokens via parameter or env vars
+    - Username/Password via parameters or env vars
+    
+    Args:
+        repo_url: The repository URL.
+        env: Environment dictionary to update.
+        auth_token: Optional personal access token.
+        auth_username: Optional username for basic auth.
+        auth_password: Optional password for basic auth.
+        ssh_key_path: Optional path to SSH private key.
+        
+    Returns:
+        Tuple of (updated env dict, possibly modified repo URL).
+    """
+    # Check if SSH URL
+    if repo_url.startswith("git@"):
+        # Use provided SSH key or find one
+        ssh_key = ssh_key_path or _find_ssh_key()
+        if ssh_key:
+            env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    
+    # Check if HTTPS URL
+    elif repo_url.startswith("https://"):
+        # Priority: provided token > provided username/password > env vars
+        parsed = urlparse(repo_url)
+        host = parsed.netloc
+        
+        # Check for token
+        token = auth_token
+        if not token:
+            # Try env vars based on host
+            if "github.com" in host:
+                token = os.getenv("GITHUB_TOKEN")
+            elif "gitlab.com" in host:
+                token = os.getenv("GITLAB_TOKEN")
+            elif "bitbucket.org" in host:
+                token = os.getenv("BITBUCKET_TOKEN")
+            else:
+                token = os.getenv("GIT_TOKEN") or os.getenv("GITLAB_TOKEN") or os.getenv("GITHUB_TOKEN")
+        
+        if token:
+            # Modify URL to include token as username
+            repo_url = repo_url.replace("https://", f"https://{token}@")
+        
+        # Check for username/password
+        elif auth_username and auth_password:
+            # URL-encode credentials if needed
+            from urllib.parse import quote
+            username = quote(auth_username, safe='')
+            password = quote(auth_password, safe='')
+            repo_url = repo_url.replace("https://", f"https://{username}:{password}@")
+        
+        # Try env vars for username/password
+        elif not auth_token:
+            git_user = os.getenv("GIT_USERNAME")
+            git_pass = os.getenv("GIT_PASSWORD")
+            if git_user and git_pass:
+                from urllib.parse import quote
+                username = quote(git_user, safe='')
+                password = quote(git_pass, safe='')
+                repo_url = repo_url.replace("https://", f"https://{username}:{password}@")
+    
+    return env, repo_url
+
+
+import re
+
+
 def _safe_filename(filename: str) -> str:
     """Sanitize a filename to prevent command injection.
     
@@ -94,13 +205,63 @@ def _safe_filename(filename: str) -> str:
         
     Returns:
         Sanitized filename.
+        
+    Raises:
+        ValueError: If filename contains invalid characters.
     """
+    if not filename or not isinstance(filename, str):
+        raise ValueError("Invalid filename: must be a non-empty string")
+    
     # Remove any null bytes and newlines
     filename = filename.replace("\x00", "").replace("\n", "").replace("\r", "")
+    
     # Prevent path traversal
     if ".." in filename:
         raise ValueError("Invalid filename: path traversal detected")
+    
+    # Block shell-special characters and absolute paths
+    # Only allow: alphanumeric, underscore, hyphen, dot, slash
+    if not re.match(r'^[a-zA-Z0-9_\-\.\/]+$', filename):
+        raise ValueError("Invalid filename: contains forbidden characters")
+    
+    # Prevent absolute paths
+    if filename.startswith('/'):
+        raise ValueError("Invalid filename: absolute paths not allowed")
+    
     return filename
+
+
+def _safe_git_ref(ref: str) -> str:
+    """Sanitize git reference (branch/tag name).
+    
+    Args:
+        ref: The git reference to sanitize.
+        
+    Returns:
+        Sanitized git reference.
+        
+    Raises:
+        ValueError: If ref contains invalid characters.
+    """
+    if not ref or not isinstance(ref, str):
+        raise ValueError("Invalid git reference: empty or not a string")
+    
+    # Remove null bytes and newlines
+    ref = ref.replace("\x00", "").replace("\n", "").replace("\r", "")
+    
+    # Prevent path traversal
+    if ".." in ref:
+        raise ValueError("Invalid git reference: path traversal detected")
+    
+    # Only allow alphanumeric, underscore, hyphen, dot, slash
+    if not re.match(r'^[a-zA-Z0-9_\-\.\/]+$', ref):
+        raise ValueError("Invalid git reference: contains forbidden characters")
+    
+    # Prevent absolute paths
+    if ref.startswith('/'):
+        raise ValueError("Invalid git reference: absolute paths not allowed")
+    
+    return ref
 
 
 @bp.route("/status", methods=["GET"])
@@ -381,9 +542,9 @@ def create_branch() -> Any:
         }), 400
     
     try:
-        _safe_filename(branch_name)
+        _safe_git_ref(branch_name)
         if base:
-            _safe_filename(base)
+            _safe_git_ref(base)
     except ValueError as e:
         return jsonify({
             "success": False,
@@ -468,7 +629,7 @@ def get_log() -> Any:
     
     if branch:
         try:
-            _safe_filename(branch)
+            _safe_git_ref(branch)
             cmd.append(branch)
         except ValueError as e:
             return jsonify({
@@ -694,7 +855,7 @@ def stage_files() -> Any:
     
     return jsonify({
         "success": True,
-        "message": f"{'All files' if not files else len(files) + ' file(s)'} staged successfully",
+        "message": f"{'All files' if not files else str(len(files)) + ' file(s)'} staged successfully",
         "data": {
             "staged": len(files) if files else "all",
         },
@@ -763,7 +924,7 @@ def unstage_files() -> Any:
     
     return jsonify({
         "success": True,
-        "message": f"{'All files' if not files else len(files) + ' file(s)'} unstaged successfully",
+        "message": f"{'All files' if not files else str(len(files)) + ' file(s)'} unstaged successfully",
         "data": {
             "unstaged": len(files) if files else "all",
         },
@@ -907,7 +1068,7 @@ def push() -> Any:
     
     if branch:
         try:
-            _safe_filename(branch)
+            _safe_git_ref(branch)
             cmd.append(branch)
         except ValueError as e:
             return jsonify({
@@ -992,7 +1153,7 @@ def pull() -> Any:
     
     if branch:
         try:
-            _safe_filename(branch)
+            _safe_git_ref(branch)
             cmd.append(branch)
         except ValueError as e:
             return jsonify({
@@ -1068,7 +1229,7 @@ def checkout() -> Any:
         }), 400
     
     try:
-        _safe_filename(branch_name)
+        _safe_git_ref(branch_name)
     except ValueError as e:
         return jsonify({
             "success": False,
@@ -1144,7 +1305,7 @@ def merge() -> Any:
         }), 400
     
     try:
-        _safe_filename(branch_name)
+        _safe_git_ref(branch_name)
     except ValueError as e:
         return jsonify({
             "success": False,
@@ -1175,13 +1336,18 @@ def merge() -> Any:
 
 @bp.route("/clone", methods=["POST"])
 def clone() -> Any:
-    """Clone a repository.
+    """Clone a repository with optional authentication.
     
     Request Body:
         url: Repository URL to clone
         path: Local directory to clone into
         branch: (optional) Branch to checkout after cloning
         depth: (optional) Create a shallow clone with specified depth
+        auth: (optional) Authentication object with:
+            - token: Personal access token
+            - username: Username for basic auth
+            - password: Password for basic auth
+            - sshKeyPath: Path to SSH private key
         
     Returns:
         JSON response confirming clone.
@@ -1197,6 +1363,7 @@ def clone() -> Any:
     path = data.get("path", "").strip()
     branch = data.get("branch", "").strip()
     depth = data.get("depth")
+    auth = data.get("auth", {})
     
     if not url:
         return jsonify({
@@ -1228,6 +1395,15 @@ def clone() -> Any:
             "error": f"Invalid path: {e}",
         }), 400
     
+    # Setup authentication
+    env: dict[str, str] = {}
+    token = auth.get("token") if isinstance(auth, dict) else None
+    username = auth.get("username") if isinstance(auth, dict) else None
+    password = auth.get("password") if isinstance(auth, dict) else None
+    ssh_key = auth.get("sshKeyPath") if isinstance(auth, dict) else None
+    
+    env, url = _setup_git_auth(url, env, token, username, password, ssh_key)
+    
     cmd = ["clone", url, str(target_path)]
     
     if branch:
@@ -1236,21 +1412,26 @@ def clone() -> Any:
     if depth and isinstance(depth, int) and depth > 0:
         cmd.extend(["--depth", str(depth)])
     
-    rc, stdout, stderr = _run_git_command(Path.cwd(), cmd, check=False)
+    rc, stdout, stderr = _run_git_command(Path.cwd(), cmd, check=False, env=env)
     
     if rc != 0:
+        # Sanitize error message to avoid leaking credentials
+        error_msg = stderr or "Failed to clone repository"
+        if token and token in error_msg:
+            error_msg = error_msg.replace(token, "***")
         return jsonify({
             "success": False,
-            "error": stderr or "Failed to clone repository",
+            "error": error_msg,
         }), 400
     
     return jsonify({
         "success": True,
         "message": "Repository cloned successfully",
         "data": {
-            "url": url,
+            "url": data.get("url", "").strip(),  # Return original URL
             "path": str(target_path),
             "branch": branch or "default",
+            "authUsed": bool(token or (username and password) or ssh_key or _find_ssh_key()),
         },
     })
 
@@ -1310,5 +1491,99 @@ def get_remotes() -> Any:
         "success": True,
         "data": {
             "remotes": list(remotes.values()),
+        },
+    })
+
+
+@bp.route("/auth-test", methods=["POST"])
+def test_git_auth() -> Any:
+    """Test if git authentication works for a repository.
+    
+    Request Body:
+        url: Repository URL to test
+        auth: (optional) Authentication object with:
+            - token: Personal access token
+            - username: Username for basic auth
+            - password: Password for basic auth
+            - sshKeyPath: Path to SSH private key
+        
+    Returns:
+        JSON response with auth test result.
+    """
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json()
+    url = data.get("url", "").strip()
+    auth = data.get("auth", {})
+    
+    if not url:
+        return jsonify({
+            "success": False,
+            "error": "Repository URL is required",
+        }), 400
+    
+    # Validate URL
+    if not (url.startswith("http://") or url.startswith("https://") or 
+            url.startswith("git@") or url.startswith("git://")):
+        return jsonify({
+            "success": False,
+            "error": "Invalid repository URL",
+        }), 400
+    
+    # Setup authentication
+    env: dict[str, str] = {}
+    token = auth.get("token") if isinstance(auth, dict) else None
+    username = auth.get("username") if isinstance(auth, dict) else None
+    password = auth.get("password") if isinstance(auth, dict) else None
+    ssh_key = auth.get("sshKeyPath") if isinstance(auth, dict) else None
+    
+    env, url = _setup_git_auth(url, env, token, username, password, ssh_key)
+    
+    # Try ls-remote to test auth without cloning
+    cmd = ["ls-remote", "--heads", url]
+    
+    rc, stdout, stderr = _run_git_command(Path.cwd(), cmd, check=False, env=env)
+    
+    # Determine auth method used
+    auth_method = "none"
+    if ssh_key or (url.startswith("git@") and _find_ssh_key()):
+        auth_method = "ssh_key"
+    elif token:
+        auth_method = "token"
+    elif username and password:
+        auth_method = "basic_auth"
+    elif os.getenv("GITHUB_TOKEN") or os.getenv("GITLAB_TOKEN") or os.getenv("GIT_TOKEN"):
+        auth_method = "env_token"
+    
+    if rc != 0:
+        error_msg = stderr or "Authentication failed"
+        # Sanitize error message
+        if token and token in error_msg:
+            error_msg = error_msg.replace(token, "***")
+        if password and password in error_msg:
+            error_msg = error_msg.replace(password, "***")
+        
+        return jsonify({
+            "success": False,
+            "error": error_msg,
+            "data": {
+                "url": data.get("url", "").strip(),
+                "authMethod": auth_method,
+                "authenticated": False,
+            },
+        }), 401
+    
+    return jsonify({
+        "success": True,
+        "message": "Authentication successful",
+        "data": {
+            "url": data.get("url", "").strip(),
+            "authMethod": auth_method,
+            "authenticated": True,
+            "branches": len(stdout.strip().split("\n")) if stdout.strip() else 0,
         },
     })

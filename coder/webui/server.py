@@ -1,8 +1,10 @@
 """Flask server for Code-Coder WebUI."""
 
 import logging
+import socket
 import sys
 import time
+from datetime import timedelta
 from functools import wraps
 from pathlib import Path
 from typing import Any, Generator
@@ -10,19 +12,166 @@ from typing import Any, Generator
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 from flask_cors import CORS
 
-# Simple in-memory rate limiting
+# ============================================================================
+# GLOBAL STATE VARIABLES - READ CAREFULLY
+# ============================================================================
+#
+# The following variables hold shared state across all requests.
+# They are NOT suitable for multi-user deployments without additional
+# synchronization mechanisms.
+#
+# _rate_limit_store: dict[str, list[float]]
+#   - Purpose: Tracks request timestamps per IP for rate limiting
+#   - Thread-Safety: Partial - GIL protects dict operations, but not atomic
+#   - Memory: Auto-cleans old entries every 5 minutes via _cleanup_rate_limit_store()
+#   - Limitation: In-memory only, lost on server restart; per-process only
+#
+# _rate_limit_last_cleanup: float
+#   - Purpose: Timestamp of last cleanup operation
+#   - Thread-Safety: No explicit locking (best-effort to reduce cleanup frequency)
+#   - Memory: Single float value, negligible
+#
+# _rate_limit_cleanup_interval: int = 300
+#   - Purpose: Seconds between cleanup operations (constant)
+#
+# _upload_rate_limit_store: dict[str, list[float]]
+#   - Purpose: Tracks upload timestamps per IP (separate from general rate limiting)
+#   - Thread-Safety: Same as _rate_limit_store
+#   - Memory: Auto-cleans old entries every 5 minutes
+#   - Limitation: In-memory only, lost on server restart
+#
+# _upload_rate_limit_last_cleanup: float
+#   - Purpose: Timestamp of last upload rate limit cleanup
+#   - Thread-Safety: Same as _rate_limit_last_cleanup
+#
+# _cache: dict[str, Any]
+#   - Purpose: Caches API responses for performance
+#   - Thread-Safety: Basic dict operations (GIL protected)
+#   - Memory: TTL-based cleanup via _cache_ttl; manual clear via clear_cache()
+#   - Limitation: In-memory only, not shared across processes
+#
+# _cache_ttl: dict[str, float]
+#   - Purpose: Expiration timestamps for cached entries
+#   - Thread-Safety: Paired with _cache, no explicit locking
+#   - Memory: Cleaned when cache entry is accessed and expired
+#
+# WARNING: For production multi-user deployments, consider using:
+#   - Redis for distributed rate limiting
+#   - Database for persistent storage
+#   - External cache (memcached/redis) for caching
+#   - Dedicated rate limiting service (e.g., nginx limit_req)
+# ============================================================================
+
 _rate_limit_store = {}
+_rate_limit_last_cleanup = 0
+_rate_limit_cleanup_interval = 300  # Cleanup every 5 minutes
+
+# Upload-specific rate limiting (separate store)
+_upload_rate_limit_store = {}
+_upload_rate_limit_last_cleanup = 0
+
+# Simple in-memory cache
+_cache = {}
+_cache_ttl = {}
+
+
+def _is_public_api_path(path: str) -> bool:
+    """Return True for API routes that must stay publicly accessible."""
+    public_suffixes = {"/health", "/version", "/changelog"}
+    return any(
+        path == f"/api{suffix}" or path == f"/api/v1{suffix}"
+        for suffix in public_suffixes
+    )
+
+
+def cached(timeout=60):
+    """Decorator to cache function results.
+    
+    Args:
+        timeout: Cache duration in seconds (default: 60)
+        
+    Returns:
+        Decorator function that caches results based on function name,
+        endpoint path, and query parameters.
+    """
+    def decorator(f):
+        @wraps(f)
+        def decorated_function(*args, **kwargs):
+            # Build cache key from endpoint path and query parameters
+            cache_key = f"{request.path}:{str(request.args.to_dict())}"
+            now = time.time()
+            
+            # Check if cached result is still valid
+            if cache_key in _cache and _cache_ttl.get(cache_key, 0) > now:
+                return _cache[cache_key]
+            
+            # Execute and cache
+            result = f(*args, **kwargs)
+            _cache[cache_key] = result
+            _cache_ttl[cache_key] = now + timeout
+            return result
+        return decorated_function
+    return decorator
+
+
+def clear_cache():
+    """Clear all cached results."""
+    _cache.clear()
+    _cache_ttl.clear()
+
+
+def _cleanup_rate_limit_store(now: float, window: float) -> None:
+    """Clean up old entries from all IPs to prevent memory leaks."""
+    global _rate_limit_last_cleanup
+    if now - _rate_limit_last_cleanup < _rate_limit_cleanup_interval:
+        return
+    
+    _rate_limit_last_cleanup = now
+    expired_keys = []
+    for key, timestamps in _rate_limit_store.items():
+        valid_timestamps = [t for t in timestamps if now - t < window]
+        if valid_timestamps:
+            _rate_limit_store[key] = valid_timestamps
+        else:
+            expired_keys.append(key)
+    
+    # Remove empty entries
+    for key in expired_keys:
+        del _rate_limit_store[key]
+
+
+def _cleanup_upload_rate_limit_store(now: float, window: float) -> None:
+    """Clean up old entries from upload rate limit store to prevent memory leaks."""
+    global _upload_rate_limit_last_cleanup
+    if now - _upload_rate_limit_last_cleanup < _rate_limit_cleanup_interval:
+        return
+    
+    _upload_rate_limit_last_cleanup = now
+    expired_keys = []
+    for key, timestamps in _upload_rate_limit_store.items():
+        valid_timestamps = [t for t in timestamps if now - t < window]
+        if valid_timestamps:
+            _upload_rate_limit_store[key] = valid_timestamps
+        else:
+            expired_keys.append(key)
+    
+    # Remove empty entries
+    for key in expired_keys:
+        del _upload_rate_limit_store[key]
 
 
 def rate_limit(max_requests=100, window=60):
-    """Rate limiting decorator."""
+    """Rate limiting decorator with memory leak protection."""
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
             key = request.remote_addr
             now = time.time()
             
-            # Clean old entries
+            # Global cleanup of old entries (prevents memory leak)
+            _cleanup_rate_limit_store(now, window)
+            
+            # Clean old entries for current IP
             if key in _rate_limit_store:
                 _rate_limit_store[key] = [t for t in _rate_limit_store[key] if now - t < window]
             else:
@@ -40,12 +189,51 @@ def rate_limit(max_requests=100, window=60):
         return decorated_function
     return decorator
 
+
+def upload_rate_limit(max_uploads=10, window=60):
+    """Rate limiting specifically for file uploads.
+    
+    Args:
+        max_uploads: Maximum number of uploads allowed per window (default: 10)
+        window: Time window in seconds (default: 60)
+    
+    Returns:
+        429 Too Many Requests if limit exceeded
+    """
+    def decorator(f):
+        @wraps(f)
+        def decorated_function(*args, **kwargs):
+            key = request.remote_addr
+            now = time.time()
+            
+            # Global cleanup of old entries (prevents memory leak)
+            _cleanup_upload_rate_limit_store(now, window)
+            
+            # Clean old entries for current IP
+            if key in _upload_rate_limit_store:
+                _upload_rate_limit_store[key] = [t for t in _upload_rate_limit_store[key] if now - t < window]
+            else:
+                _upload_rate_limit_store[key] = []
+            
+            # Check limit
+            if len(_upload_rate_limit_store[key]) >= max_uploads:
+                return jsonify({
+                    "success": False,
+                    "error": "Upload rate limit exceeded. Maximum 10 uploads per minute allowed."
+                }), 429
+            
+            _upload_rate_limit_store[key].append(now)
+            return f(*args, **kwargs)
+        return decorated_function
+    return decorator
+
 # Import version from package
 from . import __version__
 from . import config
 
-# PID file for webui process management
-WEBUI_PID_FILE = Path.home() / '.coder' / 'webui.pid'
+# PID file for webui process management (from config)
+WEBUI_PID_FILE = config.PID_FILE
+API_VERSION = "1.0.0"
 
 
 def create_app() -> Flask:
@@ -56,6 +244,19 @@ def create_app() -> Flask:
         static_url_path="",
     )
     app.secret_key = config.SECRET_KEY
+    app.config["MAX_CONTENT_LENGTH"] = config.MAX_UPLOAD_SIZE
+
+    # Initialize database if enabled
+    if config.USE_DATABASE:
+        from .database import init_database, migrate_from_json
+        try:
+            init_database()
+            migrate_from_json()  # One-time migration from JSON
+        except Exception as e:
+            app.logger.warning(f"Database initialization failed: {e}. Running without database.")
+
+    # Request timeout configuration (session lifetime acts as request timeout reference)
+    app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(seconds=config.REQUEST_TIMEOUT)
 
     # Enable CORS
     CORS(app, origins=config.CORS_ORIGINS)
@@ -78,8 +279,8 @@ def create_app() -> Flask:
         if not config.API_KEY:
             return None  # Skip if no key configured (open mode)
         
-        # Health check is always public
-        if request.path == '/api/health':
+        # Public endpoints (no API key required)
+        if _is_public_api_path(request.path):
             return None
         
         provided_key = request.headers.get('X-API-Key') or request.args.get('api_key')
@@ -144,6 +345,65 @@ def create_app() -> Flask:
             "checks": checks
         })
 
+    # API version endpoint
+    @app.route("/api/version")
+    def get_api_version() -> Any:
+        """Get current API version and deprecation info.
+        
+        Returns:
+        {
+            "api_version": "1.0.0",
+            "app_version": "2.6.0",
+            "deprecated": false,
+            "sunset_date": null,
+            "latest_api_version": "1.0.0",
+            "latest_app_version": "2.6.0",
+            "changelog_url": "/api/changelog"
+        }
+        """
+        return jsonify({
+            "success": True,
+            "data": {
+                "api_version": API_VERSION,
+                "app_version": __version__,
+                "deprecated": False,
+                "sunset_date": None,
+                "latest_api_version": API_VERSION,
+                "latest_app_version": __version__,
+                "endpoints": {
+                    "v1": "/api/v1",
+                    "current": "/api"
+                },
+                "changelog_url": "/api/changelog"
+            }
+        })
+
+    # API changelog endpoint
+    @app.route("/api/changelog")
+    def get_api_changelog() -> Any:
+        """Get API changelog."""
+        return jsonify({
+            "success": True,
+            "data": [
+                {
+                    "api_version": API_VERSION,
+                    "app_version": __version__,
+                    "date": "2026-04-07",
+                    "changes": [
+                        "Initial API release",
+                        "Projects, agents, git, workspace endpoints",
+                        "API versioning support with /api/v1/ prefix",
+                        "Separate API and application version reporting"
+                    ],
+                    "breaking": False
+                }
+            ]
+        })
+
+    # Register audit logging middleware
+    from .routes.middleware import register_audit_middleware
+    register_audit_middleware(app)
+
     # Register blueprints from routes directory FIRST (before catch-all)
     _register_blueprints(app)
 
@@ -202,11 +462,11 @@ def create_app() -> Flask:
         """Serve index.html for all non-API routes (SPA routing)."""
         # Don't catch API or static routes
         if path.startswith("api/") or path.startswith("static/"):
-            return jsonify({"error": "Not found"}), 404
+            return jsonify({"success": False, "error": "Not found"}), 404
         index_file = config.STATIC_DIR / "index.html"
         if index_file.exists():
             return send_from_directory(config.STATIC_DIR, "index.html")
-        return jsonify({"error": "Not found"}), 404
+        return jsonify({"success": False, "error": "Not found"}), 404
 
     # Error handlers
     @app.errorhandler(404)
@@ -214,6 +474,7 @@ def create_app() -> Flask:
         """Handle 404 errors."""
         if request.path.startswith("/api/"):
             return jsonify({
+                "success": False,
                 "error": "Not found",
                 "path": request.path,
             }), 404
@@ -221,7 +482,7 @@ def create_app() -> Flask:
         index_file = config.STATIC_DIR / "index.html"
         if index_file.exists():
             return send_from_directory(config.STATIC_DIR, "index.html")
-        return jsonify({"error": "Not found"}), 404
+        return jsonify({"success": False, "error": "Not found"}), 404
 
     @app.errorhandler(500)
     def internal_error(error: Any) -> Any:
@@ -232,7 +493,7 @@ def create_app() -> Flask:
                 "success": False,
                 "error": "Internal server error",
             }), 500
-        return jsonify({"error": "Internal server error"}), 500
+        return jsonify({"success": False, "error": "Internal server error"}), 500
 
     @app.errorhandler(400)
     def bad_request(error: Any) -> Any:
@@ -251,7 +512,7 @@ def create_app() -> Flask:
                 "error": "Bad request",
                 "message": error_msg
             }), 400
-        return jsonify({"error": "Bad request"}), 400
+        return jsonify({"success": False, "error": "Bad request"}), 400
 
     @app.errorhandler(405)
     def method_not_allowed(error: Any) -> Any:
@@ -263,7 +524,7 @@ def create_app() -> Flask:
                 "method": request.method,
                 "path": request.path
             }), 405
-        return jsonify({"error": "Method not allowed"}), 405
+        return jsonify({"success": False, "error": "Method not allowed"}), 405
 
     # Add API version header to all API responses
     @app.after_request
@@ -281,7 +542,55 @@ def create_app() -> Flask:
             response.headers['Cache-Control'] = 'public, max-age=3600'
         return response
 
+    # Register API v1 routes (duplicate all /api/* routes as /api/v1/*)
+    _register_api_v1_routes(app)
+
     return app
+
+
+def _register_api_v1_routes(app: Flask) -> None:
+    """Register v1 API routes by copying all /api/* routes to /api/v1/*.
+    
+    This ensures backward compatibility - clients can use either:
+    - /api/projects (legacy/current)
+    - /api/v1/projects (explicitly versioned)
+    """
+    import flask
+    
+    # Get all existing /api/* routes (excluding /api/v1/* to avoid recursion)
+    api_routes = []
+    for rule in app.url_map.iter_rules():
+        if rule.rule.startswith('/api/') and not rule.rule.startswith('/api/v1/'):
+            api_routes.append(rule)
+    
+    # Create v1 versions of each route
+    for rule in api_routes:
+        # Build v1 route path
+        v1_path = '/api/v1' + rule.rule[4:]  # /api/xxx -> /api/v1/xxx
+        
+        # Get the view function for this route
+        endpoint = rule.endpoint
+        if endpoint not in app.view_functions:
+            continue
+        
+        view_func = app.view_functions[endpoint]
+        methods = list(rule.methods - {'OPTIONS', 'HEAD'})
+        
+        # Create a wrapper that calls the original view function
+        def make_wrapper(func):
+            @wraps(func)
+            def wrapper(*args, **kwargs):
+                return func(*args, **kwargs)
+            return wrapper
+        
+        # Register the v1 route
+        try:
+            app.route(v1_path, methods=methods, endpoint=f"v1_{endpoint}")(make_wrapper(view_func))
+            app.logger.debug(f"Registered v1 route: {v1_path}")
+        except Exception as e:
+            app.logger.warning(f"Failed to register v1 route {v1_path}: {e}")
+    
+    app.logger.info(f"API v1 routes registered: {len(api_routes)} routes")
 
 
 def _register_blueprints(app: Flask) -> None:
@@ -338,11 +647,20 @@ def sse_stream(generator: Generator[str, None, None]) -> Response:
 
 
 def main(host: str = None, port: int = None) -> None:
-    """Main entry point for the server."""
+    """Main entry point for the server.
+    
+    WARNING: This uses Flask's development server which is NOT suitable
+    for production. For production use, run with Gunicorn:
+    
+        gunicorn -w 4 -b 0.0.0.0:8080 --timeout 900 "coder.webui.server:create_app()"
+    
+    Or use the provided systemd service with a production WSGI server.
+    """
     import os
     import signal
     
     app = create_app()
+    logger = logging.getLogger(__name__)
     
     # Write PID file
     WEBUI_PID_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -356,6 +674,22 @@ def main(host: str = None, port: int = None) -> None:
     
     signal.signal(signal.SIGTERM, cleanup)
     signal.signal(signal.SIGINT, cleanup)
+    
+    # Production warning
+    if config.DEBUG:
+        logger.warning("=" * 70)
+        logger.warning("DEVELOPMENT MODE - NOT FOR PRODUCTION")
+        logger.warning("=" * 70)
+        logger.warning("Using Flask development server.")
+        logger.warning("For production, use Gunicorn or another WSGI server.")
+        logger.warning("")
+        logger.warning("Example:")
+        logger.warning('  gunicorn -w 4 -b 0.0.0.0:8080 --timeout 900 \\\\')
+        logger.warning('      "coder.webui.server:create_app()"')
+        logger.warning("=" * 70)
+    
+    # Set global socket timeout as a basic safeguard
+    socket.setdefaulttimeout(config.REQUEST_TIMEOUT)
     
     try:
         app.run(

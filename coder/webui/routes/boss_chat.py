@@ -20,6 +20,50 @@ from ..services.project_registry import get_registry
 
 bp = Blueprint("boss_chat", __name__, url_prefix="/api/boss-chat")
 
+# ============================================================================
+# GLOBAL STATE VARIABLES - READ CAREFULLY
+# ============================================================================
+#
+# The following variables hold shared state across all requests.
+# They are NOT suitable for multi-user deployments without additional
+# synchronization mechanisms.
+#
+# _chat_sessions: dict[str, ChatSession]
+#   - Purpose: In-memory cache of active chat sessions per project
+#   - Thread-Safety: PARTIAL - Uses _sessions_lock for dict modifications
+#   - Memory: TTL-based cleanup via _cleanup_old_sessions()
+#   - Limitation: 
+#     * In-memory only, lost on server restart
+#     * Sessions may grow unbounded without cleanup (see _max_sessions)
+#
+# _sessions_lock: threading.Lock
+#   - Purpose: Protects access to _chat_sessions and _sessions_last_access
+#   - Thread-Safety: Yes, standard threading lock
+#
+# _sessions_last_access: dict[str, float]
+#   - Purpose: Tracks last access time per session for TTL cleanup
+#   - Thread-Safety: Protected by _sessions_lock
+#   - Memory: Cleaned together with _chat_sessions
+#
+# _max_sessions: int = 100
+#   - Purpose: Maximum number of sessions to prevent memory leaks (constant)
+#   - Behavior: When exceeded, oldest accessed sessions are removed
+#
+# _session_ttl: int = 3600
+#   - Purpose: Session time-to-live in seconds (1 hour, constant)
+#   - Behavior: Sessions inactive longer than TTL are cleaned up
+#
+# Cleanup Strategy:
+#   - Automatic cleanup runs on every _get_chat_session() call
+#   - Removes sessions inactive > _session_ttl seconds
+#   - If still > _max_sessions, removes oldest by access time
+#
+# WARNING: For production multi-user deployments, consider using:
+#   - Redis with TTL for session storage
+#   - Database for persistent chat history
+#   - External session store (memcached/redis)
+# ============================================================================
+
 
 @dataclass
 class ChatMessage:
@@ -76,14 +120,46 @@ class ChatSession:
             return None
 
 
-# In-memory chat sessions cache
+# In-memory chat sessions cache with TTL
 _chat_sessions: dict[str, ChatSession] = {}
 _sessions_lock = threading.Lock()
+_sessions_last_access: dict[str, float] = {}
+_max_sessions = 100  # Maximum number of sessions to prevent memory leaks
+_session_ttl = 3600  # Session TTL in seconds (1 hour)
+
+
+def _cleanup_old_sessions() -> None:
+    """Remove old sessions to prevent memory leaks."""
+    now = time.time()
+    with _sessions_lock:
+        # Remove expired sessions
+        expired = [
+            sid for sid, last_access in _sessions_last_access.items()
+            if now - last_access > _session_ttl
+        ]
+        for sid in expired:
+            if sid in _chat_sessions:
+                del _chat_sessions[sid]
+            del _sessions_last_access[sid]
+        
+        # If still too many sessions, remove oldest
+        if len(_chat_sessions) > _max_sessions:
+            sorted_sessions = sorted(
+                _sessions_last_access.items(),
+                key=lambda x: x[1]
+            )
+            to_remove = sorted_sessions[:len(sorted_sessions) - _max_sessions]
+            for sid, _ in to_remove:
+                if sid in _chat_sessions:
+                    del _chat_sessions[sid]
+                del _sessions_last_access[sid]
 
 
 def _get_chat_session(project_id: str) -> ChatSession:
     """Get or create a chat session for a project."""
+    _cleanup_old_sessions()
     with _sessions_lock:
+        _sessions_last_access[project_id] = time.time()
         if project_id not in _chat_sessions:
             _chat_sessions[project_id] = ChatSession(project_id=project_id)
         return _chat_sessions[project_id]

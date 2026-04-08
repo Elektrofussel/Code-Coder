@@ -78,14 +78,31 @@ def list_projects() -> Any:
     registry = get_registry()
     
     # Pagination parameters
-    page = request.args.get('page', 1, type=int)
-    per_page = request.args.get('per_page', 20, type=int)
+    try:
+        page = request.args.get('page', 1, type=int)
+        per_page = request.args.get('per_page', 20, type=int)
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "error": "Invalid pagination parameters",
+        }), 400
     
-    # Validate pagination
+    # Validate pagination - return error for invalid values instead of silent correction
     if page < 1:
-        page = 1
-    if per_page < 1 or per_page > 100:
-        per_page = 20
+        return jsonify({
+            "success": False,
+            "error": "Page must be >= 1",
+        }), 400
+    if per_page < 1:
+        return jsonify({
+            "success": False,
+            "error": "per_page must be >= 1",
+        }), 400
+    if per_page > 100:
+        return jsonify({
+            "success": False,
+            "error": "per_page must be <= 100",
+        }), 400
     
     all_projects = registry.list_projects()
     total = len(all_projects)
@@ -104,7 +121,7 @@ def list_projects() -> Any:
                 "page": page,
                 "per_page": per_page,
                 "total": total,
-                "pages": (total + per_page - 1) // per_page
+                "pages": max(1, (total + per_page - 1) // per_page)
             }
         },
     })
@@ -479,16 +496,24 @@ def save_chat_message(project_id: str) -> Any:
 
 @bp.route("/clone", methods=["POST"])
 def clone_project() -> Any:
-    """Clone a git repository as a new project.
+    """Clone a git repository as a new project with optional authentication.
     
     Request Body:
         - name: Project name
         - url: Git repository URL (GitHub, Gitea, etc.)
         - path: Local directory to clone into
+        - auth: (optional) Authentication object with:
+            - token: Personal access token
+            - username: Username for basic auth
+            - password: Password for basic auth
+            - sshKeyPath: Path to SSH private key
         
     Returns:
         JSON response with created project.
     """
+    import os
+    from urllib.parse import quote, urlparse
+    
     if not request.is_json:
         return jsonify({
             "success": False,
@@ -499,6 +524,8 @@ def clone_project() -> Any:
     name = data.get("name", "").strip()
     url = data.get("url", "").strip()
     path = data.get("path", "").strip()
+    auth = data.get("auth", {})
+    set_active = data.get("set_active", True)
     
     # Validate project name input
     is_valid, error_msg = _validate_project_name_input(name)
@@ -548,29 +575,86 @@ def clone_project() -> Any:
         # Create parent directory
         target_path.parent.mkdir(parents=True, exist_ok=True)
         
+        # Setup authentication
+        env = os.environ.copy()
+        original_url = url
+        token = auth.get("token") if isinstance(auth, dict) else None
+        username = auth.get("username") if isinstance(auth, dict) else None
+        password = auth.get("password") if isinstance(auth, dict) else None
+        ssh_key = auth.get("sshKeyPath") if isinstance(auth, dict) else None
+        
+        # SSH authentication
+        if url.startswith("git@"):
+            # Use provided SSH key or find one
+            if ssh_key:
+                env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+            else:
+                # Try to find SSH key
+                ssh_dir = Path.home() / ".ssh"
+                if ssh_dir.exists():
+                    for key_name in ["id_ed25519", "id_rsa", "id_ecdsa"]:
+                        key_path = ssh_dir / key_name
+                        if key_path.exists():
+                            env["GIT_SSH_COMMAND"] = f"ssh -i {key_path} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+                            break
+        
+        # HTTPS authentication
+        elif url.startswith("https://"):
+            if token:
+                # Use token as username
+                url = url.replace("https://", f"https://{token}@")
+            elif username and password:
+                # Use basic auth
+                user = quote(username, safe='')
+                pwd = quote(password, safe='')
+                url = url.replace("https://", f"https://{user}:{pwd}@")
+            else:
+                # Try env vars
+                env_token = os.getenv("GITHUB_TOKEN") or os.getenv("GITLAB_TOKEN") or os.getenv("GIT_TOKEN")
+                if env_token:
+                    url = url.replace("https://", f"https://{env_token}@")
+                else:
+                    env_user = os.getenv("GIT_USERNAME")
+                    env_pass = os.getenv("GIT_PASSWORD")
+                    if env_user and env_pass:
+                        user = quote(env_user, safe='')
+                        pwd = quote(env_pass, safe='')
+                        url = url.replace("https://", f"https://{user}:{pwd}@")
+        
         # Clone the repository
         import subprocess
         result = subprocess.run(
             ["git", "clone", url, str(target_path)],
             capture_output=True,
             text=True,
-            timeout=120
+            timeout=120,
+            env=env
         )
         
         if result.returncode != 0:
+            error_msg = result.stderr
+            # Sanitize error to avoid leaking credentials
+            if token and token in error_msg:
+                error_msg = error_msg.replace(token, "***")
+            if password and password in error_msg:
+                error_msg = error_msg.replace(password, "***")
             return jsonify({
                 "success": False,
-                "error": f"Git clone failed: {result.stderr}"
+                "error": f"Git clone failed: {error_msg}"
             }), 500
         
         # Create project in registry
         registry = get_registry()
         project = registry.add_project(name, str(target_path))
+        if set_active:
+            registry.set_active_project(project["id"])
+            project = registry.get_project(project["id"]) or project
         
         return jsonify({
             "success": True,
-            "message": f"Project cloned successfully from {url}",
-            "data": project
+            "message": f"Project cloned successfully from {original_url}",
+            "data": project,
+            "activeProjectId": registry.get_active_project_id(),
         }), 201
         
     except subprocess.TimeoutExpired:
@@ -583,4 +667,3 @@ def clone_project() -> Any:
             "success": False,
             "error": f"Failed to clone project: {str(e)}"
         }), 500
-

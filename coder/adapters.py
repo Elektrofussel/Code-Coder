@@ -66,6 +66,48 @@ def is_available(cmd: str) -> bool:
     return _resolve_cmd_path(cmd) is not None
 
 
+def check_agent_health(cmd: str) -> dict:
+    """Check if agent is actually responsive via version check.
+    
+    Args:
+        cmd: The command to check (e.g., 'claude', 'kimi')
+        
+    Returns:
+        Dictionary with status, latency_ms, and version info:
+        {"status": "online"|"offline", "latency_ms": int|None, "version": str|None}
+    """
+    import time
+    
+    # First check if command exists
+    if not is_available(cmd):
+        return {"status": "offline", "latency_ms": None, "version": None}
+    
+    start = time.time()
+    try:
+        # Try to get version (fast operation)
+        result = subprocess.run(
+            [cmd, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5
+        )
+        latency = int((time.time() - start) * 1000)
+        
+        if result.returncode == 0:
+            version = result.stdout.strip()[:50] if result.stdout.strip() else "unknown"
+            return {
+                "status": "online",
+                "latency_ms": latency,
+                "version": version
+            }
+    except subprocess.TimeoutExpired:
+        return {"status": "offline", "latency_ms": None, "version": None}
+    except (FileNotFoundError, PermissionError, OSError):
+        pass
+    
+    return {"status": "offline", "latency_ms": None, "version": None}
+
+
 def _resolve_cmd_path(cmd: str) -> str | None:
     resolved = shutil.which(cmd)
     if resolved:

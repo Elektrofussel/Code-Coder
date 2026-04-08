@@ -5,6 +5,7 @@ This module provides thread-safe project management with persistence to JSON.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import threading
@@ -28,10 +29,13 @@ class Project:
     is_active: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        """Convert project to dictionary for JSON serialization."""
+        """Convert project to dictionary for JSON serialization.
+        
+        HTML escapes the name to prevent XSS attacks from persisted data.
+        """
         return {
             "id": self.id,
-            "name": self.name,
+            "name": html.escape(self.name),  # XSS protection
             "path": self.path,
             "root": self.root,
             "lastAccessed": self.last_accessed,
@@ -77,7 +81,9 @@ class ProjectRegistry:
         self._projects: dict[str, Project] = {}
         self._active_project_id: str | None = None
         self._data_lock: threading.RLock = threading.RLock()
-        self._storage_path: Path = Path.home() / ".coder" / "webui" / "projects.json"
+        # Import config for configurable paths
+        from ..config import PROJECTS_FILE
+        self._storage_path: Path = PROJECTS_FILE
         self._initialized = True
 
         self._load()
@@ -97,18 +103,30 @@ class ProjectRegistry:
                 data = json.load(f)
 
             self._projects = {}
+            changed = False
             for proj_data in data.get("projects", []):
                 try:
                     project = Project.from_dict(proj_data)
-                    self._projects[project.id] = project
+                    sanitized = self._sanitize_loaded_project(project)
+                    if sanitized is None:
+                        changed = True
+                        continue
+                    self._projects[sanitized.id] = sanitized
+                    if sanitized.name != project.name or sanitized.path != project.path or sanitized.root != project.root:
+                        changed = True
                 except (KeyError, TypeError):
                     # Skip invalid project entries
+                    changed = True
                     continue
 
             self._active_project_id = data.get("activeProjectId")
             # Validate that active project exists
             if self._active_project_id and self._active_project_id not in self._projects:
                 self._active_project_id = None
+                changed = True
+
+            if changed:
+                self._save()
 
         except (json.JSONDecodeError, OSError):
             # Handle corrupted or unreadable files gracefully
@@ -175,6 +193,27 @@ class ProjectRegistry:
             raise ValueError("Project name contains only invalid characters")
         
         return sanitized
+
+    def _sanitize_loaded_project(self, project: Project) -> Project | None:
+        """Validate and normalize a project loaded from disk.
+
+        Returns None when the persisted entry is no longer safe or usable.
+        """
+        try:
+            sanitized_name = self._sanitize_name(project.name)
+            is_valid, normalized_path = self._validate_path_secure(project.path)
+            if not is_valid:
+                return None
+            if not Path(normalized_path).is_dir():
+                return None
+
+            project.name = sanitized_name
+            project.path = normalized_path
+            project.root = normalized_path
+            project.is_active = bool(project.is_active)
+            return project
+        except ValueError:
+            return None
 
     def _validate_path_secure(self, path: str) -> tuple[bool, str]:
         """Validate path is safe and allowed.
@@ -278,7 +317,10 @@ class ProjectRegistry:
             # Check if project with same path already exists
             for existing in self._projects.values():
                 if existing.path == normalized_path:
-                    raise ValueError(f"Project with path '{path}' already exists")
+                    existing.name = sanitized_name
+                    existing.last_accessed = datetime.now(timezone.utc).isoformat()
+                    self._save()
+                    return existing.to_dict()
 
             project_id = self._generate_id()
             project = Project(
@@ -534,7 +576,9 @@ class ProjectRegistry:
         Returns:
             Path to the chat history JSONL file.
         """
-        return Path.home() / ".coder" / "webui" / "chat_history" / f"{project_id}.jsonl"
+        # Import config for configurable paths
+        from ..config import CHAT_HISTORY_DIR
+        return CHAT_HISTORY_DIR / f"{project_id}.jsonl"
 
 
 # Convenience functions for direct use

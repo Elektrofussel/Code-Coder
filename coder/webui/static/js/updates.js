@@ -604,14 +604,39 @@ class UpdatesManager {
      */
     showRestartNotice() {
         const content = document.getElementById('install-modal-content');
-        if (content) {
+        if (content && !content.querySelector('.restart-notice')) {
             const notice = document.createElement('div');
             notice.className = 'restart-notice';
             notice.innerHTML = `
                 <i class="fas fa-info-circle"></i>
                 <span>Please restart the WebUI server for changes to take effect.</span>
+                <button class="btn btn-primary" id="btn-restart-webui">
+                    <i class="fas fa-rotate-right"></i>
+                    Restart WebUI
+                </button>
             `;
             content.appendChild(notice);
+            document.getElementById('btn-restart-webui')?.addEventListener('click', async () => {
+                const btn = document.getElementById('btn-restart-webui');
+                if (btn) {
+                    btn.disabled = true;
+                    btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Restarting...';
+                }
+                try {
+                    const response = await fetch('/api/updates/restart', { method: 'POST' });
+                    const result = await response.json();
+                    if (!response.ok || !result.success) {
+                        throw new Error(result.error || 'Restart failed');
+                    }
+                    Notifications.success('WebUI restart triggered successfully');
+                } catch (error) {
+                    Notifications.error('Failed to restart WebUI: ' + error.message);
+                    if (btn) {
+                        btn.disabled = false;
+                        btn.innerHTML = '<i class="fas fa-rotate-right"></i> Restart WebUI';
+                    }
+                }
+            });
         }
     }
 

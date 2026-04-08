@@ -708,19 +708,19 @@ run_interactive_wizard() {
   normalize_requested_actions
 
   # Ask about WebUI installation
-  if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$INSTALL_WEBUI" -eq 0 ]; then
-    if tty_prompt_confirm INSTALL_WEBUI "WebUI installieren? (Web-Interface fuer Code-Coder)" "y"; then
+  if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$INSTALL_CODE_CODER" -eq 1 ] && [ "$INSTALL_WEBUI" -eq 0 ]; then
+    if tty_prompt_confirm INSTALL_WEBUI "WebUI installieren? (Web-Interface fuer Code-Coder)" 1; then
       INSTALL_WEBUI=1
     fi
   fi
 
   # Ask about WebUI systemd service installation
-  if [ "$INSTALL_WEBUI" -eq 1 ] && [ "$INSTALL_WEBUI_SERVICE" -eq 0 ] && ! check_webui_service; then
-    if tty_prompt_confirm INSTALL_WEBUI_SERVICE "WebUI als Systemd-Service installieren?" "y"; then
+  if [ "$INSTALL_CODE_CODER" -eq 1 ] && [ "$INSTALL_WEBUI" -eq 1 ] && [ "$INSTALL_WEBUI_SERVICE" -eq 0 ] && ! check_webui_service; then
+    if tty_prompt_confirm INSTALL_WEBUI_SERVICE "WebUI als Systemd-Service installieren?" 1; then
       INSTALL_WEBUI_SERVICE=1
     fi
     if [ "$INSTALL_WEBUI_SERVICE" -eq 1 ]; then
-      if tty_prompt_confirm WEBUI_SERVICE_ENABLED "WebUI-Service automatisch starten (enable)?" "y"; then
+      if tty_prompt_confirm WEBUI_SERVICE_ENABLED "WebUI-Service automatisch starten (enable)?" 1; then
         WEBUI_SERVICE_ENABLED=1
       fi
     fi

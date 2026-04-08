@@ -170,6 +170,49 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
     import re
     import shutil
 
+    catalog = AGENT_CATALOG.get(agent_name)
+    
+    # Wrapper/Provider-based agents: check if base binary exists
+    # These agents use environment variables to configure the provider
+    if catalog and catalog.provider_base_url:
+        base_cmd = catalog.default_cmd
+        # For Python-based wrappers
+        if base_cmd in ("python3", "python"):
+            # Check if the main script/wrapper exists
+            if shutil.which("claude"):  # Most wrappers use claude as base
+                return {
+                    "installed": True,
+                    "version": f"wrapper (via claude)",
+                    "latest": None,
+                    "update_available": False,
+                }
+            return {
+                "installed": False,
+                "version": None,
+                "latest": None,
+            }
+        # For CLI-based wrappers (like minimax using claude)
+        if shutil.which(base_cmd):
+            # Get version of base command
+            version_cmd = [base_cmd, "--version"]
+            returncode, stdout, stderr = _run_command(version_cmd)
+            if returncode == 0:
+                version = stdout.strip() or stderr.strip()
+                version_match = re.search(r'(\d+\.\d+\.?\d*)', version)
+                parsed_version = version_match.group(1) if version_match else "installed"
+                return {
+                    "installed": True,
+                    "version": f"{parsed_version} (wrapper)",
+                    "latest": None,
+                    "update_available": False,
+                }
+            return {
+                "installed": True,
+                "version": "wrapper",
+                "latest": None,
+                "update_available": False,
+            }
+
     # Agents with a standard CLI --version flag
     version_cmd_map = {
         "claude": ["claude", "--version"],
@@ -177,15 +220,6 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
         "codex": ["codex", "--version"],
         "gemini": ["gemini", "--version"],
         "aider": ["aider", "--version"],
-        "zai": ["zai", "--version"],
-        "grok": ["grok", "--version"],
-    }
-
-    # Wrapper-script agents: just check if the binary/script exists in PATH
-    wrapper_agents = {
-        "minimax": ["claude-minimax", "claude-mm", "minimax"],
-        "openrouter": ["openrouter", "claude-openrouter"],
-        "grok": ["grok", "claude-grok"],
     }
 
     cmd = version_cmd_map.get(agent_name)
@@ -202,14 +236,15 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
                 "update_available": False,
             }
 
-    # Check wrapper scripts in PATH or common locations
-    candidates = wrapper_agents.get(agent_name, [])
-    search_paths = [
-        "/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin",
-        "/opt/homebrew/bin",
-    ]
+    # Check for wrapper scripts
+    wrapper_scripts = {
+        "minimax": ["claude-minimax", "claude-mm"],
+        "openrouter": ["openrouter", "claude-openrouter"],
+        "zai": ["claude-zai", "zai"],
+    }
+    
+    candidates = wrapper_scripts.get(agent_name, [])
     for binary in candidates:
-        # shutil.which checks PATH
         if shutil.which(binary):
             return {
                 "installed": True,
@@ -217,16 +252,6 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
                 "latest": None,
                 "update_available": False,
             }
-        # Also check common locations directly
-        for base in search_paths:
-            for suffix in ("", ".sh", ".py"):
-                if Path(f"{base}/{binary}{suffix}").exists():
-                    return {
-                        "installed": True,
-                        "version": "wrapper",
-                        "latest": None,
-                        "update_available": False,
-                    }
 
     return {
         "installed": False,
@@ -246,9 +271,28 @@ def _get_agent_install_method(agent_name: str) -> dict[str, Any]:
     """
     catalog = AGENT_CATALOG.get(agent_name)
     if not catalog:
-        return {"method": "unknown", "command": None}
+        return {"method": "unknown", "command": None, "note": "Agent not in catalog"}
     
     cmd = catalog.default_cmd
+    
+    # Wrapper/Provider-based agents (minimax, zai, openrouter, grok)
+    # These use environment variables and base CLI tools
+    if catalog.provider_base_url:
+        base_cmd = catalog.default_cmd
+        if base_cmd == "claude":
+            return {
+                "method": "npm",
+                "command": "npm install -g @anthropic-ai/claude-code",
+                "package": "@anthropic-ai/claude-code",
+                "note": f"{agent_name} uses claude with provider configuration",
+            }
+        elif base_cmd in ("python3", "python", "codex"):
+            return {
+                "method": "npm",
+                "command": "npm install -g @anthropic-ai/claude-code",
+                "package": "@anthropic-ai/claude-code",
+                "note": f"{agent_name} uses claude-code with API configuration",
+            }
     
     if cmd.startswith("pip") or agent_name == "kimi":
         return {
@@ -272,6 +316,7 @@ def _get_agent_install_method(agent_name: str) -> dict[str, Any]:
         return {
             "method": "unknown",
             "command": None,
+            "note": "Installation method not defined for this agent",
         }
 
 
@@ -370,12 +415,18 @@ def _install_generator(
             )
             
             output_lines = []
-            for line in process.stdout:
-                line = line.strip()
-                output_lines.append(line)
-                yield emit("output", line)
-            
-            process.wait()
+            try:
+                for line in process.stdout:
+                    line = line.strip()
+                    output_lines.append(line)
+                    yield emit("output", line)
+                
+                process.wait(timeout=600)  # 10 minute timeout
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                yield emit("error", "Installation timed out after 10 minutes")
+                return
             
             if process.returncode == 0:
                 yield emit("success", "Update completed successfully!", 
@@ -423,7 +474,41 @@ def _install_generator(
             return
         
         yield emit("output", "Package reinstalled successfully")
-        yield emit("success", "Update completed!", percent=100, needs_restart=True)
+        
+        # Do not restart the current service from inside the streaming request.
+        # Under Gunicorn/systemd this can terminate the worker before the SSE
+        # stream finishes and leave the UI waiting indefinitely.
+        yield emit("progress", "Update files installed. WebUI restart required to apply changes.", percent=95)
+        yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True)
+
+
+@bp.route("/restart", methods=["POST"])
+def restart_webui() -> Any:
+    """Restart the WebUI service manually.
+    
+    Returns:
+        JSON response confirming restart.
+    """
+    try:
+        rc, out, err = _run_command(
+            ["systemctl", "restart", "coder-webui.service"],
+        )
+        
+        if rc != 0:
+            return jsonify({
+                "success": False,
+                "error": f"Failed to restart service: {err}",
+            }), 500
+        
+        return jsonify({
+            "success": True,
+            "message": "WebUI service restarted successfully",
+        })
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 500
 
 
 @bp.route("/install", methods=["POST"])
@@ -476,6 +561,7 @@ def check_agent_updates() -> Any:
                 "install_method": install_info["method"],
                 "install_command": install_info.get("command"),
                 "package": install_info.get("package"),
+                "note": install_info.get("note", ""),
             })
         
         return jsonify({
@@ -509,11 +595,29 @@ def _install_agent_generator(agent_name: str) -> Generator[str, None, None]:
         data = {"type": event_type, "message": message, **kwargs}
         return json.dumps(data)
     
+    catalog = AGENT_CATALOG.get(agent_name)
     install_info = _get_agent_install_method(agent_name)
     
     if install_info["method"] == "unknown":
         yield emit("error", f"Unknown installation method for {agent_name}")
         return
+    
+    # Handle wrapper/provider-based agents
+    if catalog and catalog.provider_base_url:
+        yield emit("status", f"Setting up {agent_name}...")
+        yield emit("info", f"{agent_name} is a provider-based agent that uses {catalog.default_cmd}", percent=10)
+        
+        # Check if base CLI is already installed
+        version_info = _get_agent_version(agent_name)
+        if version_info["installed"]:
+            yield emit("success", 
+                      f"{agent_name} is ready to use! It uses {catalog.default_cmd} with provider configuration.",
+                      percent=100, already_installed=True)
+            return
+        
+        # Need to install base CLI
+        yield emit("progress", f"Installing base CLI {catalog.default_cmd}...", percent=20)
+        # Fall through to install base CLI
     
     yield emit("status", f"Installing {agent_name}...")
     yield emit("progress", f"Using {install_info['method']}...", percent=10)
@@ -538,13 +642,19 @@ def _install_agent_generator(agent_name: str) -> Generator[str, None, None]:
         )
         
         output_lines = []
-        for line in process.stdout:
-            line = line.strip()
-            if line:
-                output_lines.append(line)
-                yield emit("output", line)
-        
-        process.wait()
+        try:
+            for line in process.stdout:
+                line = line.strip()
+                if line:
+                    output_lines.append(line)
+                    yield emit("output", line)
+            
+            process.wait(timeout=300)  # 5 minute timeout for agent install
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            yield emit("error", f"Installation of {agent_name} timed out after 5 minutes")
+            return
         
         if process.returncode == 0:
             # Check version after install
@@ -592,6 +702,46 @@ def install_agent() -> Any:
         }), 500
 
 
+def _check_process_running() -> bool:
+    """Check if WebUI process is running via pgrep."""
+    rc, stdout, _ = _run_command(["pgrep", "-f", "coder.webui.server"])
+    return rc == 0 and stdout.strip()
+
+
+def _check_port_listening() -> bool:
+    """Check if port 8080 is being listened on."""
+    rc, _, _ = _run_command(["ss", "-tlnp"])
+    return rc == 0
+
+
+def _check_port_8080() -> tuple[bool, str]:
+    """Check if port 8080 is listening and return the process info."""
+    rc, stdout, _ = _run_command(["ss", "-tlnp", "sport", ":8080"])
+    if rc == 0 and stdout.strip():
+        # Parse output to get process info
+        lines = stdout.strip().split('\n')
+        for line in lines:
+            if ':8080' in line:
+                return True, line.strip()
+    return False, ""
+
+
+def _check_http_health() -> bool:
+    """Check if WebUI responds to HTTP health check."""
+    try:
+        import urllib.request
+        import socket
+        # Try localhost:8080/api/health with short timeout
+        req = urllib.request.Request(
+            "http://127.0.0.1:8080/api/health",
+            method="GET"
+        )
+        with urllib.request.urlopen(req, timeout=2) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
 @bp.route("/webui", methods=["GET"])
 def check_webui_status() -> Any:
     """Check WebUI installation status.
@@ -600,26 +750,70 @@ def check_webui_status() -> Any:
         JSON response with WebUI status.
     """
     try:
-        from ...webui import __version__ as webui_version
+        from .. import __version__ as webui_version
         
-        # Check if running as a service
-        webui_pid_file = Path.home() / ".coder" / "webui.pid"
-        is_running = webui_pid_file.exists()
+        # Check systemd service status first (more reliable than PID file)
+        rc, stdout, _ = _run_command(["systemctl", "is-active", "coder-webui.service"])
+        is_running_systemd = rc == 0
         
-        # Get process info if running
+        # Check if running via PID file (from config)
+        from ..config import PID_FILE
+        webui_pid_file = PID_FILE
+        is_running_pidfile = False
         process_info = None
-        if is_running:
+        
+        if webui_pid_file.exists():
             try:
                 pid = int(webui_pid_file.read_text().strip())
-                # Check if process exists
                 import os
                 if os.path.exists(f"/proc/{pid}"):
+                    is_running_pidfile = True
                     process_info = {"pid": pid, "status": "running"}
                 else:
                     process_info = {"pid": pid, "status": "stale"}
-                    is_running = False
             except (ValueError, FileNotFoundError):
-                is_running = False
+                pass
+        
+        # Check if process is running via pgrep (for manual start)
+        is_running_process = _check_process_running()
+        
+        # Check if port 8080 is listening
+        is_port_listening, port_info = _check_port_8080()
+        
+        # Check HTTP health endpoint
+        is_http_healthy = _check_http_health()
+        
+        # Combined running status: systemd OR pidfile OR process OR port OR http
+        is_running = (
+            is_running_systemd or 
+            is_running_pidfile or 
+            is_running_process or 
+            is_port_listening or
+            is_http_healthy
+        )
+        
+        # Get process info from systemd if available
+        if is_running_systemd:
+            rc, stdout, _ = _run_command(["systemctl", "show", "coder-webui.service", "--property=MainPID", "--value"])
+            try:
+                systemd_pid = int(stdout.strip())
+                if systemd_pid > 0:
+                    process_info = {"pid": systemd_pid, "status": "running (systemd)"}
+            except (ValueError, TypeError):
+                pass
+        elif is_running_process and not process_info:
+            # Get PID from pgrep
+            rc, stdout, _ = _run_command(["pgrep", "-f", "coder.webui.server"])
+            if rc == 0 and stdout.strip():
+                try:
+                    pid = int(stdout.strip().split('\n')[0])
+                    process_info = {"pid": pid, "status": "running (manual)"}
+                except (ValueError, IndexError):
+                    process_info = {"status": "running (manual)"}
+        elif is_port_listening and not process_info:
+            process_info = {"status": "running (port 8080)", "port_info": port_info}
+        elif is_http_healthy and not process_info:
+            process_info = {"status": "running (http health)"}
         
         # Check dependencies
         deps_status = {}
@@ -634,6 +828,11 @@ def check_webui_status() -> Any:
             "installed": True,
             "version": webui_version,
             "running": is_running,
+            "running_systemd": is_running_systemd,
+            "running_pidfile": is_running_pidfile,
+            "running_process": is_running_process,
+            "running_port": is_port_listening,
+            "running_http": is_http_healthy,
             "process": process_info,
             "dependencies": deps_status,
             "pid_file": str(webui_pid_file),

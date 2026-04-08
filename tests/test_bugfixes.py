@@ -10,6 +10,9 @@ import os
 import time
 import signal
 import tempfile
+import io
+import json
+import zipfile
 from pathlib import Path
 
 # Add parent to path
@@ -161,6 +164,174 @@ class TestBug017Constants:
         # Check status constants exist
         assert hasattr(op, 'STATUS_DISPATCH')
         assert hasattr(op, 'STATUS_DONE')
+
+
+class TestWebuiRegressionFixes:
+    """Regression tests for recent WebUI fixes."""
+
+    def test_v1_public_endpoints_bypass_api_key(self):
+        """Versioned public endpoints must stay accessible with API auth enabled."""
+        from coder.webui import config
+        from coder.webui.server import create_app
+
+        original_api_key = config.API_KEY
+        try:
+            config.API_KEY = "test-api-key"
+            app = create_app()
+            client = app.test_client()
+
+            for path in ("/api/v1/health", "/api/v1/version", "/api/v1/changelog"):
+                response = client.get(path)
+                assert response.status_code == 200, path
+        finally:
+            config.API_KEY = original_api_key
+
+    def test_audit_logs_include_sensitive_get_requests(self):
+        """Sensitive GET endpoints should be written to the audit log."""
+        from coder.webui.server import create_app
+        from coder.webui.routes import middleware
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            original_log_file = middleware.AUDIT_LOG_FILE
+            middleware.AUDIT_LOG_FILE = Path(tmpdir) / "audit.log"
+            middleware.AUDIT_BUFFER.clear()
+            try:
+                app = create_app()
+                client = app.test_client()
+                response = client.get("/api/projects")
+                assert response.status_code == 200
+
+                middleware._flush_audit_buffer()
+                assert middleware.AUDIT_LOG_FILE.exists()
+                log_text = middleware.AUDIT_LOG_FILE.read_text(encoding="utf-8")
+                assert "get.projects" in log_text
+            finally:
+                middleware.AUDIT_BUFFER.clear()
+                middleware.AUDIT_LOG_FILE = original_log_file
+
+    def test_backup_import_rejects_path_traversal_archive(self):
+        """Backup import must reject archives with escaping members."""
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("../escape.txt", "nope")
+            archive.writestr("metadata.json", json.dumps({"projects": [], "chat_sessions": []}))
+        buffer.seek(0)
+
+        response = client.post(
+            "/api/backup/import",
+            data={"file": (buffer, "unsafe.zip")},
+            content_type="multipart/form-data",
+        )
+
+        assert response.status_code == 400
+        payload = response.get_json()
+        assert payload["success"] is False
+        assert "Unsafe archive entry" in payload["error"]
+
+    def test_project_registry_drops_invalid_persisted_entries(self):
+        """Persisted unsafe or missing projects should be pruned on load."""
+        import importlib
+        import json
+        from coder.webui import config as webui_config
+        from coder.webui.services import project_registry as project_registry_module
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            valid_dir = root / "valid-project"
+            valid_dir.mkdir()
+
+            projects_file = root / "projects.json"
+            projects_file.write_text(json.dumps({
+                "activeProjectId": "bad-1",
+                "projects": [
+                    {
+                        "id": "bad-1",
+                        "name": "<script>alert(1)</script>",
+                        "path": "/etc",
+                        "root": "/etc",
+                        "isActive": True,
+                    },
+                    {
+                        "id": "bad-2",
+                        "name": "Missing",
+                        "path": str(root / "missing"),
+                        "root": str(root / "missing"),
+                        "isActive": False,
+                    },
+                    {
+                        "id": "ok-1",
+                        "name": "<b>Valid Project</b>",
+                        "path": str(valid_dir),
+                        "root": str(valid_dir),
+                        "isActive": False,
+                    },
+                ],
+            }), encoding="utf-8")
+
+            original_projects_file = webui_config.PROJECTS_FILE
+            original_instance = project_registry_module.ProjectRegistry._instance
+            try:
+                webui_config.PROJECTS_FILE = projects_file
+                project_registry_module.ProjectRegistry._instance = None
+                importlib.reload(project_registry_module)
+                project_registry_module.ProjectRegistry._instance = None
+
+                registry = project_registry_module.get_registry()
+                projects = registry.list_projects()
+
+                assert len(projects) == 1
+                assert projects[0]["id"] == "ok-1"
+                assert projects[0]["name"] == "Valid Project"
+                assert registry.get_active_project_id() is None
+            finally:
+                webui_config.PROJECTS_FILE = original_projects_file
+                project_registry_module.ProjectRegistry._instance = original_instance
+                importlib.reload(project_registry_module)
+
+    def test_projects_pagination_has_at_least_one_page_when_empty(self):
+        """Empty project lists should still report one logical page."""
+        from coder.webui.server import create_app
+        from coder.webui.services.project_registry import get_registry
+
+        registry = get_registry()
+        original_projects = dict(registry._projects)
+        original_active = registry._active_project_id
+        try:
+            registry._projects = {}
+            registry._active_project_id = None
+
+            app = create_app()
+            client = app.test_client()
+            response = client.get("/api/projects")
+            assert response.status_code == 200
+
+            payload = response.get_json()
+            assert payload["data"]["pagination"]["total"] == 0
+            assert payload["data"]["pagination"]["pages"] == 1
+        finally:
+            registry._projects = original_projects
+            registry._active_project_id = original_active
+
+    def test_version_endpoint_separates_api_and_app_version(self):
+        """The version endpoint should distinguish API and application version."""
+        from coder.webui.server import API_VERSION, create_app
+        from coder.webui import __version__
+
+        app = create_app()
+        client = app.test_client()
+
+        response = client.get("/api/version")
+        assert response.status_code == 200
+        payload = response.get_json()["data"]
+        assert payload["api_version"] == API_VERSION
+        assert payload["app_version"] == __version__
+        assert payload["latest_api_version"] == API_VERSION
+        assert payload["latest_app_version"] == __version__
 
 
 if __name__ == "__main__":

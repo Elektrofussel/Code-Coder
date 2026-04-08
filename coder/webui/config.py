@@ -1,6 +1,7 @@
 """Configuration for the Code-Coder WebUI server."""
 
 import os
+import secrets
 from pathlib import Path
 
 # Server configuration
@@ -13,8 +14,30 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 ROUTES_DIR = BASE_DIR / "routes"
 
-# Security
-SECRET_KEY = os.getenv("CODER_WEBUI_SECRET_KEY", "dev-secret-key-change-in-production")
+# Configurable data directory (default: ~/.coder/webui)
+DATA_DIR = Path(os.getenv("CODER_WEBUI_DATA_DIR", Path.home() / ".coder" / "webui"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# PID file location (default: ~/.coder/webui.pid)
+PID_FILE = Path(os.getenv("CODER_WEBUI_PID_FILE", Path.home() / ".coder" / "webui.pid"))
+
+# Project storage paths
+PROJECTS_FILE = DATA_DIR / "projects.json"
+CHAT_HISTORY_DIR = DATA_DIR / "chat_history"
+
+# Security - generate random key if not set (prevents hardcoded default)
+_env_secret = os.getenv("CODER_WEBUI_SECRET_KEY")
+if _env_secret:
+    SECRET_KEY = _env_secret
+else:
+    # Generate a random secret key and store it in a file for persistence
+    _secret_file = DATA_DIR / "webui_secret.key"
+    if _secret_file.exists():
+        SECRET_KEY = _secret_file.read_text().strip()
+    else:
+        SECRET_KEY = secrets.token_hex(32)
+        _secret_file.parent.mkdir(parents=True, exist_ok=True)
+        _secret_file.write_text(SECRET_KEY)
 
 # CORS
 CORS_ORIGINS = os.getenv("CODER_WEBUI_CORS_ORIGINS", "*").split(",")
@@ -26,7 +49,19 @@ ACCESS_LOG = os.getenv("CODER_WEBUI_ACCESS_LOG", "true").lower() in ("true", "1"
 # SSE Configuration
 SSE_KEEPALIVE_INTERVAL = int(os.getenv("CODER_WEBUI_SSE_KEEPALIVE", "30"))
 
+# Request timeout in seconds (default: 30)
+# Note: Flask's development server does not support request timeouts.
+# For production, use Gunicorn with --timeout option.
+REQUEST_TIMEOUT = int(os.getenv("CODER_REQUEST_TIMEOUT", "30"))
+
 # API Authentication
 API_KEY = os.environ.get("CODER_API_KEY", "")
 # If empty, API is open (development mode)
 # If set, all API endpoints require the key
+
+# File Upload Configuration
+MAX_UPLOAD_SIZE = int(os.getenv("CODER_MAX_UPLOAD_SIZE", "104857600"))  # 100MB in bytes
+
+# Database configuration
+DATABASE_URL = os.getenv("CODER_DATABASE_URL", f"sqlite:///{DATA_DIR / 'coder.db'}")
+USE_DATABASE = os.getenv("CODER_USE_DATABASE", "true").lower() == "true"

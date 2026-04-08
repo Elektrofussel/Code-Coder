@@ -1,10 +1,12 @@
 """Agents API routes for Code-Coder WebUI."""
 
+import time
 from typing import Any
 
 from flask import Blueprint, jsonify, request
 
-from coder.adapters import AgentSpec, is_available, build_env
+from ..server import cached
+from coder.adapters import AgentSpec, is_available, build_env, check_agent_health
 from coder.config import load_cfg, save_cfg
 from coder.provider_matrix import (
     AGENT_CATALOG,
@@ -21,6 +23,46 @@ from coder.provider_matrix import (
 bp = Blueprint("agents", __name__, url_prefix="/api/agents")
 
 
+# In-memory cache for health check results
+# Structure: {agent_name: {"result": dict, "timestamp": float}}
+_health_check_cache: dict[str, dict] = {}
+_HEALTH_CACHE_TTL_SECONDS = 60
+
+
+def _get_cached_health(agent_name: str, cmd: str) -> dict:
+    """Get cached health check result or perform new check.
+    
+    Args:
+        agent_name: The agent name
+        cmd: The command to check
+        
+    Returns:
+        Dictionary with health status including cached_at timestamp
+    """
+    now = time.time()
+    cached = _health_check_cache.get(agent_name)
+    
+    if cached and (now - cached["timestamp"]) < _HEALTH_CACHE_TTL_SECONDS:
+        # Return cached result with cached_at timestamp
+        result = cached["result"].copy()
+        result["cached"] = True
+        result["cached_at"] = cached["timestamp"]
+        return result
+    
+    # Perform fresh health check
+    health = check_agent_health(cmd)
+    health["cached"] = False
+    health["checked_at"] = now
+    
+    # Cache the result
+    _health_check_cache[agent_name] = {
+        "result": health.copy(),
+        "timestamp": now
+    }
+    
+    return health
+
+
 def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
     """Get agent status information.
     
@@ -29,7 +71,7 @@ def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
         agent_config: The agent configuration from config
         
     Returns:
-        Dictionary with status info
+        Dictionary with status info including health check results
     """
     cmd = agent_config.get('cmd', agent_default_cmd(agent_name))
     available = is_available(cmd)
@@ -57,10 +99,14 @@ def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
     else:
         api_key_configured = True  # Assume configured for other types
     
+    # Perform health check (with caching)
+    health = _get_cached_health(agent_name, cmd)
+    
     return {
         "available": available,
         "api_key_configured": api_key_configured,
-        "ready": available and api_key_configured,
+        "ready": available and api_key_configured and health["status"] == "online",
+        "health": health,
     }
 
 
@@ -136,6 +182,7 @@ def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = 
 
 
 @bp.route("", methods=["GET"])
+@cached(timeout=60)
 def list_agents() -> Any:
     """List all configured and available agents with pagination.
     
@@ -537,6 +584,7 @@ def test_agent(name: str) -> Any:
 
 
 @bp.route("/catalog", methods=["GET"])
+@cached(timeout=300)
 def list_catalog() -> Any:
     """List all available agents in the catalog.
     
@@ -572,10 +620,10 @@ def list_catalog() -> Any:
 
 @bp.route("/status", methods=["GET"])
 def get_agents_status() -> Any:
-    """Get status of all agents.
+    """Get status of all agents with health checks.
     
     Returns:
-        JSON response with status for all agents.
+        JSON response with status for all agents including health info.
     """
     try:
         cfg = load_cfg()
@@ -605,12 +653,23 @@ def get_agents_status() -> Any:
                     "status": status,
                 }
         
+        # Calculate summary stats
+        total = len(agent_statuses)
+        ready = sum(1 for a in agent_statuses.values() if a["status"].get("ready", False))
+        online = sum(1 for a in agent_statuses.values() 
+                     if a["status"].get("health", {}).get("status") == "online")
+        offline = sum(1 for a in agent_statuses.values() 
+                      if a["status"].get("health", {}).get("status") == "offline")
+        
         return jsonify({
             "success": True,
             "data": {
                 "agents": agent_statuses,
-                "total": len(agent_statuses),
-                "ready": sum(1 for a in agent_statuses.values() if a["status"].get("ready", False)),
+                "total": total,
+                "ready": ready,
+                "online": online,
+                "offline": offline,
+                "health_check_interval_seconds": _HEALTH_CACHE_TTL_SECONDS,
             },
         })
     except Exception as e:
@@ -618,3 +677,70 @@ def get_agents_status() -> Any:
             "success": False,
             "error": str(e),
         }), 500
+
+
+@bp.route("/<name>/health", methods=["GET"])
+def get_agent_health(name: str) -> Any:
+    """Get detailed health status for a specific agent.
+    
+    Args:
+        name: The agent name.
+        
+    Returns:
+        JSON response with detailed health status (force fresh check).
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    if name not in configured_agents and name not in AGENT_CATALOG:
+        return jsonify({
+            "success": False,
+            "error": f"Agent not found: {name}",
+        }), 404
+    
+    catalog_entry = AGENT_CATALOG.get(name)
+    agent_config = configured_agents.get(name, {})
+    cmd = agent_config.get('cmd', catalog_entry.default_cmd if catalog_entry else name)
+    
+    # Force fresh health check (bypass cache)
+    now = time.time()
+    health = check_agent_health(cmd)
+    health["cached"] = False
+    health["checked_at"] = now
+    
+    # Update cache with fresh result
+    _health_check_cache[name] = {
+        "result": health.copy(),
+        "timestamp": now
+    }
+    
+    # Get API key status for provider-based agents
+    api_key_configured = False
+    if catalog_entry and catalog_entry.provider_env_key:
+        valid_fields = {'execution_mode', 'yolo_flags', 'model', 'profile', 'provider_base_url',
+                       'provider_key_source', 'provider_env_key', 'permission_mode',
+                       'append_system_prompt', 'append_system_prompt_file', 'system_prompt',
+                       'system_prompt_file', 'output_format', 'setting_sources', 'settings',
+                       'include_partial_messages', 'allow_dangerously_skip_permissions',
+                       'allowed_tools', 'tools', 'cc_provider_id', 'cc_subscription_id',
+                       'cc_credential_ref'}
+        filtered_config = {k: v for k, v in agent_config.items() if k in valid_fields}
+        env = build_env(AgentSpec(name=name, cmd=cmd, **filtered_config))
+        api_key = env.get(catalog_entry.provider_env_key, '')
+        api_key_configured = bool(api_key)
+    elif catalog_entry and catalog_entry.auth_kind == 'oauth_or_device_code':
+        api_key_configured = health["status"] == "online"
+    else:
+        api_key_configured = True
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "agent": name,
+            "cmd": cmd,
+            "configured": name in configured_agents,
+            "health": health,
+            "api_key_configured": api_key_configured,
+            "ready": health["status"] == "online" and api_key_configured,
+        },
+    })
