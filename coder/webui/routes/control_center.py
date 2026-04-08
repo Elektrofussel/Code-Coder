@@ -15,9 +15,24 @@ from typing import Any
 
 from flask import Blueprint, jsonify, request
 
+from coder.control_center import credentials as credentials_mod
 from coder.control_center.bridge import sync_cc_to_config
+from coder.control_center.credentials import (
+    SECRETS_FILE,
+    get_credential_store,
+)
 from coder.control_center.models import DEFAULT_PROVIDERS
-from coder.control_center.registry import AgentRegistry, ProviderRegistry, SubscriptionRegistry
+from coder.control_center.registry import (
+    CC_AGENTS,
+    CC_BASE,
+    CC_CONFIG,
+    CC_PROVIDERS,
+    CC_SUBSCRIPTIONS,
+    AgentRegistry,
+    ProviderRegistry,
+    SubscriptionRegistry,
+    set_control_center_initialized,
+)
 from coder.control_center.setup import (
     _default_claude_runner_user,
     _oauth_login_commands,
@@ -305,6 +320,136 @@ def _terminate_oauth_session(session_id: str) -> bool:
     return True
 
 
+def _purge_cc_runtime_refs(
+    *,
+    provider_ids: set[str] | None = None,
+    subscription_ids: set[str] | None = None,
+    agent_names: set[str] | None = None,
+    full_reset: bool = False,
+) -> dict[str, Any]:
+    from coder.config import load_cfg, save_cfg
+
+    provider_ids = provider_ids or set()
+    subscription_ids = subscription_ids or set()
+    agent_names = agent_names or set()
+
+    cfg = load_cfg()
+    agents = dict(cfg.get("agents") or {})
+    roles = dict(cfg.get("roles") or {})
+    fallbacks = dict(cfg.get("fallbacks") or {})
+
+    removed_agent_names: set[str] = set()
+    if full_reset:
+        for name, entry in list(agents.items()):
+            if entry.get("_cc_managed") or entry.get("ccProviderId") or entry.get("ccSubscriptionId") or entry.get("ccCredentialRef"):
+                removed_agent_names.add(name)
+                agents.pop(name, None)
+    else:
+        for name, entry in list(agents.items()):
+            if name in agent_names:
+                removed_agent_names.add(name)
+                agents.pop(name, None)
+                continue
+            if provider_ids and str(entry.get("ccProviderId") or "") in provider_ids:
+                removed_agent_names.add(name)
+                agents.pop(name, None)
+                continue
+            if subscription_ids and str(entry.get("ccSubscriptionId") or "") in subscription_ids:
+                removed_agent_names.add(name)
+                agents.pop(name, None)
+
+    if full_reset:
+        roles = {}
+        fallbacks = {}
+    else:
+        roles = {key: value for key, value in roles.items() if value not in removed_agent_names}
+        fallbacks = {key: value for key, value in fallbacks.items() if value not in removed_agent_names}
+
+    cfg["agents"] = agents
+    cfg["roles"] = roles
+    cfg["fallbacks"] = fallbacks
+    if full_reset:
+        cfg.pop("_cc_synced", None)
+    save_cfg(cfg)
+    return cfg
+
+
+def _delete_subscription_cascade(subscription_id: str) -> tuple[bool, str | None]:
+    subscription_registry = SubscriptionRegistry()
+    agent_registry = AgentRegistry()
+    store = get_credential_store()
+
+    subscription = subscription_registry.get(subscription_id)
+    if not subscription:
+        return False, "Subscription not found"
+
+    agent_names = set()
+    for agent in agent_registry.list_by_subscription(subscription_id):
+        agent_names.add(agent.name)
+        agent_registry.remove(agent.id)
+
+    credential_ref = str(subscription.credential_ref or "").strip()
+    if credential_ref:
+        store.delete_secret(credential_ref)
+    else:
+        credential = store.get_by_subscription(subscription_id)
+        if credential:
+            store.delete_secret(credential.id)
+
+    subscription_registry.remove(subscription_id)
+    _purge_cc_runtime_refs(subscription_ids={subscription_id}, agent_names=agent_names)
+    return True, None
+
+
+def _delete_provider_cascade(provider_id: str) -> tuple[bool, str | None]:
+    provider_registry = ProviderRegistry()
+    subscription_registry = SubscriptionRegistry()
+    agent_registry = AgentRegistry()
+    store = get_credential_store()
+
+    provider = provider_registry.get(provider_id)
+    if not provider:
+        return False, "Provider not found"
+
+    subscription_ids = {subscription.id for subscription in subscription_registry.list_by_provider(provider_id)}
+    agent_names = set()
+    for subscription_id in subscription_ids:
+        for agent in agent_registry.list_by_subscription(subscription_id):
+            agent_names.add(agent.name)
+            agent_registry.remove(agent.id)
+
+    for credential in store.get_by_provider(provider_id):
+        store.delete_secret(credential.id)
+
+    for subscription_id in subscription_ids:
+        subscription_registry.remove(subscription_id)
+
+    provider_registry.remove(provider_id)
+    _purge_cc_runtime_refs(provider_ids={provider_id}, subscription_ids=subscription_ids, agent_names=agent_names)
+    return True, None
+
+
+def _reset_control_center_state() -> dict[str, Any]:
+    for session_id in list(_oauth_sessions.keys()):
+        _terminate_oauth_session(session_id)
+
+    _purge_cc_runtime_refs(full_reset=True)
+
+    for path in (CC_PROVIDERS, CC_SUBSCRIPTIONS, CC_AGENTS, CC_CONFIG, SECRETS_FILE):
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    credentials_mod._credential_store = None
+    try:
+        CC_BASE.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+    set_control_center_initialized(False)
+    return get_setup_status()
+
+
 @bp.route("/status", methods=["GET"])
 def control_center_status() -> Any:
     """Return Control Center status and current entities for the WebUI."""
@@ -420,6 +565,45 @@ def sync_control_center() -> Any:
             "roles": config.get("roles", {}),
             "agents": sorted((config.get("agents") or {}).keys()),
         },
+    })
+
+
+@bp.route("/agents/<agent_id>", methods=["DELETE"])
+def delete_control_center_agent(agent_id: str) -> Any:
+    agent_registry = AgentRegistry()
+    agent = agent_registry.get(agent_id)
+    if not agent:
+        return jsonify({"success": False, "error": "Agent not found"}), 404
+    agent_registry.remove(agent_id)
+    _purge_cc_runtime_refs(agent_names={agent.name})
+    return jsonify({"success": True, "message": f"Removed agent '{agent.name}'"})
+
+
+@bp.route("/subscriptions/<subscription_id>", methods=["DELETE"])
+def delete_control_center_subscription(subscription_id: str) -> Any:
+    ok, error = _delete_subscription_cascade(subscription_id)
+    if not ok:
+        return jsonify({"success": False, "error": error}), 404
+    return jsonify({"success": True, "message": "Removed subscription and dependent agents"})
+
+
+@bp.route("/providers/<provider_id>", methods=["DELETE"])
+def delete_control_center_provider(provider_id: str) -> Any:
+    ok, error = _delete_provider_cascade(provider_id)
+    if not ok:
+        return jsonify({"success": False, "error": error}), 404
+    return jsonify({"success": True, "message": "Removed provider and dependent subscriptions/agents"})
+
+
+@bp.route("/reset", methods=["POST"])
+def reset_control_center() -> Any:
+    if not request.is_json or not bool((request.get_json() or {}).get("confirm")):
+        return jsonify({"success": False, "error": "Reset requires explicit confirmation"}), 400
+    status = _reset_control_center_state()
+    return jsonify({
+        "success": True,
+        "message": "Control Center has been reset",
+        "data": status,
     })
 
 

@@ -2156,6 +2156,23 @@ a { text-decoration: none; color: inherit; }
     color: var(--text-secondary);
 }
 
+.cc-row-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.cc-row-actions {
+    display: flex;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.cc-row-actions .btn {
+    padding: 0.35rem 0.7rem;
+    font-size: 0.78rem;
+}
+
 @media (max-width: 1100px) {
     .cc-layout {
         grid-template-columns: 1fr;

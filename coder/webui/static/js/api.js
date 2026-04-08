@@ -757,6 +757,31 @@ class APIClient {
         });
     }
 
+    async deleteControlCenterAgent(agentId) {
+        return this.fetch(`/control-center/agents/${agentId}`, {
+            method: 'DELETE',
+        });
+    }
+
+    async deleteControlCenterSubscription(subscriptionId) {
+        return this.fetch(`/control-center/subscriptions/${subscriptionId}`, {
+            method: 'DELETE',
+        });
+    }
+
+    async deleteControlCenterProvider(providerId) {
+        return this.fetch(`/control-center/providers/${providerId}`, {
+            method: 'DELETE',
+        });
+    }
+
+    async resetControlCenter() {
+        return this.fetch('/control-center/reset', {
+            method: 'POST',
+            body: { confirm: true },
+        });
+    }
+
     async startControlCenterOAuth(providerId) {
         return this.fetch('/control-center/oauth/start', {
             method: 'POST',

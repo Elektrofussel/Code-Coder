@@ -982,6 +982,7 @@ class Router {
         if (!this._ccSettingsBound) {
             document.getElementById('cc-provider-id')?.addEventListener('change', () => this._updateControlCenterProviderUI());
             document.getElementById('cc-refresh-status')?.addEventListener('click', () => this._loadControlCenterStatus());
+            document.getElementById('cc-reset-all')?.addEventListener('click', async () => this._resetControlCenter());
             document.getElementById('cc-sync-config')?.addEventListener('click', async () => {
                 try {
                     await AppState.api.syncControlCenter();
@@ -1008,6 +1009,12 @@ class Router {
                     event.preventDefault();
                     await this._sendControlCenterOAuthInput();
                 }
+            });
+            document.getElementById('cc-status-details')?.addEventListener('click', async (event) => {
+                const button = event.target.closest?.('[data-cc-action]');
+                if (!button) return;
+                event.preventDefault();
+                await this._handleControlCenterEntityAction(button);
             });
             this._ccSettingsBound = true;
         }
@@ -1235,19 +1242,34 @@ class Router {
                     ${this._renderControlCenterEntitySection('Configured Providers', providersDetail, (provider) => `
                         <div class="detail-row">
                             <span class="detail-label">${this.escapeHtml(provider.display_name || provider.name || provider.id || 'provider')}</span>
-                            <span class="detail-value">${this.escapeHtml(provider.id || '')} · ${this.escapeHtml((provider.auth_types || []).join(', ') || 'unknown auth')}</span>
+                            <div class="detail-value">
+                                <div class="cc-row-main">${this.escapeHtml(provider.id || '')} · ${this.escapeHtml((provider.auth_types || []).join(', ') || 'unknown auth')}</div>
+                                <div class="cc-row-actions">
+                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-provider" data-provider-id="${this.escapeHtml(provider.id || '')}" data-provider-name="${this.escapeHtml(provider.display_name || provider.id || 'provider')}">Delete</button>
+                                </div>
+                            </div>
                         </div>
                     `)}
                     ${this._renderControlCenterEntitySection('Configured Subscriptions', subscriptionsDetail, (subscription) => `
                         <div class="detail-row">
                             <span class="detail-label">${this.escapeHtml(subscription.name || 'subscription')}</span>
-                            <span class="detail-value">${this.escapeHtml(subscription.provider_id || 'unknown provider')} · ${this.escapeHtml(subscription.access_type || 'unknown access')} · ${this.escapeHtml(subscription.validation_status || subscription.state || 'unknown')}</span>
+                            <div class="detail-value">
+                                <div class="cc-row-main">${this.escapeHtml(subscription.provider_id || 'unknown provider')} · ${this.escapeHtml(subscription.access_type || 'unknown access')} · ${this.escapeHtml(subscription.validation_status || subscription.state || 'unknown')}</div>
+                                <div class="cc-row-actions">
+                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-subscription" data-subscription-id="${this.escapeHtml(subscription.id || '')}" data-subscription-name="${this.escapeHtml(subscription.name || 'subscription')}">Delete</button>
+                                </div>
+                            </div>
                         </div>
                     `)}
                     ${this._renderControlCenterEntitySection('Configured Agents', agentsDetail, (agent) => `
                         <div class="detail-row">
                             <span class="detail-label">${this.escapeHtml(agent.name || 'agent')}</span>
-                            <span class="detail-value">${this.escapeHtml(agent.role || 'unknown role')} · ${this.escapeHtml(agent.preferred_provider_id || 'unknown provider')} · ${this.escapeHtml(agent.state || 'unknown state')}${agent.model ? ` · ${this.escapeHtml(this._redactControlCenterValue(agent.model))}` : ''}</span>
+                            <div class="detail-value">
+                                <div class="cc-row-main">${this.escapeHtml(agent.role || 'unknown role')} · ${this.escapeHtml(agent.preferred_provider_id || 'unknown provider')} · ${this.escapeHtml(agent.state || 'unknown state')}${agent.model ? ` · ${this.escapeHtml(this._redactControlCenterValue(agent.model))}` : ''}</div>
+                                <div class="cc-row-actions">
+                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-agent" data-agent-id="${this.escapeHtml(agent.id || '')}" data-agent-name="${this.escapeHtml(agent.name || 'agent')}">Delete</button>
+                                </div>
+                            </div>
                         </div>
                     `)}
                 `;
@@ -1296,6 +1318,97 @@ class Router {
             return `${text.slice(0, 4)}...${text.slice(-4)}`;
         }
         return text;
+    }
+
+    async _handleControlCenterEntityAction(button) {
+        const action = button.dataset.ccAction || '';
+        if (action === 'delete-agent') {
+            await this._deleteControlCenterAgent(button.dataset.agentId, button.dataset.agentName);
+            return;
+        }
+        if (action === 'delete-subscription') {
+            await this._deleteControlCenterSubscription(button.dataset.subscriptionId, button.dataset.subscriptionName);
+            return;
+        }
+        if (action === 'delete-provider') {
+            await this._deleteControlCenterProvider(button.dataset.providerId, button.dataset.providerName);
+        }
+    }
+
+    async _deleteControlCenterAgent(agentId, agentName) {
+        if (!agentId) return;
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm(`Remove Control Center agent '${agentName || agentId}'?`, {
+                title: 'Delete Agent',
+                confirmText: 'Delete Agent',
+                type: 'danger',
+            })
+            : confirm(`Remove Control Center agent '${agentName || agentId}'?`);
+        if (!confirmed) return;
+        await AppState.api.deleteControlCenterAgent(agentId);
+        Toasts?.success(`Removed agent '${agentName || agentId}'`);
+        await Promise.allSettled([
+            this._loadControlCenterStatus(),
+            AppState.agentsView?.loadAgents?.(),
+            AppState.rolesView?.loadRoles?.(),
+        ]);
+    }
+
+    async _deleteControlCenterSubscription(subscriptionId, subscriptionName) {
+        if (!subscriptionId) return;
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm(`Delete subscription '${subscriptionName || subscriptionId}' and dependent agents?`, {
+                title: 'Delete Subscription',
+                confirmText: 'Delete Subscription',
+                type: 'danger',
+            })
+            : confirm(`Delete subscription '${subscriptionName || subscriptionId}' and dependent agents?`);
+        if (!confirmed) return;
+        await AppState.api.deleteControlCenterSubscription(subscriptionId);
+        Toasts?.success(`Removed subscription '${subscriptionName || subscriptionId}'`);
+        await Promise.allSettled([
+            this._loadControlCenterStatus(),
+            AppState.agentsView?.loadAgents?.(),
+            AppState.rolesView?.loadRoles?.(),
+        ]);
+    }
+
+    async _deleteControlCenterProvider(providerId, providerName) {
+        if (!providerId) return;
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm(`Delete provider '${providerName || providerId}' and all dependent subscriptions and agents?`, {
+                title: 'Delete Provider',
+                confirmText: 'Delete Provider',
+                type: 'danger',
+            })
+            : confirm(`Delete provider '${providerName || providerId}' and all dependent subscriptions and agents?`);
+        if (!confirmed) return;
+        await AppState.api.deleteControlCenterProvider(providerId);
+        Toasts?.success(`Removed provider '${providerName || providerId}'`);
+        await Promise.allSettled([
+            this._loadControlCenterStatus(),
+            AppState.agentsView?.loadAgents?.(),
+            AppState.rolesView?.loadRoles?.(),
+        ]);
+    }
+
+    async _resetControlCenter() {
+        const confirmed = ConfirmDialog
+            ? await ConfirmDialog.confirm('Reset the entire Control Center, including providers, subscriptions, agents and stored credentials?', {
+                title: 'Reset Control Center',
+                confirmText: 'Reset Control Center',
+                type: 'danger',
+            })
+            : confirm('Reset the entire Control Center, including providers, subscriptions, agents and stored credentials?');
+        if (!confirmed) return;
+        await AppState.api.resetControlCenter();
+        this._renderControlCenterOAuthSession(null);
+        Toasts?.success('Control Center has been reset');
+        await Promise.allSettled([
+            this._loadControlCenterStatus(),
+            AppState.agentsView?.loadAgents?.(),
+            AppState.rolesView?.loadRoles?.(),
+        ]);
     }
 
     async _submitControlCenterSetup() {

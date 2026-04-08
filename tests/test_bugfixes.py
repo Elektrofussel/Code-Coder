@@ -860,6 +860,213 @@ class TestWebuiRegressionFixes:
         assert response.status_code == 400
         assert "provider mismatch" in response.get_json()["error"]
 
+    def test_control_center_delete_subscription_cascades_agent_and_runtime_refs(self, tmp_path):
+        """Deleting a subscription should also remove dependent CC agents and synced runtime entries."""
+        from coder import config as cfg_mod
+        from coder.control_center import credentials as cred_mod
+        from coder.control_center import registry as reg_mod
+        from coder.control_center.credentials import get_credential_store
+        from coder.webui import routes as routes_pkg
+        from coder.webui.server import create_app
+
+        original_cfg_base = cfg_mod.BASE
+        original_cfg_file = cfg_mod.CFG
+        original_log = cfg_mod.LOG
+        original_state = cfg_mod.STATE
+        original_cc_base = reg_mod.CC_BASE
+        original_providers = reg_mod.CC_PROVIDERS
+        original_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        original_agents = reg_mod.CC_AGENTS
+        original_cc_config = reg_mod.CC_CONFIG
+        original_cc_cache = dict(reg_mod._cc_payload_cache)
+        original_secrets = cred_mod.SECRETS_FILE
+        original_master = cred_mod.MASTER_KEY_FILE
+        original_cred_store = cred_mod._credential_store
+        cc_routes = routes_pkg.control_center
+        original_route_cc_base = cc_routes.CC_BASE
+        original_route_cc_providers = cc_routes.CC_PROVIDERS
+        original_route_cc_subscriptions = cc_routes.CC_SUBSCRIPTIONS
+        original_route_cc_agents = cc_routes.CC_AGENTS
+        original_route_cc_config = cc_routes.CC_CONFIG
+        original_route_secrets = cc_routes.SECRETS_FILE
+        try:
+            cfg_mod.BASE = tmp_path / "coder-home"
+            cfg_mod.CFG = cfg_mod.BASE / "config.json"
+            cfg_mod.LOG = cfg_mod.BASE / "runs.log"
+            cfg_mod.STATE = cfg_mod.BASE / "state.json"
+            cfg_mod.invalidate_cfg_cache()
+
+            reg_mod.CC_BASE = tmp_path / "control_center"
+            reg_mod.CC_PROVIDERS = reg_mod.CC_BASE / "providers.json"
+            reg_mod.CC_SUBSCRIPTIONS = reg_mod.CC_BASE / "subscriptions.json"
+            reg_mod.CC_AGENTS = reg_mod.CC_BASE / "agents.json"
+            reg_mod.CC_CONFIG = reg_mod.CC_BASE / "config.json"
+            reg_mod._cc_payload_cache.clear()
+
+            cred_mod.SECRETS_FILE = reg_mod.CC_BASE / "secrets.json"
+            cred_mod.MASTER_KEY_FILE = reg_mod.CC_BASE / "master.key"
+            cred_mod._credential_store = None
+
+            cc_routes.CC_BASE = reg_mod.CC_BASE
+            cc_routes.CC_PROVIDERS = reg_mod.CC_PROVIDERS
+            cc_routes.CC_SUBSCRIPTIONS = reg_mod.CC_SUBSCRIPTIONS
+            cc_routes.CC_AGENTS = reg_mod.CC_AGENTS
+            cc_routes.CC_CONFIG = reg_mod.CC_CONFIG
+            cc_routes.SECRETS_FILE = cred_mod.SECRETS_FILE
+
+            app = create_app()
+            client = app.test_client()
+
+            setup_response = client.post(
+                "/api/control-center/setup",
+                json={
+                    "provider_id": "openai",
+                    "subscription_name": "codex-sub",
+                    "agent_name": "codex",
+                    "agent_role": "boss",
+                    "strict": False,
+                },
+            )
+            assert setup_response.status_code == 200
+            status = client.get("/api/control-center/status").get_json()["data"]
+            assert len(status["subscriptions_detail"]) == 1
+            subscription_id = status["subscriptions_detail"][0]["id"]
+
+            delete_response = client.delete(f"/api/control-center/subscriptions/{subscription_id}")
+            assert delete_response.status_code == 200
+
+            status_after = client.get("/api/control-center/status").get_json()["data"]
+            assert status_after["subscriptions"] == 0
+            assert status_after["agents"] == 0
+
+            cfg = cfg_mod.load_cfg()
+            assert "codex" not in (cfg.get("agents") or {})
+            assert get_credential_store().list_all() == []
+        finally:
+            cfg_mod.BASE = original_cfg_base
+            cfg_mod.CFG = original_cfg_file
+            cfg_mod.LOG = original_log
+            cfg_mod.STATE = original_state
+            cfg_mod.invalidate_cfg_cache()
+            reg_mod.CC_BASE = original_cc_base
+            reg_mod.CC_PROVIDERS = original_providers
+            reg_mod.CC_SUBSCRIPTIONS = original_subscriptions
+            reg_mod.CC_AGENTS = original_agents
+            reg_mod.CC_CONFIG = original_cc_config
+            reg_mod._cc_payload_cache.clear()
+            reg_mod._cc_payload_cache.update(original_cc_cache)
+            cred_mod.SECRETS_FILE = original_secrets
+            cred_mod.MASTER_KEY_FILE = original_master
+            cred_mod._credential_store = original_cred_store
+            cc_routes.CC_BASE = original_route_cc_base
+            cc_routes.CC_PROVIDERS = original_route_cc_providers
+            cc_routes.CC_SUBSCRIPTIONS = original_route_cc_subscriptions
+            cc_routes.CC_AGENTS = original_route_cc_agents
+            cc_routes.CC_CONFIG = original_route_cc_config
+            cc_routes.SECRETS_FILE = original_route_secrets
+
+    def test_control_center_reset_clears_all_state(self, tmp_path):
+        """Reset should clear CC registries, credentials and initialized state."""
+        from coder import config as cfg_mod
+        from coder.control_center import credentials as cred_mod
+        from coder.control_center import registry as reg_mod
+        from coder.webui import routes as routes_pkg
+        from coder.webui.server import create_app
+
+        original_cfg_base = cfg_mod.BASE
+        original_cfg_file = cfg_mod.CFG
+        original_log = cfg_mod.LOG
+        original_state = cfg_mod.STATE
+        original_cc_base = reg_mod.CC_BASE
+        original_providers = reg_mod.CC_PROVIDERS
+        original_subscriptions = reg_mod.CC_SUBSCRIPTIONS
+        original_agents = reg_mod.CC_AGENTS
+        original_cc_config = reg_mod.CC_CONFIG
+        original_cc_cache = dict(reg_mod._cc_payload_cache)
+        original_secrets = cred_mod.SECRETS_FILE
+        original_master = cred_mod.MASTER_KEY_FILE
+        original_cred_store = cred_mod._credential_store
+        cc_routes = routes_pkg.control_center
+        original_route_cc_base = cc_routes.CC_BASE
+        original_route_cc_providers = cc_routes.CC_PROVIDERS
+        original_route_cc_subscriptions = cc_routes.CC_SUBSCRIPTIONS
+        original_route_cc_agents = cc_routes.CC_AGENTS
+        original_route_cc_config = cc_routes.CC_CONFIG
+        original_route_secrets = cc_routes.SECRETS_FILE
+        try:
+            cfg_mod.BASE = tmp_path / "coder-home"
+            cfg_mod.CFG = cfg_mod.BASE / "config.json"
+            cfg_mod.LOG = cfg_mod.BASE / "runs.log"
+            cfg_mod.STATE = cfg_mod.BASE / "state.json"
+            cfg_mod.invalidate_cfg_cache()
+
+            reg_mod.CC_BASE = tmp_path / "control_center"
+            reg_mod.CC_PROVIDERS = reg_mod.CC_BASE / "providers.json"
+            reg_mod.CC_SUBSCRIPTIONS = reg_mod.CC_BASE / "subscriptions.json"
+            reg_mod.CC_AGENTS = reg_mod.CC_BASE / "agents.json"
+            reg_mod.CC_CONFIG = reg_mod.CC_BASE / "config.json"
+            reg_mod._cc_payload_cache.clear()
+
+            cred_mod.SECRETS_FILE = reg_mod.CC_BASE / "secrets.json"
+            cred_mod.MASTER_KEY_FILE = reg_mod.CC_BASE / "master.key"
+            cred_mod._credential_store = None
+
+            cc_routes.CC_BASE = reg_mod.CC_BASE
+            cc_routes.CC_PROVIDERS = reg_mod.CC_PROVIDERS
+            cc_routes.CC_SUBSCRIPTIONS = reg_mod.CC_SUBSCRIPTIONS
+            cc_routes.CC_AGENTS = reg_mod.CC_AGENTS
+            cc_routes.CC_CONFIG = reg_mod.CC_CONFIG
+            cc_routes.SECRETS_FILE = cred_mod.SECRETS_FILE
+
+            app = create_app()
+            client = app.test_client()
+
+            setup_response = client.post(
+                "/api/control-center/setup",
+                json={
+                    "provider_id": "anthropic",
+                    "subscription_name": "claude",
+                    "agent_name": "boss",
+                    "agent_role": "boss",
+                    "strict": False,
+                },
+            )
+            assert setup_response.status_code == 200
+
+            reset_response = client.post("/api/control-center/reset", json={"confirm": True})
+            assert reset_response.status_code == 200
+            payload = reset_response.get_json()
+            assert payload["success"] is True
+            assert payload["data"]["initialized"] is False
+
+            status_after = client.get("/api/control-center/status").get_json()["data"]
+            assert status_after["initialized"] is False
+            assert status_after["providers_detail"] == []
+            assert status_after["subscriptions_detail"] == []
+            assert status_after["agents_detail"] == []
+        finally:
+            cfg_mod.BASE = original_cfg_base
+            cfg_mod.CFG = original_cfg_file
+            cfg_mod.LOG = original_log
+            cfg_mod.STATE = original_state
+            cfg_mod.invalidate_cfg_cache()
+            reg_mod.CC_BASE = original_cc_base
+            reg_mod.CC_PROVIDERS = original_providers
+            reg_mod.CC_SUBSCRIPTIONS = original_subscriptions
+            reg_mod.CC_AGENTS = original_agents
+            reg_mod.CC_CONFIG = original_cc_config
+            reg_mod._cc_payload_cache.clear()
+            reg_mod._cc_payload_cache.update(original_cc_cache)
+            cred_mod.SECRETS_FILE = original_secrets
+            cred_mod.MASTER_KEY_FILE = original_master
+            cred_mod._credential_store = original_cred_store
+            cc_routes.CC_BASE = original_route_cc_base
+            cc_routes.CC_PROVIDERS = original_route_cc_providers
+            cc_routes.CC_SUBSCRIPTIONS = original_route_cc_subscriptions
+            cc_routes.CC_AGENTS = original_route_cc_agents
+            cc_routes.CC_CONFIG = original_route_cc_config
+            cc_routes.SECRETS_FILE = original_route_secrets
+
     def test_update_lock_prevents_parallel_updates(self):
         """Concurrent update attempts should fail fast while a lock exists."""
         import json
