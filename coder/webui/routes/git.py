@@ -123,8 +123,8 @@ def _is_git_repo(path: Path) -> bool:
     Returns:
         True if the directory is a git repository.
     """
-    git_dir = path / ".git"
-    return git_dir.exists() and git_dir.is_dir()
+    rc, _, _ = _run_git_command(path, ["rev-parse", "--git-dir"], check=False)
+    return rc == 0
 
 
 def _run_git_command(
@@ -169,6 +169,31 @@ def _run_git_command(
         return 127, "", "git command not found"
     except Exception as e:
         return 1, "", str(e)
+
+
+def _safe_stash_ref(ref: str) -> str:
+    """Validate a git stash ref such as ``stash@{0}``."""
+    if not ref or not isinstance(ref, str):
+        raise ValueError("Invalid stash ref")
+    ref = ref.replace("\x00", "").replace("\n", "").replace("\r", "").strip()
+    if not re.fullmatch(r"stash@\{\d+\}", ref):
+        raise ValueError("Invalid stash ref")
+    return ref
+
+
+def _parse_stash_entries(output: str) -> list[dict[str, Any]]:
+    """Parse stash list output into API objects."""
+    entries: list[dict[str, Any]] = []
+    for line in output.splitlines():
+        if not line:
+            continue
+        ref, timestamp, message = (line.split("|", 2) + ["", "", ""])[:3]
+        entries.append({
+            "ref": ref.strip(),
+            "timestamp": int(timestamp.strip()) if timestamp.strip().isdigit() else 0,
+            "message": message.strip(),
+        })
+    return entries
 
 
 def _find_ssh_key() -> str | None:
@@ -887,6 +912,222 @@ def get_diff() -> Any:
         "data": {
             "raw": stdout,
             "files": diff_files,
+        },
+    })
+
+
+@bp.route("/stash", methods=["GET"])
+def list_stashes() -> Any:
+    """List git stash entries for the active or requested project."""
+    project_id = request.args.get("project")
+    project_path = _get_project_path(project_id)
+
+    if not project_path:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    if not _is_git_repo(project_path):
+        return jsonify({
+            "success": False,
+            "error": "Not a git repository",
+        }), 400
+
+    limit = request.args.get("limit", "20")
+    try:
+        limit_num = max(1, min(int(limit), 100))
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "error": "Invalid limit parameter",
+        }), 400
+
+    rc, stdout, stderr = _run_git_command(
+        project_path,
+        ["stash", "list", f"--max-count={limit_num}", "--pretty=format:%gd|%ct|%s"],
+        check=False,
+    )
+    if rc != 0:
+        return jsonify({
+            "success": False,
+            "error": stderr or "Failed to list stashes",
+        }), 500
+
+    return jsonify({
+        "success": True,
+        "data": {
+            "stashes": _parse_stash_entries(stdout),
+        },
+    })
+
+
+@bp.route("/stash/show", methods=["GET"])
+def show_stash() -> Any:
+    """Show a stash diff/stat payload."""
+    project_id = request.args.get("project")
+    project_path = _get_project_path(project_id)
+
+    if not project_path:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    if not _is_git_repo(project_path):
+        return jsonify({
+            "success": False,
+            "error": "Not a git repository",
+        }), 400
+
+    ref = request.args.get("ref", "stash@{0}")
+    try:
+        safe_ref = _safe_stash_ref(ref)
+    except ValueError as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 400
+
+    rc, stdout, stderr = _run_git_command(
+        project_path,
+        ["stash", "show", "--stat", "--patch", safe_ref],
+        check=False,
+    )
+    if rc != 0:
+        return jsonify({
+            "success": False,
+            "error": stderr or "Failed to show stash",
+        }), 400
+
+    return jsonify({
+        "success": True,
+        "data": {
+            "ref": safe_ref,
+            "diff": stdout,
+        },
+    })
+
+
+@bp.route("/stash/apply", methods=["POST"])
+def apply_stash() -> Any:
+    """Apply a stash entry and optionally drop it."""
+    project_id = request.args.get("project")
+    project_path = _get_project_path(project_id)
+
+    if not project_path:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    if not _is_git_repo(project_path):
+        return jsonify({
+            "success": False,
+            "error": "Not a git repository",
+        }), 400
+
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+
+    data = request.get_json()
+    try:
+        safe_ref = _safe_stash_ref(data.get("ref", "stash@{0}"))
+    except ValueError as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 400
+
+    drop_after_apply = bool(data.get("drop", False))
+    rc, stdout, stderr = _run_git_command(
+        project_path,
+        ["stash", "apply", "--index", safe_ref],
+        check=False,
+    )
+    if rc != 0:
+        return jsonify({
+            "success": False,
+            "error": stderr or "Failed to apply stash",
+        }), 400
+
+    drop_result = None
+    if drop_after_apply:
+        drop_rc, drop_stdout, drop_stderr = _run_git_command(
+            project_path,
+            ["stash", "drop", safe_ref],
+            check=False,
+        )
+        drop_result = {
+            "success": drop_rc == 0,
+            "output": drop_stdout.strip(),
+            "error": drop_stderr.strip(),
+        }
+
+    return jsonify({
+        "success": True,
+        "message": f"Applied {safe_ref}",
+        "data": {
+            "ref": safe_ref,
+            "output": stdout.strip(),
+            "dropResult": drop_result,
+        },
+    })
+
+
+@bp.route("/stash/drop", methods=["POST"])
+def drop_stash() -> Any:
+    """Drop a stash entry."""
+    project_id = request.args.get("project")
+    project_path = _get_project_path(project_id)
+
+    if not project_path:
+        return jsonify({
+            "success": False,
+            "error": "Project not found",
+        }), 404
+
+    if not _is_git_repo(project_path):
+        return jsonify({
+            "success": False,
+            "error": "Not a git repository",
+        }), 400
+
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+
+    data = request.get_json()
+    try:
+        safe_ref = _safe_stash_ref(data.get("ref", ""))
+    except ValueError as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+        }), 400
+
+    rc, stdout, stderr = _run_git_command(
+        project_path,
+        ["stash", "drop", safe_ref],
+        check=False,
+    )
+    if rc != 0:
+        return jsonify({
+            "success": False,
+            "error": stderr or "Failed to drop stash",
+        }), 400
+
+    return jsonify({
+        "success": True,
+        "message": f"Dropped {safe_ref}",
+        "data": {
+            "ref": safe_ref,
+            "output": stdout.strip(),
         },
     })
 

@@ -133,8 +133,7 @@ class UpdatesManager {
         }
 
         try {
-            const response = await fetch('/api/updates/check');
-            const result = await response.json();
+            const result = await AppState.api.checkCodeCoderUpdates();
 
             if (result.success) {
                 this.updateStatus = result.data;
@@ -221,6 +220,7 @@ class UpdatesManager {
             last_update,
         } = this.updateStatus;
         const stashCount = maintenance?.stash_count || 0;
+        const recentStashes = maintenance?.recent_stashes || [];
         const lastUpdateSummary = last_update?.status
             ? `
                 <div class="status-detail">
@@ -237,6 +237,27 @@ class UpdatesManager {
                 ${maintenance?.projects_file?.project_count >= 0 ? `· ${maintenance.projects_file.project_count} persisted projects` : ''}
             </div>
         `;
+        const showRollback = ['failed', 'blocked'].includes(last_update?.status) && last_update?.pre_update_commit;
+        const stashListHtml = recentStashes.length > 0 ? `
+            <div class="update-stash-list">
+                ${recentStashes.map(stash => `
+                    <div class="update-stash-item">
+                        <div class="update-stash-meta">
+                            <strong>${this.escapeHtml(stash.ref)}</strong>
+                            <span>${this.escapeHtml(stash.message)}</span>
+                        </div>
+                        <div class="update-stash-actions">
+                            <button class="btn btn-sm btn-secondary" data-action="apply-stash" data-ref="${this.escapeHtml(stash.ref)}">
+                                Apply
+                            </button>
+                            <button class="btn btn-sm btn-danger" data-action="drop-stash" data-ref="${this.escapeHtml(stash.ref)}">
+                                Drop
+                            </button>
+                        </div>
+                    </div>
+                `).join('')}
+            </div>
+        ` : '';
 
         let statusHtml = '';
         let actionsHtml = '';
@@ -275,6 +296,20 @@ class UpdatesManager {
                     <i class="fas fa-download"></i>
                     Install Update
                 </button>
+                <button class="btn btn-secondary" id="btn-cleanup-update-stashes">
+                    <i class="fas fa-broom"></i>
+                    Cleanup Update Stashes
+                </button>
+                <button class="btn btn-secondary" id="btn-cleanup-project-registry">
+                    <i class="fas fa-database"></i>
+                    Cleanup Project Registry
+                </button>
+                ${showRollback ? `
+                    <button class="btn btn-danger" id="btn-rollback-last-update">
+                        <i class="fas fa-rotate-left"></i>
+                        Rollback Last Update
+                    </button>
+                ` : ''}
             `;
         } else {
             statusHtml = `
@@ -291,11 +326,28 @@ class UpdatesManager {
                     </div>
                 </div>
             `;
+            actionsHtml = `
+                <button class="btn btn-secondary" id="btn-cleanup-update-stashes">
+                    <i class="fas fa-broom"></i>
+                    Cleanup Update Stashes
+                </button>
+                <button class="btn btn-secondary" id="btn-cleanup-project-registry">
+                    <i class="fas fa-database"></i>
+                    Cleanup Project Registry
+                </button>
+                ${showRollback ? `
+                    <button class="btn btn-danger" id="btn-rollback-last-update">
+                        <i class="fas fa-rotate-left"></i>
+                        Rollback Last Update
+                    </button>
+                ` : ''}
+            `;
         }
 
         container.innerHTML = `
             <div class="update-card-content">
                 ${statusHtml}
+                ${stashListHtml}
                 <div class="update-actions">
                     ${actionsHtml}
                     <button class="btn btn-secondary" id="btn-check-updates">
@@ -312,6 +364,21 @@ class UpdatesManager {
         });
         document.getElementById('btn-install-update')?.addEventListener('click', () => {
             this.showInstallConfirmModal();
+        });
+        document.getElementById('btn-cleanup-update-stashes')?.addEventListener('click', () => {
+            this.cleanupUpdateStashes();
+        });
+        document.getElementById('btn-cleanup-project-registry')?.addEventListener('click', () => {
+            this.cleanupProjectRegistry();
+        });
+        document.getElementById('btn-rollback-last-update')?.addEventListener('click', () => {
+            this.rollbackLastUpdate();
+        });
+        container.querySelectorAll('[data-action="apply-stash"]').forEach(btn => {
+            btn.addEventListener('click', () => this.applyStash(btn.dataset.ref));
+        });
+        container.querySelectorAll('[data-action="drop-stash"]').forEach(btn => {
+            btn.addEventListener('click', () => this.dropStash(btn.dataset.ref));
         });
     }
 
@@ -712,6 +779,66 @@ class UpdatesManager {
                 <span>${this.escapeHtml(message)}</span>
             `;
             content.appendChild(error);
+        }
+    }
+
+    async applyStash(ref) {
+        try {
+            const result = await AppState.api.applyGitStash(ref, false);
+            if (!result.success) throw new Error(result.error || 'Apply failed');
+            Notifications.success(`Applied ${ref}`);
+            await this.checkCodeCoderUpdates();
+        } catch (error) {
+            Notifications.error(`Failed to apply ${ref}: ${error.message}`);
+        }
+    }
+
+    async dropStash(ref) {
+        try {
+            const result = await AppState.api.dropGitStash(ref);
+            if (!result.success) throw new Error(result.error || 'Drop failed');
+            Notifications.success(`Dropped ${ref}`);
+            await this.checkCodeCoderUpdates();
+        } catch (error) {
+            Notifications.error(`Failed to drop ${ref}: ${error.message}`);
+        }
+    }
+
+    async cleanupUpdateStashes() {
+        try {
+            const result = await AppState.api.cleanupUpdateMaintenance({
+                prune_update_stashes: true,
+                keep_update_stashes: 3,
+            });
+            const dropped = result.data?.stash_cleanup?.dropped?.length || 0;
+            Notifications.success(`Cleanup complete. Dropped ${dropped} old update stashes.`);
+            await this.checkCodeCoderUpdates();
+        } catch (error) {
+            Notifications.error(`Failed to cleanup update stashes: ${error.message}`);
+        }
+    }
+
+    async cleanupProjectRegistry() {
+        try {
+            const result = await AppState.api.cleanupUpdateMaintenance({
+                cleanup_projects: true,
+            });
+            const removed = result.data?.project_cleanup?.removed_count || 0;
+            Notifications.success(`Project registry cleanup complete. Removed ${removed} stale entries.`);
+            await this.checkCodeCoderUpdates();
+        } catch (error) {
+            Notifications.error(`Failed to cleanup project registry: ${error.message}`);
+        }
+    }
+
+    async rollbackLastUpdate() {
+        try {
+            const result = await AppState.api.rollbackLastUpdate();
+            if (!result.success) throw new Error(result.error || 'Rollback failed');
+            Notifications.success('Rollback attempted. Review the reported state before restarting services.');
+            await this.checkCodeCoderUpdates();
+        } catch (error) {
+            Notifications.error(`Failed to rollback last update: ${error.message}`);
         }
     }
 

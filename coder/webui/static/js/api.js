@@ -482,6 +482,40 @@ class APIClient {
         return this.fetch(`/git/diff?${params.toString()}`);
     }
 
+    /**
+     * List git stashes.
+     */
+    async getGitStashes(limit = 20) {
+        return this.fetch(`/git/stash?limit=${limit}`);
+    }
+
+    /**
+     * Show a git stash.
+     */
+    async showGitStash(ref = 'stash@{0}') {
+        return this.fetch(`/git/stash/show?ref=${encodeURIComponent(ref)}`);
+    }
+
+    /**
+     * Apply a git stash.
+     */
+    async applyGitStash(ref = 'stash@{0}', drop = false) {
+        return this.fetch('/git/stash/apply', {
+            method: 'POST',
+            body: { ref, drop },
+        });
+    }
+
+    /**
+     * Drop a git stash.
+     */
+    async dropGitStash(ref) {
+        return this.fetch('/git/stash/drop', {
+            method: 'POST',
+            body: { ref },
+        });
+    }
+
     // ============================================
     // Orchestrator API
     // ============================================
@@ -744,6 +778,32 @@ class APIClient {
      */
     async checkCodeCoderUpdates() {
         return this.fetch('/updates/check');
+    }
+
+    /**
+     * Get update maintenance metadata.
+     */
+    async getUpdateMaintenance() {
+        return this.fetch('/updates/maintenance');
+    }
+
+    /**
+     * Run conservative maintenance cleanup tasks.
+     */
+    async cleanupUpdateMaintenance(options = {}) {
+        return this.fetch('/updates/maintenance/cleanup', {
+            method: 'POST',
+            body: options,
+        });
+    }
+
+    /**
+     * Roll back to the last recorded update baseline.
+     */
+    async rollbackLastUpdate() {
+        return this.fetch('/updates/rollback', {
+            method: 'POST',
+        });
     }
 
     /**

@@ -68,6 +68,28 @@ def registered_git_project(tmp_path):
         pass
 
 
+@pytest.fixture
+def registered_git_project_with_stash(registered_git_project):
+    """Create a stash in the registered git project."""
+    from coder.webui.services.project_registry import get_registry
+
+    project = get_registry().get_active_project()
+    repo_dir = Path(project["path"])
+    (repo_dir / "scratch.txt").write_text("stash me\n")
+    subprocess.run(["git", "add", "scratch.txt"], cwd=repo_dir, capture_output=True, check=False)
+    result = subprocess.run(
+        ["git", "stash", "push", "--include-untracked", "-m", "test stash"],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        pytest.skip(f"Git stash failed: {result.stderr}")
+
+    return registered_git_project
+
+
 class TestGitAPI:
     """Test git API endpoints."""
 
@@ -243,6 +265,31 @@ class TestGitWithProject:
         assert data['success'] is True
         assert 'data' in data
         assert 'remotes' in data['data']
+
+    def test_git_stash_endpoints(self, client, registered_git_project_with_stash):
+        """Test stash list/show/drop endpoints."""
+        list_response = client.get('/api/git/stash')
+        assert list_response.status_code == 200
+        list_data = list_response.get_json()
+        assert list_data['success'] is True
+        assert list_data['data']['stashes']
+
+        ref = list_data['data']['stashes'][0]['ref']
+
+        show_response = client.get(f'/api/git/stash/show?ref={ref}')
+        assert show_response.status_code == 200
+        show_data = show_response.get_json()
+        assert show_data['success'] is True
+        assert show_data['data']['ref'] == ref
+
+        drop_response = client.post(
+            '/api/git/stash/drop',
+            json={'ref': ref},
+            content_type='application/json'
+        )
+        assert drop_response.status_code == 200
+        drop_data = drop_response.get_json()
+        assert drop_data['success'] is True
 
 
 class TestGitBlueprint:

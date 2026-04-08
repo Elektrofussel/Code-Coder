@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
 import threading
 import time
@@ -63,13 +64,16 @@ class ProjectRegistry:
 
     _instance: ProjectRegistry | None = None
     _lock: threading.Lock = threading.Lock()
+    STORAGE_SCHEMA_VERSION = 1
 
     def __new__(cls) -> ProjectRegistry:
         """Singleton pattern to ensure single registry instance."""
-        if cls._instance is None:
+        current_pid = os.getpid()
+        if cls._instance is None or getattr(cls._instance, "_pid", None) != current_pid:
             with cls._lock:
-                if cls._instance is None:
+                if cls._instance is None or getattr(cls._instance, "_pid", None) != current_pid:
                     cls._instance = super().__new__(cls)
+                    cls._instance._pid = current_pid
                     cls._instance._initialized = False
         return cls._instance
 
@@ -81,6 +85,7 @@ class ProjectRegistry:
         self._projects: dict[str, Project] = {}
         self._active_project_id: str | None = None
         self._data_lock: threading.RLock = threading.RLock()
+        self._pid = os.getpid()
         # Import config for configurable paths
         from ..config import PROJECTS_FILE
         self._storage_path: Path = PROJECTS_FILE
@@ -104,6 +109,10 @@ class ProjectRegistry:
 
             self._projects = {}
             changed = False
+            schema_version = data.get("schemaVersion", 0)
+            if schema_version != self.STORAGE_SCHEMA_VERSION:
+                changed = True
+
             for proj_data in data.get("projects", []):
                 try:
                     project = Project.from_dict(proj_data)
@@ -141,6 +150,7 @@ class ProjectRegistry:
         self._storage_path.parent.mkdir(parents=True, exist_ok=True)
 
         data = {
+            "schemaVersion": self.STORAGE_SCHEMA_VERSION,
             "projects": [proj.to_dict() for proj in self._projects.values()],
             "activeProjectId": self._active_project_id,
         }
@@ -503,8 +513,26 @@ class ProjectRegistry:
                 reverse=True,
             )
             return {
+                "schemaVersion": self.STORAGE_SCHEMA_VERSION,
                 "projects": [proj.to_dict() for proj in projects],
                 "activeProjectId": self._active_project_id,
+            }
+
+    def cleanup_persisted_projects(self) -> dict[str, Any]:
+        """Reload, sanitize, and persist the registry, returning a summary."""
+        with self._data_lock:
+            before_count = len(self._projects)
+            before_active = self._active_project_id
+            self._load()
+            after_count = len(self._projects)
+            after_active = self._active_project_id
+            return {
+                "before_count": before_count,
+                "after_count": after_count,
+                "removed_count": max(before_count - after_count, 0),
+                "active_project_changed": before_active != after_active,
+                "storage_path": str(self._storage_path),
+                "schema_version": self.STORAGE_SCHEMA_VERSION,
             }
 
     def get_chat_history(self, project_id: str) -> list[dict[str, Any]]:

@@ -338,6 +338,21 @@ class TestWebuiRegressionFixes:
                 project_registry_module.ProjectRegistry._instance = original_instance
                 importlib.reload(project_registry_module)
 
+    def test_project_registry_persists_schema_version(self):
+        """Persisted registry data should include a schema version."""
+        import json
+        from coder.webui.services.project_registry import ProjectRegistry
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            registry = ProjectRegistry()
+            registry._storage_path = Path(tmpdir) / "projects.json"
+            registry._projects = {}
+            registry._active_project_id = None
+            registry._save()
+
+            data = json.loads(registry._storage_path.read_text())
+            assert data["schemaVersion"] == registry.STORAGE_SCHEMA_VERSION
+
     def test_projects_pagination_has_at_least_one_page_when_empty(self):
         """Empty project lists should still report one logical page."""
         from coder.webui.server import create_app

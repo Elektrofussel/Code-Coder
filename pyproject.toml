@@ -26,6 +26,9 @@ webui = [
     "watchdog>=3.0",
     "gunicorn>=21.2",
 ]
+browser = [
+    "playwright>=1.46",
+]
 
 [tool.setuptools.packages.find]
 include = ["coder*"]

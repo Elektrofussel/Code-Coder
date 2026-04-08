@@ -195,6 +195,98 @@ def _build_maintenance_snapshot() -> dict[str, Any]:
     }
 
 
+def _get_latest_stash_ref() -> str | None:
+    """Return the newest stash ref for the repo checkout."""
+    rc, stdout, _ = _run_command(
+        ["git", "stash", "list", "--max-count=1", "--pretty=format:%gd"],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc != 0 or not stdout.strip():
+        return None
+    return stdout.strip().splitlines()[0].strip()
+
+
+def _restore_update_state(pre_update_commit: str, stash_ref: str | None) -> dict[str, Any]:
+    """Attempt to restore the checkout after a failed update."""
+    result: dict[str, Any] = {
+        "rolled_back": False,
+        "restored_stash": False,
+        "stash_ref": stash_ref,
+    }
+
+    current_head = _get_current_head()
+    if pre_update_commit and current_head and current_head != pre_update_commit:
+        rc, stdout, stderr = _run_command(
+            ["git", "reset", "--hard", pre_update_commit],
+            cwd=REPO_PATH,
+            timeout=120,
+        )
+        result["rolled_back"] = rc == 0
+        result["rollback_output"] = (stdout or stderr).strip()
+
+    if stash_ref:
+        rc, stdout, stderr = _run_command(
+            ["git", "stash", "apply", "--index", stash_ref],
+            cwd=REPO_PATH,
+            timeout=120,
+        )
+        result["restored_stash"] = rc == 0
+        result["stash_restore_output"] = (stdout or stderr).strip()
+
+    return result
+
+
+def _prune_update_stashes(keep: int = 3) -> dict[str, Any]:
+    """Drop older update-created stash entries while keeping the newest ones."""
+    rc, stdout, stderr = _run_command(
+        ["git", "stash", "list", "--pretty=format:%gd|%s"],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc != 0:
+        return {
+            "success": False,
+            "error": stderr or "Failed to list stashes",
+            "dropped": [],
+            "kept": [],
+        }
+
+    update_entries: list[tuple[str, str]] = []
+    for line in stdout.splitlines():
+        if "|" not in line:
+            continue
+        ref, message = (line.split("|", 1) + ["", ""])[:2]
+        if message.strip().startswith("webui-update-"):
+            update_entries.append((ref.strip(), message.strip()))
+
+    kept = [ref for ref, _ in update_entries[:keep]]
+    to_drop = [ref for ref, _ in update_entries[keep:]]
+    dropped: list[str] = []
+    errors: list[dict[str, str]] = []
+
+    for ref in reversed(to_drop):
+        drop_rc, drop_stdout, drop_stderr = _run_command(
+            ["git", "stash", "drop", ref],
+            cwd=REPO_PATH,
+            timeout=30,
+        )
+        if drop_rc == 0:
+            dropped.append(ref)
+        else:
+            errors.append({
+                "ref": ref,
+                "error": (drop_stderr or drop_stdout).strip(),
+            })
+
+    return {
+        "success": not errors,
+        "dropped": dropped,
+        "kept": kept,
+        "errors": errors,
+    }
+
+
 def _run_command(
     cmd: list[str],
     cwd: Path | None = None,
@@ -557,6 +649,7 @@ def _install_generator(
         yield emit("status", "Starting update process...")
         update_branch = _get_update_branch()
         pre_update_commit = _get_current_head()
+        stash_ref: str | None = None
         update_state: dict[str, Any] = {
             "status": "running",
             "method": method,
@@ -701,9 +794,10 @@ def _install_generator(
                     _write_last_update_state(update_state)
                     yield emit("error", f"Failed to stash changes: {err}")
                     return
-                update_state["stash_ref"] = "stash@{0}"
+                stash_ref = _get_latest_stash_ref() or "stash@{0}"
+                update_state["stash_ref"] = stash_ref
                 _write_last_update_state(update_state)
-                yield emit("output", "Local changes stashed as stash@{0}")
+                yield emit("output", f"Local changes stashed as {stash_ref}")
             
             yield emit("progress", "Pulling updates...", percent=50)
             rc, out, err = _run_command(
@@ -713,13 +807,15 @@ def _install_generator(
             )
             
             if rc != 0:
+                rollback = _restore_update_state(pre_update_commit, stash_ref)
                 update_state.update({
                     "status": "failed",
                     "finished_at": time.time(),
                     "error": f"Git pull failed: {err}",
+                    "rollback": rollback,
                 })
                 _write_last_update_state(update_state)
-                yield emit("error", f"Git pull failed: {err}")
+                yield emit("error", f"Git pull failed: {err}", rollback=rollback)
                 return
             
             if out.strip():
@@ -735,13 +831,15 @@ def _install_generator(
             )
             
             if rc != 0:
+                rollback = _restore_update_state(pre_update_commit, stash_ref)
                 update_state.update({
                     "status": "failed",
                     "finished_at": time.time(),
                     "error": f"Package install failed: {err}",
+                    "rollback": rollback,
                 })
                 _write_last_update_state(update_state)
-                yield emit("error", f"Package install failed: {err}")
+                yield emit("error", f"Package install failed: {err}", rollback=rollback)
                 return
             
             yield emit("output", "Package reinstalled successfully")
@@ -754,6 +852,7 @@ def _install_generator(
             _write_last_update_state(update_state)
             yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True)
     except Exception as e:
+        rollback = _restore_update_state(pre_update_commit, locals().get("stash_ref"))
         _write_last_update_state({
             "status": "failed",
             "method": method,
@@ -762,6 +861,7 @@ def _install_generator(
             "repo_path": str(REPO_PATH),
             "finished_at": time.time(),
             "error": str(e),
+            "rollback": rollback,
         })
         raise
     finally:
@@ -831,6 +931,70 @@ def get_update_maintenance() -> Any:
             "branch": _get_update_branch(),
             "maintenance": _build_maintenance_snapshot(),
             "last_update": _read_last_update_state(),
+        },
+    })
+
+
+@bp.route("/maintenance/cleanup", methods=["POST"])
+def cleanup_update_maintenance() -> Any:
+    """Perform conservative maintenance cleanup tasks."""
+    data = request.get_json() or {}
+    keep_stashes = max(0, min(int(data.get("keep_update_stashes", 3)), 50))
+    prune_update_stashes = bool(data.get("prune_update_stashes", False))
+    cleanup_projects = bool(data.get("cleanup_projects", False))
+
+    result: dict[str, Any] = {
+        "repo_path": str(REPO_PATH),
+        "actions": [],
+    }
+
+    if prune_update_stashes:
+        result["stash_cleanup"] = _prune_update_stashes(keep=keep_stashes)
+        result["actions"].append("prune_update_stashes")
+
+    if cleanup_projects:
+        from ..services.project_registry import get_registry
+
+        result["project_cleanup"] = get_registry().cleanup_persisted_projects()
+        result["actions"].append("cleanup_projects")
+
+    result["maintenance"] = _build_maintenance_snapshot()
+    result["last_update"] = _read_last_update_state()
+
+    return jsonify({
+        "success": True,
+        "data": result,
+    })
+
+
+@bp.route("/rollback", methods=["POST"])
+def rollback_last_update() -> Any:
+    """Roll back to the last recorded pre-update commit and re-apply stashed changes."""
+    state = _read_last_update_state() or {}
+    pre_update_commit = state.get("pre_update_commit")
+    stash_ref = state.get("stash_ref")
+
+    if not pre_update_commit:
+        return jsonify({
+            "success": False,
+            "error": "No recorded pre-update commit available for rollback",
+        }), 400
+
+    rollback = _restore_update_state(pre_update_commit, stash_ref)
+    state.update({
+        "status": "rolled_back",
+        "finished_at": time.time(),
+        "rollback": rollback,
+    })
+    _write_last_update_state(state)
+
+    return jsonify({
+        "success": True,
+        "message": "Rollback attempted",
+        "data": {
+            "pre_update_commit": pre_update_commit,
+            "stash_ref": stash_ref,
+            "rollback": rollback,
         },
     })
 
