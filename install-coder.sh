@@ -891,7 +891,9 @@ install_or_update_repo() {
   if [ -d "$INSTALL_DIR/.git" ]; then
     log "Updating existing install at $INSTALL_DIR"
     local commit_before=""
+    local origin_url=""
     commit_before="$("${SUDO_CMD[@]}" git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
+    origin_url="$("${SUDO_CMD[@]}" git -C "$INSTALL_DIR" remote get-url origin 2>/dev/null || true)"
     if [ "$DRY_RUN" -ne 1 ] && ! "${SUDO_CMD[@]}" git -C "$INSTALL_DIR" diff --quiet 2>/dev/null; then
       if [ "$ALLOW_OVERWRITE" -eq 1 ]; then
         warn "Local modifications detected in $INSTALL_DIR"
@@ -904,7 +906,12 @@ install_or_update_repo() {
       fi
     fi
     run_privileged_cmd git -C "$INSTALL_DIR" fetch --all --prune
-    run_privileged_cmd git -C "$INSTALL_DIR" checkout -B "$BRANCH" "origin/$BRANCH"
+    if [ -n "$origin_url" ] && [ -f "$origin_url" ] && [ "${origin_url##*.}" = "bundle" ] && ! git bundle list-heads "$origin_url" | grep -q "[[:space:]]refs/heads/$BRANCH\$"; then
+      warn "Bundle-Quelle enthaelt keinen expliziten Branch '$BRANCH'; aktualisiere auf FETCH_HEAD und erzeuge lokalen Branch."
+      run_privileged_cmd git -C "$INSTALL_DIR" checkout -B "$BRANCH" FETCH_HEAD
+    else
+      run_privileged_cmd git -C "$INSTALL_DIR" checkout -B "$BRANCH" "origin/$BRANCH"
+    fi
     local commit_after=""
     commit_after="$("${SUDO_CMD[@]}" git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)"
     if [ -n "$commit_before" ] && [ "$commit_before" != "$commit_after" ]; then
@@ -921,7 +928,13 @@ install_or_update_repo() {
       fi
     fi
     log "Fresh install to $INSTALL_DIR"
-    run_privileged_cmd git clone --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+    if [ -f "$REPO_URL" ] && [ "${REPO_URL##*.}" = "bundle" ] && ! git bundle list-heads "$REPO_URL" | grep -q "[[:space:]]refs/heads/$BRANCH\$"; then
+      warn "Bundle-Quelle enthaelt keinen expliziten Branch '$BRANCH'; klone HEAD und erzeuge lokalen Branch."
+      run_privileged_cmd git clone "$REPO_URL" "$INSTALL_DIR"
+      run_privileged_cmd git -C "$INSTALL_DIR" checkout -B "$BRANCH"
+    else
+      run_privileged_cmd git clone --branch "$BRANCH" "$REPO_URL" "$INSTALL_DIR"
+    fi
   fi
 
   run_privileged_cmd chmod +x "$INSTALL_DIR/coder.sh"
