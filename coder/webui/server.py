@@ -4,6 +4,7 @@ import logging
 import socket
 import sys
 import time
+import traceback
 from datetime import timedelta
 from functools import wraps
 from pathlib import Path
@@ -598,7 +599,7 @@ def _register_blueprints(app: Flask) -> None:
     if not config.ROUTES_DIR.exists():
         return
 
-    for route_file in config.ROUTES_DIR.glob("*.py"):
+    for route_file in sorted(config.ROUTES_DIR.glob("*.py")):
         if route_file.name.startswith("_"):
             continue
         try:
@@ -609,6 +610,7 @@ def _register_blueprints(app: Flask) -> None:
                 app.logger.info(f"Registered blueprint: {route_file.stem}")
         except Exception as e:
             app.logger.warning(f"Failed to register blueprint {route_file.stem}: {e}")
+            app.logger.debug(traceback.format_exc())
 
 
 def sse_stream(generator: Generator[str, None, None]) -> Response:
@@ -652,7 +654,7 @@ def main(host: str = None, port: int = None) -> None:
     WARNING: This uses Flask's development server which is NOT suitable
     for production. For production use, run with Gunicorn:
     
-        gunicorn -w 4 -b 0.0.0.0:8080 --timeout 900 "coder.webui.server:create_app()"
+        gunicorn -k gthread --threads 8 -w 4 -b 0.0.0.0:8080 --timeout 900 "coder.webui.server:create_app()"
     
     Or use the provided systemd service with a production WSGI server.
     """
@@ -684,7 +686,7 @@ def main(host: str = None, port: int = None) -> None:
         logger.warning("For production, use Gunicorn or another WSGI server.")
         logger.warning("")
         logger.warning("Example:")
-        logger.warning('  gunicorn -w 4 -b 0.0.0.0:8080 --timeout 900 \\\\')
+        logger.warning('  gunicorn -k gthread --threads 8 -w 4 -b 0.0.0.0:8080 --timeout 900 \\\\')
         logger.warning('      "coder.webui.server:create_app()"')
         logger.warning("=" * 70)
     

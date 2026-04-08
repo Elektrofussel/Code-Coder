@@ -547,20 +547,15 @@ class ProjectsView {
         }
         
         try {
-            const response = await fetch('/api/projects/clone', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, url, path })
-            });
-            
-            const result = await response.json();
+            const result = await AppState.api.cloneProject({ name, url, path, set_active: true });
             
             if (result.success) {
-                const projectId = result.data?.id;
-                if (projectId && AppState?.api?.setActiveProject) {
-                    await AppState.api.setActiveProject(projectId);
-                    this.activeProjectId = projectId;
-                }
+                const projectId = result.activeProjectId || result.data?.id || null;
+                this.activeProjectId = projectId;
+                AppState.currentProject = projectId;
+                document.dispatchEvent(new CustomEvent('projectChanged', {
+                    detail: { projectId, project: result.data || null }
+                }));
 
                 Notifications.success(`Repository cloned successfully and set as active workspace`);
                 this.hideCloneProjectModal();

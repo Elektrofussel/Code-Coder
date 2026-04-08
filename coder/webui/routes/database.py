@@ -1,11 +1,15 @@
 """Database management routes for Code-Coder WebUI."""
 
+from pathlib import Path
+
 from flask import Blueprint, jsonify
 
-from ..config import USE_DATABASE, DATABASE_URL
+from .. import config
 from ..database import migrate_from_json, get_database_status
 
 bp = Blueprint("database", __name__, url_prefix="/api/database")
+USE_DATABASE = getattr(config, "USE_DATABASE", True)
+DATABASE_URL = getattr(config, "DATABASE_URL", f"sqlite:///{Path.home() / '.coder' / 'webui' / 'coder.db'}")
 
 
 @bp.route("/status", methods=["GET"])

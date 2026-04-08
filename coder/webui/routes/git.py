@@ -17,6 +17,42 @@ from ..services.project_registry import get_registry
 bp = Blueprint("git", __name__, url_prefix="/api/git")
 
 
+def _parse_branch_output(output: str) -> tuple[list[dict[str, Any]], str]:
+    """Parse ``git for-each-ref`` output into API branch objects."""
+    branches: list[dict[str, Any]] = []
+    current_branch = ""
+
+    for line in output.strip().splitlines():
+        if not line:
+            continue
+
+        full_ref, short_name, upstream, current_marker = (line.split("\t") + ["", "", "", ""])[:4]
+        full_ref = full_ref.strip()
+        short_name = short_name.strip()
+        upstream = upstream.strip()
+        is_current = current_marker.strip() == "*"
+        is_remote = full_ref.startswith("refs/remotes/")
+
+        # Skip synthetic remote HEAD aliases like origin/HEAD -> origin/main
+        if is_remote and short_name.endswith("/HEAD"):
+            continue
+
+        branch_info = {
+            "name": short_name,
+            "current": is_current and not is_remote,
+            "remote": is_remote,
+        }
+        if upstream:
+            branch_info["upstream"] = upstream
+
+        branches.append(branch_info)
+
+        if branch_info["current"]:
+            current_branch = short_name
+
+    return branches, current_branch
+
+
 def _get_project_path(project_id: str | None = None) -> Path | None:
     """Get the filesystem path for a project.
     
@@ -411,7 +447,12 @@ def get_branches() -> Any:
     
     rc, stdout, stderr = _run_git_command(
         project_path,
-        ["branch", "-a", "--format=%(refname:short)%(HEAD)"],
+        [
+            "for-each-ref",
+            "--format=%(refname)\t%(refname:short)\t%(upstream:short)\t%(HEAD)",
+            "refs/heads",
+            "refs/remotes",
+        ],
         check=False
     )
     
@@ -421,24 +462,7 @@ def get_branches() -> Any:
             "error": stderr or "Failed to get branches",
         }), 500
     
-    branches = []
-    current_branch = ""
-    
-    for line in stdout.strip().split("\n"):
-        if not line:
-            continue
-        
-        is_current = line.endswith("*")
-        name = line[:-1] if is_current else line
-        
-        if is_current:
-            current_branch = name
-        
-        branches.append({
-            "name": name,
-            "current": is_current,
-            "remote": name.startswith("remotes/"),
-        })
+    branches, current_branch = _parse_branch_output(stdout)
     
     return jsonify({
         "success": True,

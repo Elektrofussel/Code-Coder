@@ -623,11 +623,8 @@ class UpdatesManager {
                     btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Restarting...';
                 }
                 try {
-                    const response = await fetch('/api/updates/restart', { method: 'POST' });
-                    const result = await response.json();
-                    if (!response.ok || !result.success) {
-                        throw new Error(result.error || 'Restart failed');
-                    }
+                    const result = await AppState.api.restartWebUI();
+                    if (!result.success) throw new Error(result.error || 'Restart failed');
                     Notifications.success('WebUI restart triggered successfully');
                 } catch (error) {
                     Notifications.error('Failed to restart WebUI: ' + error.message);

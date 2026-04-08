@@ -10,7 +10,7 @@ Environment=PYTHONUNBUFFERED=1
 Environment=CODER_WEBUI_HOST=0.0.0.0
 Environment=CODER_WEBUI_PORT=8080
 Environment=CODER_WEBUI_WORKERS=4
-ExecStart=/bin/bash -lc 'if /usr/bin/python3 -c "import gunicorn" >/dev/null 2>&1; then exec /usr/bin/python3 -m gunicorn --workers "${CODER_WEBUI_WORKERS:-4}" --bind "${CODER_WEBUI_HOST:-0.0.0.0}:${CODER_WEBUI_PORT:-8080}" --timeout 900 "coder.webui.server:create_app()"; else echo "coder-webui.service: gunicorn not installed, falling back to Flask development server" >&2; exec /usr/bin/python3 -c "from coder.webui.server import create_app; app = create_app(); app.run(host=\"${CODER_WEBUI_HOST:-0.0.0.0}\", port=int(\"${CODER_WEBUI_PORT:-8080}\"), debug=False, use_reloader=False)"; fi'
+ExecStart=/bin/bash -lc 'if /usr/bin/python3 -c "import gunicorn" >/dev/null 2>&1; then exec /usr/bin/python3 -m gunicorn --worker-class gthread --threads 8 --workers "${CODER_WEBUI_WORKERS:-4}" --bind "${CODER_WEBUI_HOST:-0.0.0.0}:${CODER_WEBUI_PORT:-8080}" --timeout 900 --graceful-timeout 60 --keep-alive 5 "coder.webui.server:create_app()"; else echo "coder-webui.service: gunicorn not installed, falling back to Flask development server" >&2; exec /usr/bin/python3 -c "from coder.webui.server import create_app; app = create_app(); app.run(host=\"${CODER_WEBUI_HOST:-0.0.0.0}\", port=int(\"${CODER_WEBUI_PORT:-8080}\"), debug=False, use_reloader=False)"; fi'
 Restart=always
 RestartSec=5
 StandardOutput=journal

@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime
+from pathlib import Path
 from threading import Lock
 from typing import Any
 
 from flask import Blueprint, g, jsonify, request
 
-from ..config import DATA_DIR
+from .. import config
 
 # Audit log file
+DATA_DIR = getattr(config, "DATA_DIR", Path.home() / ".coder" / "webui")
 AUDIT_LOG_FILE = DATA_DIR / "audit.log"
 AUDIT_BUFFER: list[dict] = []
 BUFFER_SIZE = 100

@@ -113,6 +113,18 @@ class APIClient {
     }
 
     /**
+     * Clone a git repository into a new project.
+     */
+    async cloneProject({ name, url, path, auth = null, set_active = true }) {
+        const body = { name, url, path, set_active };
+        if (auth) body.auth = auth;
+        return this.fetch('/projects/clone', {
+            method: 'POST',
+            body,
+        });
+    }
+
+    /**
      * Set active project
      */
     async setActiveProject(projectId) {
@@ -768,6 +780,15 @@ class APIClient {
      */
     async checkWebUIStatus() {
         return this.fetch('/updates/webui');
+    }
+
+    /**
+     * Restart the WebUI service.
+     */
+    async restartWebUI() {
+        return this.fetch('/updates/restart', {
+            method: 'POST',
+        });
     }
 }
 

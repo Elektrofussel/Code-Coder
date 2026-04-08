@@ -13,11 +13,13 @@ from flask import Blueprint, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
 from .. import config
-from ..config import CHAT_HISTORY_DIR, DATA_DIR, PROJECTS_FILE
 from ..server import upload_rate_limit
 from ..services.project_registry import get_registry
 
 bp = Blueprint("backup", __name__, url_prefix="/api/backup")
+DATA_DIR = getattr(config, "DATA_DIR", Path.home() / ".coder" / "webui")
+PROJECTS_FILE = getattr(config, "PROJECTS_FILE", DATA_DIR / "projects.json")
+CHAT_HISTORY_DIR = getattr(config, "CHAT_HISTORY_DIR", DATA_DIR / "chat_history")
 
 
 def _get_backup_dir():

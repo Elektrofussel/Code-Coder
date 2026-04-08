@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Generator
 
@@ -17,6 +18,7 @@ from flask import Blueprint, jsonify, request, Response
 from ...release import APP_VERSION, version_tuple
 from ...provider_matrix import AGENT_CATALOG
 from ...config import load_cfg
+from .. import config as webui_config
 from ..server import sse_stream
 
 bp = Blueprint("updates", __name__, url_prefix="/api/updates")
@@ -41,12 +43,27 @@ def _find_repo_root() -> Path:
 # Path to this repository
 REPO_PATH = _find_repo_root()
 INSTALL_SCRIPT = REPO_PATH / "install-coder.sh"
+UPDATE_LOCK_FILE = webui_config.DATA_DIR / "update.lock"
+
+
+def _get_update_branch() -> str:
+    """Return the currently checked out branch, defaulting to ``main``."""
+    rc, stdout, _ = _run_command(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    branch = stdout.strip() if rc == 0 else ""
+    if not branch or branch == "HEAD":
+        return "main"
+    return branch
 
 
 def _run_command(
     cmd: list[str],
     cwd: Path | None = None,
-    check: bool = False
+    check: bool = False,
+    timeout: int | None = 120,
 ) -> tuple[int, str, str]:
     """Run a shell command safely.
     
@@ -65,10 +82,13 @@ def _run_command(
             capture_output=True,
             text=True,
             check=check,
+            timeout=timeout,
         )
         return result.returncode, result.stdout, result.stderr
     except FileNotFoundError:
         return 127, "", f"Command not found: {cmd[0]}"
+    except subprocess.TimeoutExpired as e:
+        return 124, e.stdout or "", e.stderr or f"Command timed out after {timeout}s"
     except Exception as e:
         return 1, "", str(e)
 
@@ -80,16 +100,20 @@ def _get_git_remote_version() -> dict[str, Any]:
         Dictionary with version info from remote.
     """
     try:
+        update_branch = _get_update_branch()
+
         # Fetch from remote without changing local state
         _, _, _ = _run_command(
             ["git", "fetch", "--tags", "origin"],
-            cwd=REPO_PATH
+            cwd=REPO_PATH,
+            timeout=120,
         )
         
         # Get latest tag
         returncode, stdout, stderr = _run_command(
-            ["git", "describe", "--tags", "--abbrev=0", "origin/main"],
-            cwd=REPO_PATH
+            ["git", "describe", "--tags", "--abbrev=0", f"origin/{update_branch}"],
+            cwd=REPO_PATH,
+            timeout=30,
         )
         
         if returncode == 0 and stdout.strip():
@@ -97,15 +121,17 @@ def _get_git_remote_version() -> dict[str, Any]:
         else:
             # Fallback: check origin/main VERSION file
             returncode, stdout, stderr = _run_command(
-                ["git", "show", "origin/main:VERSION"],
-                cwd=REPO_PATH
+                ["git", "show", f"origin/{update_branch}:VERSION"],
+                cwd=REPO_PATH,
+                timeout=30,
             )
             remote_version = stdout.strip() if returncode == 0 else None
         
         # Check for commits behind
         _, behind_output, _ = _run_command(
-            ["git", "rev-list", "HEAD..origin/main", "--count"],
-            cwd=REPO_PATH
+            ["git", "rev-list", f"HEAD..origin/{update_branch}", "--count"],
+            cwd=REPO_PATH,
+            timeout=30,
         )
         commits_behind = 0
         try:
@@ -116,7 +142,8 @@ def _get_git_remote_version() -> dict[str, Any]:
         # Check if there are local changes
         _, status_output, _ = _run_command(
             ["git", "status", "--porcelain"],
-            cwd=REPO_PATH
+            cwd=REPO_PATH,
+            timeout=30,
         )
         has_local_changes = bool(status_output.strip())
         
@@ -372,114 +399,137 @@ def _install_generator(
     def emit(event_type: str, message: str, **kwargs):
         data = {"type": event_type, "message": message, **kwargs}
         return json.dumps(data)
-    
-    yield emit("status", "Starting update process...")
-    
-    # Check local changes
-    _, status_output, _ = _run_command(
-        ["git", "status", "--porcelain"],
-        cwd=REPO_PATH
-    )
-    has_local_changes = bool(status_output.strip())
-    
-    if has_local_changes and not force:
-        yield emit("error", 
-                   "Local changes detected. Use force=true to override.",
-                   requires_force=True)
+
+    UPDATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if UPDATE_LOCK_FILE.exists():
+        yield emit("error", "Another update is already in progress.")
         return
+    UPDATE_LOCK_FILE.write_text(json.dumps({"pid": os.getpid(), "started_at": time.time()}))
     
-    # Determine installation method
-    if method == "auto":
-        if INSTALL_SCRIPT.exists():
-            method = "script"
+    try:
+        yield emit("status", "Starting update process...")
+        update_branch = _get_update_branch()
+        
+        # Check local changes
+        _, status_output, _ = _run_command(
+            ["git", "status", "--porcelain"],
+            cwd=REPO_PATH,
+            timeout=30,
+        )
+        has_local_changes = bool(status_output.strip())
+        
+        if has_local_changes and not force:
+            yield emit("error", 
+                       "Local changes detected. Use force=true to override.",
+                       requires_force=True)
+            return
+        
+        # Determine installation method
+        if method == "auto":
+            if INSTALL_SCRIPT.exists():
+                method = "script"
+            else:
+                method = "git"
+        
+        yield emit("status", f"Using {method} update method on branch {update_branch}...")
+        
+        if method == "script":
+            # Run install script in a narrow mode to avoid unrelated mutations.
+            yield emit("progress", "Running install script...", percent=10)
+            
+            env_vars = {"NON_INTERACTIVE": "1", "CODER_BRANCH": update_branch}
+            
+            try:
+                process = subprocess.Popen(
+                    [
+                        "bash",
+                        str(INSTALL_SCRIPT),
+                        "--non-interactive",
+                        "--code-coder-only",
+                        "--skip-system-deps",
+                    ],
+                    cwd=str(REPO_PATH),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    env={**os.environ, **env_vars},
+                )
+                
+                try:
+                    for line in process.stdout:
+                        line = line.strip()
+                        if line:
+                            yield emit("output", line)
+                    
+                    process.wait(timeout=900)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    yield emit("error", "Installation timed out after 15 minutes")
+                    return
+                
+                if process.returncode == 0:
+                    yield emit("success", "Update completed successfully. Restart the WebUI to apply changes.", 
+                              percent=100, needs_restart=True)
+                else:
+                    yield emit("error", f"Update failed with code {process.returncode}")
+                    
+            except Exception as e:
+                yield emit("error", f"Failed to run install script: {str(e)}")
+                
         else:
-            method = "git"
-    
-    yield emit("status", f"Using {method} update method...")
-    
-    if method == "script":
-        # Run install script
-        yield emit("progress", "Running install script...", percent=10)
-        
-        # Use non-interactive mode
-        env_vars = {"NON_INTERACTIVE": "1", "CODER_BRANCH": "main"}
-        
-        try:
-            process = subprocess.Popen(
-                ["bash", str(INSTALL_SCRIPT), "--non-interactive"],
-                cwd=str(REPO_PATH),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env={**os.environ, **env_vars},
+            yield emit("progress", "Fetching from remote...", percent=20)
+            rc, out, err = _run_command(
+                ["git", "fetch", "--tags", "origin"],
+                cwd=REPO_PATH,
+                timeout=120,
+            )
+            if rc != 0:
+                yield emit("error", f"Git fetch failed: {err}")
+                return
+            
+            # Stash local changes if any
+            if has_local_changes:
+                yield emit("progress", "Stashing local changes...", percent=30)
+                rc, _, err = _run_command(
+                    ["git", "stash", "push", "--include-untracked", "-m", f"webui-update-{int(time.time())}"],
+                    cwd=REPO_PATH,
+                    timeout=120,
+                )
+                if rc != 0:
+                    yield emit("error", f"Failed to stash changes: {err}")
+                    return
+            
+            yield emit("progress", "Pulling updates...", percent=50)
+            rc, out, err = _run_command(
+                ["git", "pull", "--ff-only", "origin", update_branch],
+                cwd=REPO_PATH,
+                timeout=300,
             )
             
-            output_lines = []
-            try:
-                for line in process.stdout:
-                    line = line.strip()
-                    output_lines.append(line)
-                    yield emit("output", line)
-                
-                process.wait(timeout=600)  # 10 minute timeout
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-                yield emit("error", "Installation timed out after 10 minutes")
-                return
-            
-            if process.returncode == 0:
-                yield emit("success", "Update completed successfully!", 
-                          percent=100, needs_restart=True)
-            else:
-                yield emit("error", f"Update failed with code {process.returncode}")
-                
-        except Exception as e:
-            yield emit("error", f"Failed to run install script: {str(e)}")
-            
-    else:
-        # Git-based update
-        yield emit("progress", "Fetching from remote...", percent=20)
-        
-        # Stash local changes if any
-        if has_local_changes:
-            yield emit("progress", "Stashing local changes...", percent=30)
-            rc, _, err = _run_command(["git", "stash"], cwd=REPO_PATH)
             if rc != 0:
-                yield emit("error", f"Failed to stash changes: {err}")
+                yield emit("error", f"Git pull failed: {err}")
                 return
-        
-        # Pull updates
-        yield emit("progress", "Pulling updates...", percent=50)
-        rc, out, err = _run_command(
-            ["git", "pull", "origin", "main"],
-            cwd=REPO_PATH
-        )
-        
-        if rc != 0:
-            yield emit("error", f"Git pull failed: {err}")
-            return
-        
-        yield emit("output", out)
-        
-        # Reinstall package
-        yield emit("progress", "Reinstalling package...", percent=75)
-        rc, out, err = _run_command(
-            ["pip", "install", "-e", "."],
-            cwd=REPO_PATH
-        )
-        
-        if rc != 0:
-            yield emit("error", f"Package install failed: {err}")
-            return
-        
-        yield emit("output", "Package reinstalled successfully")
-        
-        # Do not restart the current service from inside the streaming request.
-        # Under Gunicorn/systemd this can terminate the worker before the SSE
-        # stream finishes and leave the UI waiting indefinitely.
-        yield emit("progress", "Update files installed. WebUI restart required to apply changes.", percent=95)
-        yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True)
+            
+            if out.strip():
+                yield emit("output", out.strip())
+            
+            yield emit("progress", "Reinstalling package...", percent=75)
+            rc, out, err = _run_command(
+                ["python3", "-m", "pip", "install", "-e", "."],
+                cwd=REPO_PATH,
+                timeout=900,
+            )
+            
+            if rc != 0:
+                yield emit("error", f"Package install failed: {err}")
+                return
+            
+            yield emit("output", "Package reinstalled successfully")
+            yield emit("progress", "Update files installed. WebUI restart required to apply changes.", percent=95)
+            yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True)
+    finally:
+        UPDATE_LOCK_FILE.unlink(missing_ok=True)
 
 
 @bp.route("/restart", methods=["POST"])

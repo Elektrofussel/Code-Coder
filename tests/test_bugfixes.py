@@ -333,6 +333,42 @@ class TestWebuiRegressionFixes:
         assert payload["latest_api_version"] == API_VERSION
         assert payload["latest_app_version"] == __version__
 
+    def test_git_branch_parser_handles_remote_refs_cleanly(self):
+        """Remote branches should be parsed without stray spaces or false locals."""
+        from coder.webui.routes.git import _parse_branch_output
+
+        output = "\n".join([
+            "refs/heads/main\tmain\torigin/main\t*",
+            "refs/heads/feature\tfeature\torigin/feature\t ",
+            "refs/remotes/origin/main\torigin/main\t\t ",
+            "refs/remotes/origin/feature\torigin/feature\t\t ",
+            "refs/remotes/origin/HEAD\torigin/HEAD\t\t ",
+        ])
+
+        branches, current = _parse_branch_output(output)
+
+        assert current == "main"
+        assert [b["name"] for b in branches] == ["main", "feature", "origin/main", "origin/feature"]
+        assert branches[0]["current"] is True
+        assert branches[0]["remote"] is False
+        assert branches[2]["remote"] is True
+
+    def test_update_lock_prevents_parallel_updates(self):
+        """Concurrent update attempts should fail fast while a lock exists."""
+        import json
+        from coder.webui.routes import updates
+
+        updates.UPDATE_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        updates.UPDATE_LOCK_FILE.write_text(json.dumps({"pid": 1}))
+        try:
+            events = list(updates._install_generator(method="git", force=False))
+            assert events
+            payload = json.loads(events[0])
+            assert payload["type"] == "error"
+            assert "already in progress" in payload["message"]
+        finally:
+            updates.UPDATE_LOCK_FILE.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     import pytest
