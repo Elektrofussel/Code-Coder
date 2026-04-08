@@ -1044,7 +1044,7 @@ install_webui_dependencies() {
   log "Installing WebUI dependencies..."
 
   # Install pip packages for WebUI
-  local webui_packages=("flask>=2.3" "flask-cors>=4.0" "watchdog>=3.0")
+  local webui_packages=("flask>=2.3" "flask-cors>=4.0" "watchdog>=3.0" "SQLAlchemy>=2.0")
 
   if ! "${SUDO_CMD[@]}" python3 -m pip install --break-system-packages "${webui_packages[@]}" 2>/dev/null; then
     warn "Some WebUI dependencies may have failed to install"
@@ -1574,7 +1574,15 @@ install_python_package() {
     return 0
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY-RUN: pip install -e $INSTALL_DIR"
+    if [ "$INSTALL_WEBUI" -eq 1 ]; then
+      log "DRY-RUN: pip install --break-system-packages -e $INSTALL_DIR[scripts,webui]"
+      log "DRY-RUN: pip install --break-system-packages flask>=2.3 flask-cors>=4.0 watchdog>=3.0 SQLAlchemy>=2.0"
+      if [ "$INSTALL_WEBUI_SERVICE" -eq 1 ]; then
+        log "DRY-RUN: install coder-webui.service from $INSTALL_DIR/coder/webui/systemd/coder-webui.service"
+      fi
+    else
+      log "DRY-RUN: pip install -e $INSTALL_DIR"
+    fi
     return 0
   fi
   

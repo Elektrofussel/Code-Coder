@@ -123,6 +123,15 @@ class InstallerScriptTest(TestCase):
         self.assertIn("DRY-RUN: verify claude via claude --help", stdout)
         self.assertIn("DRY-RUN: verify codex via codex --version", stdout)
 
+    def test_dry_run_webui_plan_includes_database_runtime_dependencies(self) -> None:
+        result, _ = self._run_installer("--non-interactive", "--dry-run", "--with-webui")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn(
+            "DRY-RUN: pip install --break-system-packages flask>=2.3 flask-cors>=4.0 watchdog>=3.0 SQLAlchemy>=2.0",
+            result.stdout,
+        )
+
     def test_dry_run_supports_dnf_package_manager(self) -> None:
         result, _ = self._run_installer(
             "--non-interactive",

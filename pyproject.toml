@@ -25,6 +25,7 @@ webui = [
     "flask-cors>=4.0",
     "watchdog>=3.0",
     "gunicorn>=21.2",
+    "SQLAlchemy>=2.0",
 ]
 browser = [
     "playwright>=1.46",
