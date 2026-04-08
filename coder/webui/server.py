@@ -76,6 +76,23 @@ _cache = {}
 _cache_ttl = {}
 
 
+class APIVersionPrefixMiddleware:
+    """Rewrite /api/v1/* requests to /api/* before Flask routing."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def __call__(self, environ, start_response):
+        path = environ.get("PATH_INFO", "")
+        if path == "/api/v1":
+            environ["HTTP_X_ORIGINAL_PATH_INFO"] = path
+            environ["PATH_INFO"] = "/api"
+        elif path.startswith("/api/v1/"):
+            environ["HTTP_X_ORIGINAL_PATH_INFO"] = path
+            environ["PATH_INFO"] = "/api" + path[len("/api/v1"):]
+        return self.app(environ, start_response)
+
+
 def _is_public_api_path(path: str) -> bool:
     """Return True for API routes that must stay publicly accessible."""
     public_suffixes = {"/health", "/version", "/changelog"}
@@ -98,6 +115,9 @@ def cached(timeout=60):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
+            if not config.ENABLE_IN_MEMORY_CACHE:
+                return f(*args, **kwargs)
+
             # Build cache key from endpoint path and query parameters
             cache_key = f"{request.path}:{str(request.args.to_dict())}"
             now = time.time()
@@ -246,6 +266,7 @@ def create_app() -> Flask:
     )
     app.secret_key = config.SECRET_KEY
     app.config["MAX_CONTENT_LENGTH"] = config.MAX_UPLOAD_SIZE
+    app.wsgi_app = APIVersionPrefixMiddleware(app.wsgi_app)
 
     # Initialize database if enabled
     if config.USE_DATABASE:
@@ -269,6 +290,17 @@ def create_app() -> Flask:
         handlers=[logging.StreamHandler(sys.stdout)],
     )
     app.logger.setLevel(getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
+    if config.WEBUI_WORKERS > 1 and config.ENABLE_IN_MEMORY_CACHE:
+        app.logger.warning(
+            "In-memory response cache is enabled with %s workers. Cache entries are "
+            "only process-local and may be inconsistent across workers.",
+            config.WEBUI_WORKERS,
+        )
+    elif config.WEBUI_WORKERS > 1:
+        app.logger.info(
+            "In-memory response cache disabled because %s workers are configured.",
+            config.WEBUI_WORKERS,
+        )
 
     # API Key authentication middleware
     @app.before_request
@@ -531,8 +563,11 @@ def create_app() -> Flask:
     @app.after_request
     def add_version_header(response):
         """Add API version header to all responses."""
-        if request.path.startswith('/api/'):
+        original_path = request.environ.get("HTTP_X_ORIGINAL_PATH_INFO", request.path)
+        if original_path.startswith('/api/'):
             response.headers['X-API-Version'] = '1.0'
+            if original_path.startswith("/api/v1"):
+                response.headers["X-API-Version-Path"] = "v1"
         return response
 
     # Add cache headers for static files
@@ -543,55 +578,7 @@ def create_app() -> Flask:
             response.headers['Cache-Control'] = 'public, max-age=3600'
         return response
 
-    # Register API v1 routes (duplicate all /api/* routes as /api/v1/*)
-    _register_api_v1_routes(app)
-
     return app
-
-
-def _register_api_v1_routes(app: Flask) -> None:
-    """Register v1 API routes by copying all /api/* routes to /api/v1/*.
-    
-    This ensures backward compatibility - clients can use either:
-    - /api/projects (legacy/current)
-    - /api/v1/projects (explicitly versioned)
-    """
-    import flask
-    
-    # Get all existing /api/* routes (excluding /api/v1/* to avoid recursion)
-    api_routes = []
-    for rule in app.url_map.iter_rules():
-        if rule.rule.startswith('/api/') and not rule.rule.startswith('/api/v1/'):
-            api_routes.append(rule)
-    
-    # Create v1 versions of each route
-    for rule in api_routes:
-        # Build v1 route path
-        v1_path = '/api/v1' + rule.rule[4:]  # /api/xxx -> /api/v1/xxx
-        
-        # Get the view function for this route
-        endpoint = rule.endpoint
-        if endpoint not in app.view_functions:
-            continue
-        
-        view_func = app.view_functions[endpoint]
-        methods = list(rule.methods - {'OPTIONS', 'HEAD'})
-        
-        # Create a wrapper that calls the original view function
-        def make_wrapper(func):
-            @wraps(func)
-            def wrapper(*args, **kwargs):
-                return func(*args, **kwargs)
-            return wrapper
-        
-        # Register the v1 route
-        try:
-            app.route(v1_path, methods=methods, endpoint=f"v1_{endpoint}")(make_wrapper(view_func))
-            app.logger.debug(f"Registered v1 route: {v1_path}")
-        except Exception as e:
-            app.logger.warning(f"Failed to register v1 route {v1_path}: {e}")
-    
-    app.logger.info(f"API v1 routes registered: {len(api_routes)} routes")
 
 
 def _register_blueprints(app: Flask) -> None:
@@ -654,7 +641,7 @@ def main(host: str = None, port: int = None) -> None:
     WARNING: This uses Flask's development server which is NOT suitable
     for production. For production use, run with Gunicorn:
     
-        gunicorn -k gthread --threads 8 -w 4 -b 0.0.0.0:8080 --timeout 900 "coder.webui.server:create_app()"
+        gunicorn -k gthread --threads 8 -w 1 -b 0.0.0.0:8080 --timeout 900 "coder.webui.server:create_app()"
     
     Or use the provided systemd service with a production WSGI server.
     """
@@ -686,7 +673,7 @@ def main(host: str = None, port: int = None) -> None:
         logger.warning("For production, use Gunicorn or another WSGI server.")
         logger.warning("")
         logger.warning("Example:")
-        logger.warning('  gunicorn -k gthread --threads 8 -w 4 -b 0.0.0.0:8080 --timeout 900 \\\\')
+        logger.warning('  gunicorn -k gthread --threads 8 -w 1 -b 0.0.0.0:8080 --timeout 900 \\\\')
         logger.warning('      "coder.webui.server:create_app()"')
         logger.warning("=" * 70)
     

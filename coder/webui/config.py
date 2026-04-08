@@ -54,6 +54,10 @@ SSE_KEEPALIVE_INTERVAL = int(os.getenv("CODER_WEBUI_SSE_KEEPALIVE", "30"))
 # For production, use Gunicorn with --timeout option.
 REQUEST_TIMEOUT = int(os.getenv("CODER_REQUEST_TIMEOUT", "30"))
 
+# Worker/process configuration. This is primarily used to detect whether
+# in-memory caches are safe to use consistently.
+WEBUI_WORKERS = int(os.getenv("CODER_WEBUI_WORKERS", "1"))
+
 # API Authentication
 API_KEY = os.environ.get("CODER_API_KEY", "")
 # If empty, API is open (development mode)
@@ -65,3 +69,10 @@ MAX_UPLOAD_SIZE = int(os.getenv("CODER_MAX_UPLOAD_SIZE", "104857600"))  # 100MB 
 # Database configuration
 DATABASE_URL = os.getenv("CODER_DATABASE_URL", f"sqlite:///{DATA_DIR / 'coder.db'}")
 USE_DATABASE = os.getenv("CODER_USE_DATABASE", "true").lower() == "true"
+
+# In-memory response caching is only process-local. It is disabled automatically
+# when multiple workers are configured unless explicitly forced on.
+_cache_default = "false" if WEBUI_WORKERS > 1 else "true"
+ENABLE_IN_MEMORY_CACHE = (
+    os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_CACHE", _cache_default).lower() == "true"
+)

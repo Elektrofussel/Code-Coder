@@ -183,8 +183,53 @@ class TestWebuiRegressionFixes:
             for path in ("/api/v1/health", "/api/v1/version", "/api/v1/changelog"):
                 response = client.get(path)
                 assert response.status_code == 200, path
+                assert response.headers["X-API-Version-Path"] == "v1"
         finally:
             config.API_KEY = original_api_key
+
+    def test_v1_prefix_middleware_handles_non_public_routes(self):
+        """Versioned API requests should route without duplicate Flask rules."""
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+
+        response = client.get("/api/v1/projects")
+        assert response.status_code == 200
+        assert response.headers["X-API-Version-Path"] == "v1"
+
+    def test_in_memory_cache_disables_with_multiple_workers(self):
+        """Response caching should be bypassed when multiple workers are configured."""
+        from coder.webui import config
+        from coder.webui.server import cached, clear_cache, create_app
+
+        original_workers = config.WEBUI_WORKERS
+        original_cache_setting = config.ENABLE_IN_MEMORY_CACHE
+        try:
+            config.WEBUI_WORKERS = 4
+            config.ENABLE_IN_MEMORY_CACHE = False
+            clear_cache()
+
+            app = create_app()
+            calls = {"count": 0}
+
+            @app.route("/api/test-cache")
+            @cached(timeout=60)
+            def cache_probe():
+                calls["count"] += 1
+                return {"count": calls["count"]}
+
+            client = app.test_client()
+            first = client.get("/api/test-cache")
+            second = client.get("/api/test-cache")
+
+            assert first.status_code == 200
+            assert second.status_code == 200
+            assert calls["count"] == 2
+        finally:
+            config.WEBUI_WORKERS = original_workers
+            config.ENABLE_IN_MEMORY_CACHE = original_cache_setting
+            clear_cache()
 
     def test_audit_logs_include_sensitive_get_requests(self):
         """Sensitive GET endpoints should be written to the audit log."""
