@@ -24,9 +24,21 @@ bp = Blueprint("agents", __name__, url_prefix="/api/agents")
 
 
 # In-memory cache for health check results
-# Structure: {agent_name: {"result": dict, "timestamp": float}}
+# Structure: {f"{agent_name}:{cmd}": {"result": dict, "timestamp": float}}
 _health_check_cache: dict[str, dict] = {}
 _HEALTH_CACHE_TTL_SECONDS = 60
+
+
+def _health_cache_key(agent_name: str, cmd: str) -> str:
+    """Build a stable cache key for an agent command combination."""
+    return f"{agent_name}:{cmd}"
+
+
+def _invalidate_health_cache(agent_name: str) -> None:
+    """Drop all cached health entries for an agent after config changes."""
+    stale_keys = [key for key in _health_check_cache if key.startswith(f"{agent_name}:")]
+    for key in stale_keys:
+        _health_check_cache.pop(key, None)
 
 
 def _get_cached_health(agent_name: str, cmd: str) -> dict:
@@ -40,7 +52,8 @@ def _get_cached_health(agent_name: str, cmd: str) -> dict:
         Dictionary with health status including cached_at timestamp
     """
     now = time.time()
-    cached = _health_check_cache.get(agent_name)
+    cache_key = _health_cache_key(agent_name, cmd)
+    cached = _health_check_cache.get(cache_key)
     
     if cached and (now - cached["timestamp"]) < _HEALTH_CACHE_TTL_SECONDS:
         # Return cached result with cached_at timestamp
@@ -55,7 +68,7 @@ def _get_cached_health(agent_name: str, cmd: str) -> dict:
     health["checked_at"] = now
     
     # Cache the result
-    _health_check_cache[agent_name] = {
+    _health_check_cache[cache_key] = {
         "result": health.copy(),
         "timestamp": now
     }
@@ -368,6 +381,7 @@ def add_agent() -> Any:
     # Save to config
     cfg['agents'][name] = agent_config
     save_cfg(cfg)
+    _invalidate_health_cache(name)
     
     agent_info = _get_agent_config_with_defaults(name, agent_config)
     agent_info["configured"] = True
@@ -459,6 +473,7 @@ def update_agent(name: str) -> Any:
     # Save to config
     cfg['agents'][name] = agent_config
     save_cfg(cfg)
+    _invalidate_health_cache(name)
     
     agent_info = _get_agent_config_with_defaults(name, agent_config)
     agent_info["configured"] = True
@@ -492,6 +507,7 @@ def delete_agent(name: str) -> Any:
     # Remove from config
     del cfg['agents'][name]
     save_cfg(cfg)
+    _invalidate_health_cache(name)
     
     return jsonify({
         "success": True,
@@ -709,7 +725,7 @@ def get_agent_health(name: str) -> Any:
     health["checked_at"] = now
     
     # Update cache with fresh result
-    _health_check_cache[name] = {
+    _health_check_cache[_health_cache_key(name, cmd)] = {
         "result": health.copy(),
         "timestamp": now
     }

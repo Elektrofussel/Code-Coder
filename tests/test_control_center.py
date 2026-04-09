@@ -1291,6 +1291,24 @@ class TestSystemMode(unittest.TestCase):
         self.assertFalse(status["restrictions"]["agent_execution"])
         self.assertFalse(status["restrictions"]["configuration"])
 
+    def test_setup_status_counts_only_configured_providers(self):
+        from coder.control_center.setup import get_setup_status, run_setup_wizard
+
+        run_setup_wizard(
+            interactive=False,
+            provider_id="openai",
+            subscription_name="default",
+            agent_name="boss",
+            agent_role="boss",
+            strict=False,
+        )
+
+        status = get_setup_status()
+        self.assertTrue(status["initialized"])
+        self.assertEqual(status["providers"], 1)
+        self.assertEqual(status["subscriptions"], 1)
+        self.assertEqual(status["agents"], 1)
+
     def test_agent_execution_allowed_in_degraded(self):
         from coder.control_center.setup import (
             is_agent_execution_allowed,

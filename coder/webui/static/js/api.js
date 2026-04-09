@@ -6,6 +6,7 @@
 class APIClient {
     constructor(baseUrl = '/api') {
         this.baseUrl = baseUrl;
+        this.timeoutMs = 30000;
         this.defaultOptions = {
             headers: {
                 'Content-Type': 'application/json',
@@ -21,14 +22,27 @@ class APIClient {
         return `${this.baseUrl}${cleanEndpoint}`;
     }
 
+    setBaseUrl(baseUrl = '/api') {
+        this.baseUrl = baseUrl || '/api';
+    }
+
+    setTimeout(timeoutMs = 30000) {
+        const parsed = Number.parseInt(timeoutMs, 10);
+        this.timeoutMs = Number.isFinite(parsed) && parsed > 0 ? parsed : 30000;
+    }
+
     /**
      * Generic fetch wrapper with error handling
      */
     async fetch(endpoint, options = {}) {
         const url = this.buildUrl(endpoint);
+        const controller = new AbortController();
+        const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : this.timeoutMs;
+        const timeoutHandle = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
         const fetchOptions = {
             ...this.defaultOptions,
             ...options,
+            signal: options.signal || controller.signal,
             headers: {
                 ...this.defaultOptions.headers,
                 ...options.headers,
@@ -58,10 +72,17 @@ class APIClient {
 
             return await response.json();
         } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new APIError(`Request timed out after ${timeoutMs}ms`, 0);
+            }
             if (error instanceof APIError) {
                 throw error;
             }
             throw new APIError(error.message || 'Network error', 0);
+        } finally {
+            if (timeoutHandle) {
+                clearTimeout(timeoutHandle);
+            }
         }
     }
 
@@ -152,6 +173,13 @@ class APIClient {
     }
 
     /**
+     * Get the agent catalog.
+     */
+    async getAgentsCatalog() {
+        return this.fetch('/agents/catalog');
+    }
+
+    /**
      * Get a specific agent
      */
     async getAgent(agentId) {
@@ -216,6 +244,34 @@ class APIClient {
      */
     async getAgentLogs(agentId, lines = 100) {
         return this.fetch(`/agents/${agentId}/logs?lines=${lines}`);
+    }
+
+    /**
+     * Test a configured agent.
+     */
+    async testAgent(agentName) {
+        return this.fetch(`/agents/${agentName}/test`, {
+            method: 'POST',
+        });
+    }
+
+    /**
+     * Create or update an agent configuration.
+     */
+    async saveAgent(body) {
+        return this.fetch('/agents', {
+            method: 'POST',
+            body,
+        });
+    }
+
+    /**
+     * Delete an agent configuration.
+     */
+    async deleteAgent(agentName) {
+        return this.fetch(`/agents/${agentName}`, {
+            method: 'DELETE',
+        });
     }
 
     // ============================================
@@ -706,6 +762,27 @@ class APIClient {
         return this.fetch('/settings');
     }
 
+    // ============================================
+    // Roles API
+    // ============================================
+
+    /**
+     * Get all roles and their assignments.
+     */
+    async getRoles() {
+        return this.fetch('/roles');
+    }
+
+    /**
+     * Assign or unassign an agent for a role.
+     */
+    async assignRole(role, agent = '') {
+        return this.fetch(`/roles/${role}`, {
+            method: 'PUT',
+            body: { agent },
+        });
+    }
+
     /**
      * Get specific setting
      */
@@ -828,6 +905,41 @@ class APIClient {
      */
     async getSystemStats() {
         return this.fetch('/system/stats');
+    }
+
+    /**
+     * Get dashboard overview data.
+     */
+    async getDashboard() {
+        return this.fetch('/dashboard');
+    }
+
+    /**
+     * Get dashboard metrics.
+     */
+    async getDashboardMetrics() {
+        return this.fetch('/dashboard/metrics');
+    }
+
+    /**
+     * Get system information.
+     */
+    async getSystemInfo() {
+        return this.fetch('/system/info');
+    }
+
+    /**
+     * Get current system configuration.
+     */
+    async getSystemConfig() {
+        return this.fetch('/system/config');
+    }
+
+    /**
+     * Get recent system logs as JSON.
+     */
+    async getSystemLogs(lines = 50) {
+        return this.fetch(`/system/logs/json?lines=${lines}`);
     }
 
     /**

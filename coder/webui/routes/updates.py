@@ -46,6 +46,9 @@ INSTALL_SCRIPT = REPO_PATH / "install-coder.sh"
 UPDATE_LOCK_FILE = webui_config.DATA_DIR / "update.lock"
 LAST_UPDATE_FILE = webui_config.DATA_DIR / "last_update.json"
 UPDATE_LOCK_MAX_AGE_SECONDS = 1800
+IGNORED_LOCAL_CHANGE_PATHS = {
+    ".webui_installed",
+}
 
 
 def _get_update_branch() -> str:
@@ -155,6 +158,30 @@ def _get_recent_stashes(limit: int = 5) -> list[dict[str, str]]:
             "message": message.strip(),
         })
     return stashes
+
+
+def _has_meaningful_local_changes() -> bool:
+    """Return whether the checkout has meaningful local git changes.
+
+    Installer/runtime marker files inside the repo should not make the WebUI
+    appear dirty or block updates on an otherwise clean host.
+    """
+    _, status_output, _ = _run_command(
+        ["git", "status", "--porcelain"],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    for raw_line in status_output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        path = line[3:] if len(line) > 3 else line
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        if path in IGNORED_LOCAL_CHANGE_PATHS:
+            continue
+        return True
+    return False
 
 
 def _get_projects_file_summary() -> dict[str, Any]:
@@ -368,12 +395,7 @@ def _get_git_remote_version() -> dict[str, Any]:
             pass
         
         # Check if there are local changes
-        _, status_output, _ = _run_command(
-            ["git", "status", "--porcelain"],
-            cwd=REPO_PATH,
-            timeout=30,
-        )
-        has_local_changes = bool(status_output.strip())
+        has_local_changes = _has_meaningful_local_changes()
         
         return {
             "remote_version": remote_version or "unknown",
@@ -662,12 +684,7 @@ def _install_generator(
         _write_last_update_state(update_state)
         
         # Check local changes
-        _, status_output, _ = _run_command(
-            ["git", "status", "--porcelain"],
-            cwd=REPO_PATH,
-            timeout=30,
-        )
-        has_local_changes = bool(status_output.strip())
+        has_local_changes = _has_meaningful_local_changes()
         
         if has_local_changes and not force:
             update_state.update({

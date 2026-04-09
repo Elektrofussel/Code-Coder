@@ -86,17 +86,35 @@ class OrchestratorManager {
      * Set the current project
      */
     setProject(projectId) {
+        const previousProject = this.currentProject;
+        if (previousProject && previousProject !== projectId) {
+            this.stopLogStreaming();
+        }
         this.currentProject = projectId;
         
         // Update project display
         const projectDisplay = document.getElementById('orch-current-project');
-        if (projectDisplay && projectId) {
-            const project = window.AppState?.projects?.find(p => p.id === projectId);
-            projectDisplay.textContent = project ? project.name : 'No project selected';
+        if (projectDisplay) {
+            if (projectId) {
+                const project = window.AppState?.projects?.find(p => p.id === projectId);
+                projectDisplay.textContent = project ? project.name : 'Unknown project';
+            } else {
+                projectDisplay.textContent = 'No project selected';
+            }
         }
 
         // Clear logs for new project
         this.clearLogs();
+        if (!projectId) {
+            this.updateStatus({
+                status: 'idle',
+                duration: null,
+                projectId: null,
+                isRunning: false,
+                errorMessage: null,
+            });
+            return;
+        }
         
         // Check status for this project
         this.checkStatus();
@@ -126,14 +144,16 @@ class OrchestratorManager {
      * Check orchestrator status
      */
     async checkStatus() {
+        if (
+            window.AppState?.currentView !== 'orchestrator' &&
+            !this.isActiveStatus(this.status) &&
+            this.status !== 'paused'
+        ) {
+            return;
+        }
+
         try {
-            const params = new URLSearchParams();
-            if (this.currentProject) {
-                params.append('project', this.currentProject);
-            }
-            
-            const response = await fetch(`/api/orchestrator/status?${params.toString()}`);
-            const result = await response.json();
+            const result = await AppState.api.getOrchestratorStatus(this.currentProject);
 
             if (result.success && result.data) {
                 this.updateStatus(result.data);
@@ -242,15 +262,7 @@ class OrchestratorManager {
         }
 
         try {
-            const response = await fetch(`/api/orchestrator/run?project=${this.currentProject}`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({}),
-            });
-
-            const result = await response.json();
+            const result = await AppState.api.startOrchestrator(this.currentProject, []);
 
             if (result.success) {
                 Notifications?.success('Orchestrator started');
@@ -261,7 +273,7 @@ class OrchestratorManager {
             }
         } catch (error) {
             console.error('Failed to start orchestrator:', error);
-            Notifications?.error('Failed to start orchestrator');
+            Notifications?.error(error.message || 'Failed to start orchestrator');
         }
     }
 
@@ -272,11 +284,7 @@ class OrchestratorManager {
         if (!this.currentProject) return;
 
         try {
-            const response = await fetch(`/api/orchestrator/pause?project=${this.currentProject}`, {
-                method: 'POST',
-            });
-
-            const result = await response.json();
+            const result = await AppState.api.pauseOrchestrator(this.currentProject);
 
             if (result.success) {
                 Notifications?.info('Pause requested');
@@ -286,7 +294,7 @@ class OrchestratorManager {
             }
         } catch (error) {
             console.error('Failed to pause orchestrator:', error);
-            Notifications?.error('Failed to pause orchestrator');
+            Notifications?.error(error.message || 'Failed to pause orchestrator');
         }
     }
 
@@ -297,11 +305,7 @@ class OrchestratorManager {
         if (!this.currentProject) return;
 
         try {
-            const response = await fetch(`/api/orchestrator/resume?project=${this.currentProject}`, {
-                method: 'POST',
-            });
-
-            const result = await response.json();
+            const result = await AppState.api.resumeOrchestrator(this.currentProject);
 
             if (result.success) {
                 Notifications?.success('Orchestrator resumed');
@@ -311,7 +315,7 @@ class OrchestratorManager {
             }
         } catch (error) {
             console.error('Failed to resume orchestrator:', error);
-            Notifications?.error('Failed to resume orchestrator');
+            Notifications?.error(error.message || 'Failed to resume orchestrator');
         }
     }
 
@@ -322,14 +326,7 @@ class OrchestratorManager {
         if (!this.currentProject) return;
 
         try {
-            const params = new URLSearchParams({ project: this.currentProject });
-            if (force) params.append('force', 'true');
-
-            const response = await fetch(`/api/orchestrator/stop?${params.toString()}`, {
-                method: 'POST',
-            });
-
-            const result = await response.json();
+            const result = await AppState.api.stopOrchestrator(this.currentProject, force);
 
             if (result.success) {
                 Notifications?.info('Stop requested');
@@ -339,7 +336,7 @@ class OrchestratorManager {
             }
         } catch (error) {
             console.error('Failed to stop orchestrator:', error);
-            Notifications?.error('Failed to stop orchestrator');
+            Notifications?.error(error.message || 'Failed to stop orchestrator');
         }
     }
 

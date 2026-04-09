@@ -157,8 +157,7 @@ class UpdatesManager {
         }
 
         try {
-            const response = await fetch('/api/updates/agents');
-            const result = await response.json();
+            const result = await AppState.api.checkAgentUpdates();
 
             if (result.success) {
                 this.agentStatus = result.data;
@@ -177,8 +176,7 @@ class UpdatesManager {
      */
     async checkWebUIStatus() {
         try {
-            const response = await fetch('/api/updates/webui');
-            const result = await response.json();
+            const result = await AppState.api.checkWebUIStatus();
 
             if (result.success) {
                 this.webuiStatus = result.data;
@@ -622,42 +620,68 @@ class UpdatesManager {
         }
 
         try {
-            const response = await fetch('/api/updates/install', {
+            const response = await fetch(AppState.api.buildUrl('/updates/install'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ method: 'auto', force }),
             });
-
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let output = '';
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                const chunk = decoder.decode(value);
-                const lines = chunk.split('\n');
-
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const data = line.slice(6).trim();
-                        if (data === '[DONE]') continue;
-
-                        try {
-                            const event = JSON.parse(data);
-                            this.handleInstallEvent(event);
-                        } catch (e) {
-                            // Ignore parse errors for non-JSON lines
-                        }
-                    }
-                }
-            }
+            await this.processInstallStreamResponse(response, 'Installation failed');
         } catch (error) {
             console.error('Install failed:', error);
             this.showInstallError('Installation failed: ' + error.message);
         } finally {
             this.isInstalling = false;
+        }
+    }
+
+    async processInstallStreamResponse(response, fallbackMessage, onEvent = null) {
+        if (!response.ok || !response.body) {
+            let message = fallbackMessage;
+            try {
+                const errorPayload = await response.json();
+                message = errorPayload.error || errorPayload.message || message;
+            } catch {
+                const errorText = await response.text().catch(() => '');
+                if (errorText) {
+                    message = errorText;
+                } else if (response.status && response.statusText) {
+                    message = `${fallbackMessage}: ${response.status} ${response.statusText}`;
+                }
+            }
+            throw new Error(message);
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            const chunk = decoder.decode(value);
+            const lines = chunk.split('\n');
+
+            for (const line of lines) {
+                if (!line.startsWith('data: ')) {
+                    continue;
+                }
+
+                const data = line.slice(6).trim();
+                if (!data || data === '[DONE]') {
+                    continue;
+                }
+
+                try {
+                    const event = JSON.parse(data);
+                    if (onEvent) {
+                        onEvent(event);
+                    } else {
+                        this.handleInstallEvent(event);
+                    }
+                } catch {
+                    // Ignore non-JSON SSE payloads.
+                }
+            }
         }
     }
 
@@ -857,45 +881,23 @@ class UpdatesManager {
         });
 
         try {
-            const response = await fetch('/api/updates/agents/install', {
+            const response = await fetch(AppState.api.buildUrl('/updates/agents/install'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ agent: agentName }),
             });
-
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                const chunk = decoder.decode(value);
-                const lines = chunk.split('\n');
-
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const data = line.slice(6).trim();
-                        if (data === '[DONE]') continue;
-
-                        try {
-                            const event = JSON.parse(data);
-                            if (event.type === 'success') {
-                                Notifications.success(`${agentName} installed successfully!`);
-                                manager.checkAgentUpdates();
-                            } else if (event.type === 'error') {
-                                Notifications.error(`Failed to install ${agentName}: ${event.message}`);
-                                buttons.forEach(btn => {
-                                    btn.disabled = false;
-                                    btn.innerHTML = '<i class="fas fa-download"></i> Install';
-                                });
-                            }
-                        } catch (e) {
-                            // Ignore parse errors
-                        }
-                    }
+            await manager.processInstallStreamResponse(response, `Failed to install ${agentName}`, (event) => {
+                if (event.type === 'success') {
+                    Notifications.success(`${agentName} installed successfully!`);
+                    manager.checkAgentUpdates();
+                } else if (event.type === 'error') {
+                    Notifications.error(`Failed to install ${agentName}: ${event.message}`);
+                    buttons.forEach(btn => {
+                        btn.disabled = false;
+                        btn.innerHTML = '<i class="fas fa-download"></i> Install';
+                    });
                 }
-            }
+            });
         } catch (error) {
             console.error('Agent install failed:', error);
             Notifications.error(`Failed to install ${agentName}: ${error.message}`);

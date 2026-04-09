@@ -204,28 +204,50 @@ def _sync_session_history(project_id: str, session: ChatSession) -> list[ChatMes
 
 
 def _get_boss_response(project_id: str, message: str, session: ChatSession) -> Generator[str, None, None]:
-    """Generate a mock Boss response (placeholder for actual AI integration).
-    
-    In a real implementation, this would:
-    1. Call the actual Boss agent API
-    2. Stream the response chunks
-    3. Handle tool calls if needed
-    """
-    # Placeholder response
-    responses = [
-        "I'm the Boss agent. I can help you manage your project and coordinate other agents.\n\n",
-        "Currently, I'm running in demo mode. In a full implementation, I would:\n",
-        "- Analyze your project structure\n",
-        "- Create and assign tasks to specialized agents\n",
-        "- Monitor progress and coordinate work\n",
-        "- Provide insights and recommendations\n\n",
-        f"You asked about: {message[:50]}{'...' if len(message) > 50 else ''}\n\n",
-        "How would you like to proceed with your project?",
-    ]
-    
-    for chunk in responses:
-        time.sleep(0.1)  # Simulate typing delay
-        yield chunk
+    """Generate a Boss response using the configured real Boss agent."""
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        raise RuntimeError(f"Project not found: {project_id}")
+
+    project_root = Path(project["path"])
+    if not project_root.exists():
+        raise RuntimeError(f"Project path not found: {project_root}")
+
+    from coder.config import load_cfg
+    import coder.orchestrator as orchestrator_module
+    from coder.orchestrator_defs import agent_from_cfg
+    from coder.orchestrator_prompts import build_boss_chat_prompt
+    from coder.adapters import run_agent
+
+    cfg = load_cfg()
+    roles = cfg.get("roles", {})
+    plan_path = project_root / "Projekt-Plan.md"
+    plan = plan_path.read_text(encoding="utf-8", errors="ignore") if plan_path.exists() else None
+    system_prompt = build_boss_chat_prompt(project_root, roles, plan)
+    context = orchestrator_module._build_boss_chat_context(project_root, roles)
+    boss = agent_from_cfg(cfg, "boss", project_root=project_root)
+
+    prompt = f"""{system_prompt}
+
+## KONTEXT
+
+{context}
+
+## USER-NACHRICHT
+
+{message}
+
+## ANTWORT
+
+Antworte direkt, konkret und hilfreich. Wenn du mehrere Punkte hast, nutze eine kurze nummerierte Liste.
+"""
+    response_text = run_agent(boss, prompt, project_root, timeout=180).strip()
+    if not response_text:
+        raise RuntimeError("Boss agent returned an empty response")
+
+    for line in response_text.splitlines(keepends=True):
+        yield line
 
 
 @bp.route("", methods=["GET"])

@@ -171,6 +171,53 @@ class TestBug017Constants:
 class TestWebuiRegressionFixes:
     """Regression tests for recent WebUI fixes."""
 
+    def test_system_config_masks_top_level_secrets(self, monkeypatch):
+        """Dashboard config endpoint must mask secrets recursively, not only agents.*."""
+        from coder.webui.server import create_app
+        import coder.webui.routes.dashboard as dashboard_routes
+
+        monkeypatch.setattr(
+            dashboard_routes,
+            "load_cfg",
+            lambda: {
+                "apiToken": "top-secret-token",
+                "nested": {"password": "secret-password"},
+                "agents": {"codex": {"provider_env_key": "OPENAI_API_KEY", "model": "gpt-5"}},
+            },
+        )
+
+        app = create_app()
+        client = app.test_client()
+        response = client.get("/api/system/config")
+        assert response.status_code == 200
+
+        payload = response.get_json()["data"]
+        assert payload["apiToken"] == "***"
+        assert payload["nested"]["password"] == "***"
+        assert payload["agents"]["codex"]["provider_env_key"] == "***"
+        assert payload["agents"]["codex"]["model"] == "gpt-5"
+
+    def test_agent_health_cache_is_scoped_to_command(self, monkeypatch):
+        """Health cache must not reuse stale results across command changes."""
+        import coder.webui.routes.agents as agents_routes
+
+        agents_routes._health_check_cache.clear()
+
+        seen_cmds = []
+
+        def fake_check(cmd):
+            seen_cmds.append(cmd)
+            return {"status": "online" if cmd == "good" else "offline"}
+
+        monkeypatch.setattr(agents_routes, "check_agent_health", fake_check)
+
+        first = agents_routes._get_cached_health("demo", "good")
+        second = agents_routes._get_cached_health("demo", "bad")
+
+        assert first["status"] == "online"
+        assert second["status"] == "offline"
+        assert seen_cmds == ["good", "bad"]
+
     def test_v1_public_endpoints_bypass_api_key(self):
         """Versioned public endpoints must stay accessible with API auth enabled."""
         from coder.webui import config
@@ -795,6 +842,22 @@ class TestWebuiRegressionFixes:
             delete_response = client.delete("/api/control-center/oauth/sess-1")
         assert delete_response.status_code == 200
 
+    def test_control_center_oauth_cancel_is_idempotent(self):
+        """Canceling an already-cleared OAuth session should not surface a hard API error."""
+        from unittest.mock import patch
+        from coder.webui.server import create_app
+
+        app = create_app()
+        client = app.test_client()
+
+        with patch("coder.webui.routes.control_center._terminate_oauth_session", return_value=False):
+            delete_response = client.delete("/api/control-center/oauth/missing-session")
+
+        assert delete_response.status_code == 200
+        payload = delete_response.get_json()
+        assert payload["success"] is True
+        assert payload["data"]["terminated"] is False
+
     def test_control_center_oauth_session_input_rejects_oversized_payload(self):
         """OAuth PTY writes should reject oversized input before reaching the terminal."""
         from coder.webui.server import create_app
@@ -1103,6 +1166,28 @@ class TestWebuiRegressionFixes:
         assert stale is not None
         assert stale["pid"] == 999999
         assert updates.UPDATE_LOCK_FILE.exists() is False
+
+    def test_update_status_ignores_webui_marker_file(self, tmp_path):
+        """Installer marker files inside the repo should not count as local changes."""
+        import subprocess
+        from coder.webui.routes import updates
+
+        repo_dir = tmp_path / "repo"
+        repo_dir.mkdir()
+        subprocess.run(["git", "init"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo_dir, check=True, capture_output=True)
+        (repo_dir / "README.md").write_text("hello\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=repo_dir, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=repo_dir, check=True, capture_output=True)
+        (repo_dir / ".webui_installed").write_text("", encoding="utf-8")
+
+        original_repo_path = updates.REPO_PATH
+        try:
+            updates.REPO_PATH = repo_dir
+            assert updates._has_meaningful_local_changes() is False
+        finally:
+            updates.REPO_PATH = original_repo_path
 
 
 if __name__ == "__main__":

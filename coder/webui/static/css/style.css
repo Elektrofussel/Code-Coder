@@ -106,6 +106,14 @@ body {
     overflow: hidden;
 }
 
+body.animations-disabled *,
+body.animations-disabled *::before,
+body.animations-disabled *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+}
+
 h1, h2, h3, h4, h5 {
     font-family: 'Space Grotesk', 'DM Sans', sans-serif;
     font-weight: 600;
@@ -137,6 +145,44 @@ a { text-decoration: none; color: inherit; }
     overflow: hidden;
     flex-shrink: 0;
     z-index: var(--z-fixed);
+}
+
+body.sidebar-collapsed .sidebar {
+    width: var(--sidebar-collapsed);
+}
+
+body.sidebar-collapsed .sidebar-header,
+body.sidebar-collapsed .sidebar-footer {
+    padding-left: var(--sp-sm);
+    padding-right: var(--sp-sm);
+}
+
+body.sidebar-collapsed .logo span,
+body.sidebar-collapsed .nav-item span:not(.shortcut-hint),
+body.sidebar-collapsed .connection-status span,
+body.sidebar-collapsed .connection-status small,
+body.sidebar-collapsed .sidebar-footer .btn span,
+body.sidebar-collapsed .shortcut-hint {
+    display: none;
+}
+
+body.sidebar-collapsed .nav-item {
+    justify-content: center;
+    padding-left: var(--sp-sm);
+    padding-right: var(--sp-sm);
+}
+
+body.compact-mode .view-header,
+body.compact-mode .panel-header,
+body.compact-mode .card,
+body.compact-mode .dashboard-card,
+body.compact-mode .dashboard-panel,
+body.compact-mode .settings-section,
+body.compact-mode .project-card,
+body.compact-mode .agent-card,
+body.compact-mode .role-card {
+    padding-top: var(--sp-sm);
+    padding-bottom: var(--sp-sm);
 }
 
 .sidebar-header {

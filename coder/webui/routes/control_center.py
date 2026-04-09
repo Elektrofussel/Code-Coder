@@ -662,6 +662,12 @@ def oauth_session_verify(session_id: str) -> Any:
 
 @bp.route("/oauth/<session_id>", methods=["DELETE"])
 def oauth_session_cancel(session_id: str) -> Any:
-    if not _terminate_oauth_session(session_id):
-        return jsonify({"success": False, "error": "OAuth session not found"}), 404
-    return jsonify({"success": True, "message": "OAuth session terminated"})
+    terminated = _terminate_oauth_session(session_id)
+    return jsonify({
+        "success": True,
+        "message": "OAuth session terminated" if terminated else "OAuth session already gone",
+        "data": {
+            "terminated": bool(terminated),
+            "session_id": session_id,
+        },
+    })

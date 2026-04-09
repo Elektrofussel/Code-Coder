@@ -22,6 +22,8 @@ class DashboardView {
         if (refreshBtn) {
             refreshBtn.addEventListener('click', () => this.refreshDashboard());
         }
+        document.getElementById('logs-refresh')?.addEventListener('click', () => this.loadLogs());
+        document.getElementById('logs-download')?.addEventListener('click', () => this.downloadLogs());
 
         // Tab switching — scope to the dashboard view only
         const dashView = document.getElementById('view-dashboard');
@@ -82,13 +84,7 @@ class DashboardView {
      */
     async loadDashboardData() {
         try {
-            const response = await fetch('/api/dashboard');
-            const result = await response.json();
-
-            if (!result.success) {
-                throw new Error(result.error || 'Failed to load dashboard');
-            }
-
+            const result = await AppState.api.getDashboard();
             const data = result.data;
             this.renderDashboard(data);
         } catch (error) {
@@ -315,13 +311,7 @@ class DashboardView {
      */
     async loadMetrics() {
         try {
-            const response = await fetch('/api/dashboard/metrics');
-            const result = await response.json();
-
-            if (!result.success) {
-                throw new Error(result.error || 'Failed to load metrics');
-            }
-
+            const result = await AppState.api.getDashboardMetrics();
             this.renderMetrics(result.data);
         } catch (error) {
             console.error('Failed to load metrics:', error);
@@ -484,13 +474,10 @@ class DashboardView {
      */
     async loadSystemInfo() {
         try {
-            const [infoResponse, configResponse] = await Promise.all([
-                fetch('/api/system/info'),
-                fetch('/api/system/config'),
+            const [infoResult, configResult] = await Promise.all([
+                AppState.api.getSystemInfo(),
+                AppState.api.getSystemConfig(),
             ]);
-
-            const infoResult = await infoResponse.json();
-            const configResult = await configResponse.json();
 
             if (infoResult.success) {
                 this.renderSystemInfo(infoResult.data);
@@ -551,9 +538,13 @@ class DashboardView {
         container.innerHTML = `
             <div class="config-section">
                 <h4>Configuration</h4>
-                <pre><code>${JSON.stringify(config, null, 2)}</code></pre>
+                <pre><code id="system-config-json"></code></pre>
             </div>
         `;
+        const code = container.querySelector('#system-config-json');
+        if (code) {
+            code.textContent = JSON.stringify(config, null, 2);
+        }
     }
 
     /**
@@ -562,8 +553,7 @@ class DashboardView {
     async loadLogs() {
         try {
             // First load existing logs
-            const response = await fetch('/api/system/logs/json?lines=50');
-            const result = await response.json();
+            const result = await AppState.api.getSystemLogs(50);
 
             if (result.success) {
                 this.renderLogs(result.data.entries);
@@ -576,12 +566,52 @@ class DashboardView {
         }
     }
 
+    async downloadLogs() {
+        try {
+            const result = await AppState.api.getSystemLogs(500);
+            if (!result.success) {
+                throw new Error(result.error || 'Failed to load logs');
+            }
+
+            const entries = result.data.entries || [];
+            const content = entries.map((entry) => {
+                const timestamp = entry.timestamp || new Date().toISOString();
+                const level = entry.level || 'INFO';
+                return `[${timestamp}] ${level} ${entry.message || ''}`;
+            }).join('\n');
+
+            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `code-coder-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+        } catch (error) {
+            console.error('Failed to download logs:', error);
+            Notifications.error(error.message || 'Failed to download logs');
+        }
+    }
+
     /**
      * Render logs
      */
     renderLogs(entries) {
         const container = document.getElementById('logs-container');
         if (!container) return;
+
+        if (!entries || entries.length === 0) {
+            container.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-terminal"></i>
+                    <p>No logs yet</p>
+                    <small>The live stream will appear here once Code-Coder writes new log entries.</small>
+                </div>
+            `;
+            return;
+        }
 
         const logLines = entries.map(entry => {
             const levelClass = (entry.level || 'INFO').toLowerCase();
@@ -617,6 +647,10 @@ class DashboardView {
                 const data = JSON.parse(event.data);
                 if (data.type === 'log') {
                     this.appendLogLine(data.data);
+                } else if (data.type === 'empty') {
+                    this.renderLogs([]);
+                } else if (data.type === 'error') {
+                    Notifications.error(data.message || 'Failed to stream logs');
                 }
             } catch (error) {
                 console.error('Failed to parse log message:', error);

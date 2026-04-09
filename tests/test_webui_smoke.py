@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from bs4 import BeautifulSoup
 
 
 @pytest.fixture
@@ -42,6 +43,26 @@ def test_static_frontend_modules_are_served(client):
         assert response.status_code == 200, path
 
 
+def test_interactive_shell_controls_are_wired():
+    """Visible controls in the SPA shell should not be left completely unwired."""
+    html = Path("coder/webui/static/index.html").read_text(encoding="utf-8")
+    soup = BeautifulSoup(html, "html.parser")
+    js_bundle = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in Path("coder/webui/static/js").glob("*.js")
+    )
+
+    missing_ids = []
+    for tag in soup.find_all(["button", "input", "select", "textarea"]):
+        element_id = tag.get("id")
+        if not element_id:
+            continue
+        if element_id not in js_bundle and "onclick" not in tag.attrs:
+            missing_ids.append(element_id)
+
+    assert missing_ids == []
+
+
 def test_git_and_update_empty_state_contracts(client):
     """Read-only git endpoints and update check should expose browser-safe payloads."""
     git_status = client.get("/api/git/status")
@@ -62,3 +83,59 @@ def test_git_and_update_empty_state_contracts(client):
     update_data = updates.get_json()["data"]
     assert "maintenance" in update_data
     assert "last_update" in update_data
+
+
+def test_primary_tab_endpoints_return_browser_safe_payloads(client):
+    """Each main tab should have at least one browser-safe backend contract."""
+    endpoints = {
+        "/api/dashboard": 200,
+        "/api/dashboard/metrics": 200,
+        "/api/system/info": 200,
+        "/api/system/config": 200,
+        "/api/system/logs/json?lines=5": 200,
+        "/api/projects": 200,
+        "/api/projects/active": 404,
+        "/api/workspace": 404,
+        "/api/git/status": 200,
+        "/api/git/branches": 200,
+        "/api/orchestrator/status": 200,
+        "/api/agents": 200,
+        "/api/agents/catalog": 200,
+        "/api/roles": 200,
+        "/api/boss-chat/status": 400,
+        "/api/updates/check": 200,
+        "/api/updates/agents": 200,
+        "/api/updates/webui": 200,
+        "/api/control-center/status": 200,
+        "/api/control-center/catalog": 200,
+    }
+
+    for endpoint, expected_status in endpoints.items():
+        response = client.get(endpoint)
+        assert response.status_code == expected_status, endpoint
+
+    workspace_payload = client.get("/api/workspace").get_json()
+    assert workspace_payload["success"] is False
+    assert "project" in workspace_payload["error"].lower()
+
+    active_project_payload = client.get("/api/projects/active").get_json()
+    assert active_project_payload["success"] is False
+
+    boss_payload = client.get("/api/boss-chat/status").get_json()
+    assert boss_payload["success"] is False
+    assert "project" in boss_payload["error"].lower()
+
+
+def test_system_logs_json_returns_empty_state_when_log_file_missing(client, monkeypatch, tmp_path):
+    """Dashboard logs should degrade to an empty state on fresh hosts."""
+    import coder.webui.routes.dashboard as dashboard_routes
+
+    monkeypatch.setattr(dashboard_routes, "LOG", tmp_path / "missing.log")
+    response = client.get("/api/system/logs/json?lines=5")
+    assert response.status_code == 200
+
+    payload = response.get_json()
+    assert payload["success"] is True
+    assert payload["data"]["entries"] == []
+    assert payload["data"]["total"] == 0
+    assert payload["data"]["missing"] is True

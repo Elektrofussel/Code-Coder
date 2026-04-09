@@ -320,9 +320,12 @@ class ProjectsView {
 
     async addProject(name, path, description = '') {
         try {
-            await AppState.api.createProject(name, description, path);
+            const result = await AppState.api.createProject(name, description, path);
             Notifications.success(`Project "${name}" added successfully`);
             await this.loadProjects();
+            document.dispatchEvent(new CustomEvent('projectsChanged', {
+                detail: { action: 'create', project: result.data || null }
+            }));
             return true;
         } catch (error) {
             console.error('Failed to add project:', error);
@@ -333,16 +336,25 @@ class ProjectsView {
 
     async deleteProject(projectId) {
         try {
+            const deletedProject = this.projects.find(p => p.id === projectId) || null;
             await AppState.api.deleteProject(projectId);
             
             // If we deleted the active project, clear it
             if (projectId === this.activeProjectId) {
                 this.activeProjectId = null;
                 AppState.currentProject = null;
+                document.dispatchEvent(new CustomEvent('projectChanged', {
+                    detail: { projectId: null, project: null }
+                }));
             }
 
             Notifications.success('Project deleted successfully');
             await this.loadProjects();
+            if (deletedProject) {
+                document.dispatchEvent(new CustomEvent('projectsChanged', {
+                    detail: { action: 'delete', projectId, project: deletedProject }
+                }));
+            }
             return true;
         } catch (error) {
             console.error('Failed to delete project:', error);
@@ -467,6 +479,13 @@ class ProjectsView {
     
     hideCloneProjectModal() {
         this.cloneModal?.classList.remove('active');
+        if (this.cloneAuthTypeInput) {
+            this.cloneAuthTypeInput.value = '';
+            this.updateCloneAuthFields();
+        }
+        [this.cloneAuthTokenInput, this.cloneAuthUsernameInput, this.cloneAuthPasswordInput, this.cloneAuthSshKeyInput].forEach((input) => {
+            if (input) input.value = '';
+        });
     }
     
     createCloneModal() {
@@ -493,6 +512,31 @@ class ProjectsView {
                         <label>Local Path</label>
                         <input type="text" id="clone-local-path" placeholder="/home/user/projects/my-project">
                     </div>
+                    <div class="form-group">
+                        <label>Authentication</label>
+                        <select id="clone-auth-type">
+                            <option value="">None / Public Repository</option>
+                            <option value="token">HTTPS Token</option>
+                            <option value="basic">HTTPS Username + Password</option>
+                            <option value="ssh">SSH Private Key</option>
+                        </select>
+                    </div>
+                    <div class="form-group" id="clone-auth-token-group" hidden>
+                        <label>Access Token</label>
+                        <input type="password" id="clone-auth-token" placeholder="ghp_xxx or similar">
+                    </div>
+                    <div class="form-group" id="clone-auth-username-group" hidden>
+                        <label>Username</label>
+                        <input type="text" id="clone-auth-username" placeholder="git username">
+                    </div>
+                    <div class="form-group" id="clone-auth-password-group" hidden>
+                        <label>Password / Personal Access Token</label>
+                        <input type="password" id="clone-auth-password" placeholder="password or personal access token">
+                    </div>
+                    <div class="form-group" id="clone-auth-ssh-group" hidden>
+                        <label>SSH Private Key Path</label>
+                        <input type="text" id="clone-auth-ssh-key" placeholder="/root/.ssh/id_ed25519">
+                    </div>
                 </div>
                 <div class="modal-footer">
                     <button class="btn btn-secondary" id="clone-modal-cancel">Cancel</button>
@@ -506,6 +550,11 @@ class ProjectsView {
         this.cloneNameInput = document.getElementById('clone-project-name');
         this.cloneUrlInput = document.getElementById('clone-repo-url');
         this.clonePathInput = document.getElementById('clone-local-path');
+        this.cloneAuthTypeInput = document.getElementById('clone-auth-type');
+        this.cloneAuthTokenInput = document.getElementById('clone-auth-token');
+        this.cloneAuthUsernameInput = document.getElementById('clone-auth-username');
+        this.cloneAuthPasswordInput = document.getElementById('clone-auth-password');
+        this.cloneAuthSshKeyInput = document.getElementById('clone-auth-ssh-key');
         this.cloneModalClose = document.getElementById('clone-modal-close');
         this.cloneModalCancel = document.getElementById('clone-modal-cancel');
         this.cloneModalConfirm = document.getElementById('clone-modal-confirm');
@@ -515,12 +564,23 @@ class ProjectsView {
         this.cloneModalCancel?.addEventListener('click', () => this.hideCloneProjectModal());
         this.cloneModalConfirm?.addEventListener('click', () => this.handleCloneProject());
         this.cloneModal.querySelector('.modal-overlay')?.addEventListener('click', () => this.hideCloneProjectModal());
+        this.cloneAuthTypeInput?.addEventListener('change', () => this.updateCloneAuthFields());
+        this.updateCloneAuthFields();
+    }
+
+    updateCloneAuthFields() {
+        const authType = this.cloneAuthTypeInput?.value || '';
+        document.getElementById('clone-auth-token-group')?.toggleAttribute('hidden', authType !== 'token');
+        document.getElementById('clone-auth-username-group')?.toggleAttribute('hidden', authType !== 'basic');
+        document.getElementById('clone-auth-password-group')?.toggleAttribute('hidden', authType !== 'basic');
+        document.getElementById('clone-auth-ssh-group')?.toggleAttribute('hidden', authType !== 'ssh');
     }
     
     async handleCloneProject() {
         const name = this.cloneNameInput?.value.trim();
         const url = this.cloneUrlInput?.value.trim();
         const path = this.clonePathInput?.value.trim();
+        const authType = this.cloneAuthTypeInput?.value || '';
         
         if (!name) {
             Notifications.warning('Please enter a project name');
@@ -547,7 +607,23 @@ class ProjectsView {
         }
         
         try {
-            const result = await AppState.api.cloneProject({ name, url, path, set_active: true });
+            const auth = {};
+            if (authType === 'token' && this.cloneAuthTokenInput?.value.trim()) {
+                auth.token = this.cloneAuthTokenInput.value.trim();
+            } else if (authType === 'basic') {
+                if (this.cloneAuthUsernameInput?.value.trim()) auth.username = this.cloneAuthUsernameInput.value.trim();
+                if (this.cloneAuthPasswordInput?.value.trim()) auth.password = this.cloneAuthPasswordInput.value.trim();
+            } else if (authType === 'ssh' && this.cloneAuthSshKeyInput?.value.trim()) {
+                auth.sshKeyPath = this.cloneAuthSshKeyInput.value.trim();
+            }
+
+            const result = await AppState.api.cloneProject({
+                name,
+                url,
+                path,
+                auth: Object.keys(auth).length ? auth : null,
+                set_active: true,
+            });
             
             if (result.success) {
                 const projectId = result.activeProjectId || result.data?.id || null;
@@ -555,6 +631,9 @@ class ProjectsView {
                 AppState.currentProject = projectId;
                 document.dispatchEvent(new CustomEvent('projectChanged', {
                     detail: { projectId, project: result.data || null }
+                }));
+                document.dispatchEvent(new CustomEvent('projectsChanged', {
+                    detail: { action: 'clone', projectId, project: result.data || null }
                 }));
 
                 Notifications.success(`Repository cloned successfully and set as active workspace`);

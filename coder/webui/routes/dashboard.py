@@ -27,6 +27,25 @@ from ..server import sse_stream, cached
 
 bp = Blueprint("dashboard", __name__, url_prefix="/api")
 
+_SECRET_KEYWORDS = ("key", "token", "secret", "password")
+
+
+def _mask_sensitive_values(value: Any, key_name: str | None = None) -> Any:
+    """Recursively mask config fields that look like secrets."""
+    if isinstance(value, dict):
+        masked: dict[str, Any] = {}
+        for key, item in value.items():
+            if any(secret in key.lower() for secret in _SECRET_KEYWORDS):
+                masked[key] = "***"
+            else:
+                masked[key] = _mask_sensitive_values(item, key)
+        return masked
+    if isinstance(value, list):
+        return [_mask_sensitive_values(item, key_name) for item in value]
+    if key_name and any(secret in key_name.lower() for secret in _SECRET_KEYWORDS):
+        return "***"
+    return value
+
 
 def _get_disk_usage(path: Path) -> dict[str, Any] | None:
     """Get disk usage for a path."""
@@ -399,16 +418,7 @@ def get_system_config() -> Any:
     try:
         cfg = load_cfg()
         
-        # Mask sensitive information
-        safe_cfg = dict(cfg)
-        if "agents" in safe_cfg:
-            safe_cfg["agents"] = {
-                name: {
-                    k: v for k, v in agent_cfg.items()
-                    if not any(secret in k.lower() for secret in ["key", "token", "secret", "password"])
-                }
-                for name, agent_cfg in safe_cfg["agents"].items()
-            }
+        safe_cfg = _mask_sensitive_values(cfg)
         
         return jsonify({
             "success": True,
@@ -432,7 +442,7 @@ def _log_stream_generator(lines: int = 100, follow: bool = False) -> Generator[s
         JSON encoded log events
     """
     if not LOG.exists():
-        yield json.dumps({"type": "error", "message": "Log file not found"})
+        yield json.dumps({"type": "empty", "message": "No log file yet"})
         return
     
     try:
@@ -536,9 +546,14 @@ def get_system_logs_json() -> Any:
         
         if not LOG.exists():
             return jsonify({
-                "success": False,
-                "error": "Log file not found",
-            }), 404
+                "success": True,
+                "data": {
+                    "entries": [],
+                    "total": 0,
+                    "log_file": str(LOG),
+                    "missing": True,
+                },
+            })
         
         log_entries = []
         with open(LOG, "r", encoding="utf-8", errors="ignore") as f:

@@ -67,6 +67,11 @@ class AgentsView {
         // Search and filter
         this.searchInput?.addEventListener('input', (e) => this.handleSearch(e.target.value));
         this.filterSelect?.addEventListener('change', () => this.handleFilter());
+        document.getElementById('btn-clear-agent-filter')?.addEventListener('click', () => {
+            if (this.searchInput) this.searchInput.value = '';
+            if (this.filterSelect) this.filterSelect.value = 'all';
+            this.renderAgentsList('', 'all');
+        });
 
         // Close modals on overlay click
         this.modal?.querySelector('.modal-overlay')?.addEventListener('click', () => this.hideModal());
@@ -88,8 +93,8 @@ class AgentsView {
     async loadAgents() {
         try {
             const [agentsResponse, catalogResponse] = await Promise.all([
-                fetch('/api/agents').then(r => r.json()),
-                fetch('/api/agents/catalog').then(r => r.json()),
+                AppState.api.getAgents(),
+                AppState.api.getAgentsCatalog(),
             ]);
 
             if (agentsResponse.success) {
@@ -102,7 +107,7 @@ class AgentsView {
             this.renderAgentsList();
         } catch (error) {
             console.error('Failed to load agents:', error);
-            this.showError('Failed to load agents. Please try again.');
+            this.showError(`Failed to load agents: ${error.message || 'Please try again.'}`);
         }
     }
 
@@ -465,11 +470,7 @@ class AgentsView {
         `;
 
         try {
-            const response = await fetch(`/api/agents/${agentName}/test`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            const data = await response.json();
+            const data = await AppState.api.testAgent(agentName);
 
             if (data.success) {
                 const result = data.data;
@@ -554,14 +555,17 @@ class AgentsView {
         if (!confirmed) return;
 
         try {
-            const response = await fetch(`/api/agents/${agentName}`, {
-                method: 'DELETE'
-            });
-            const data = await response.json();
+            const data = await AppState.api.deleteAgent(agentName);
 
             if (data.success) {
                 Notifications.success(data.message);
-                await this.loadAgents();
+                await Promise.allSettled([
+                    this.loadAgents(),
+                    AppState.rolesView?.loadRoles?.(),
+                ]);
+                document.dispatchEvent(new CustomEvent('agentsChanged', {
+                    detail: { action: 'delete', agentName }
+                }));
                 if (this.currentAgent?.name === agentName) {
                     this.hideDetailPanel();
                 }
@@ -570,7 +574,7 @@ class AgentsView {
             }
         } catch (error) {
             console.error('Failed to delete agent:', error);
-            Notifications.error('Failed to delete agent');
+            Notifications.error(error.message || 'Failed to delete agent');
         }
     }
 
@@ -766,12 +770,7 @@ class AgentsView {
         }
 
         try {
-            const response = await fetch('/api/agents', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            });
-            const data = await response.json();
+            const data = await AppState.api.saveAgent(body);
 
             if (data.success) {
                 Notifications.success(data.message);
@@ -782,7 +781,7 @@ class AgentsView {
             }
         } catch (error) {
             console.error('Failed to save agent:', error);
-            Notifications.error('Failed to save agent');
+            Notifications.error(error.message || 'Failed to save agent');
         } finally {
             // Re-enable button
             if (this.modalConfirm) {

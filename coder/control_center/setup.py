@@ -1450,12 +1450,21 @@ def get_setup_status() -> dict:
     provider_registry = ProviderRegistry()
     subscription_registry = SubscriptionRegistry()
     agent_registry = AgentRegistry()
+    subscriptions = subscription_registry.list_all()
+    configured_provider_ids = {
+        subscription.provider_id
+        for subscription in subscriptions
+        if getattr(subscription, "provider_id", None)
+    }
     mode = get_system_mode()
 
     return {
         "initialized": True,
-        "providers": len(provider_registry.list_all()),
-        "subscriptions": len(subscription_registry.list_all()),
+        "providers": len([
+            provider for provider in provider_registry.list_all()
+            if provider.id in configured_provider_ids
+        ]),
+        "subscriptions": len(subscriptions),
         "agents": len(agent_registry.list_all()),
         "system_mode": mode.value,
         "restrictions": get_mode_restrictions(mode),

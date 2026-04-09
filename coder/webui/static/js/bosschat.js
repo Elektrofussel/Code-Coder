@@ -105,8 +105,7 @@ class BossChatManager {
         if (!this.currentProject) return;
 
         try {
-            const response = await fetch(`/api/boss-chat?project=${this.currentProject}`);
-            const result = await response.json();
+            const result = await AppState.api.getBossChatHistory(this.currentProject);
 
             if (result.success && result.data && result.data.messages) {
                 this.messages = result.data.messages;
@@ -114,6 +113,7 @@ class BossChatManager {
             }
         } catch (error) {
             console.error('Failed to load chat history:', error);
+            Notifications?.error(error.message || 'Failed to load chat history');
         }
     }
 
@@ -271,15 +271,7 @@ class BossChatManager {
         });
 
         try {
-            const response = await fetch(`/api/boss-chat/message?project=${this.currentProject}`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ message }),
-            });
-
-            const result = await response.json();
+            const result = await AppState.api.sendBossChatMessage(this.currentProject, message);
 
             // Remove loading message
             this.removeMessage(loadingId);
@@ -495,11 +487,7 @@ class BossChatManager {
         if (!confirmed) return;
 
         try {
-            const response = await fetch(`/api/boss-chat/clear?project=${this.currentProject}`, {
-                method: 'POST',
-            });
-
-            const result = await response.json();
+            const result = await AppState.api.clearBossChatHistory(this.currentProject);
 
             if (result.success) {
                 this.clearMessages();
@@ -509,7 +497,7 @@ class BossChatManager {
             }
         } catch (error) {
             console.error('Failed to clear chat:', error);
-            Notifications?.error('Failed to clear chat');
+            Notifications?.error(error.message || 'Failed to clear chat');
         }
     }
 

@@ -60,8 +60,8 @@ class RolesView {
     async loadRoles() {
         try {
             const [rolesResponse, agentsResponse] = await Promise.all([
-                fetch('/api/roles').then(r => r.json()),
-                fetch('/api/agents').then(r => r.json()),
+                AppState.api.getRoles(),
+                AppState.api.getAgents(),
             ]);
 
             if (rolesResponse.success) {
@@ -75,7 +75,7 @@ class RolesView {
             this.renderRolesList();
         } catch (error) {
             console.error('Failed to load roles:', error);
-            this.showError('Failed to load roles. Please try again.');
+            this.showError(`Failed to load roles: ${error.message || 'Please try again.'}`);
         }
     }
 
@@ -327,12 +327,7 @@ class RolesView {
         }
 
         try {
-            const response = await fetch(`/api/roles/${this.currentRole.name}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ agent: agentName })
-            });
-            const data = await response.json();
+            const data = await AppState.api.assignRole(this.currentRole.name, agentName);
 
             if (data.success) {
                 Notifications.success(data.message);
@@ -343,7 +338,7 @@ class RolesView {
             }
         } catch (error) {
             console.error('Failed to save assignment:', error);
-            Notifications.error('Failed to save assignment');
+            Notifications.error(error.message || 'Failed to save assignment');
         } finally {
             // Re-enable button
             if (this.modalConfirm) {
@@ -367,12 +362,7 @@ class RolesView {
         if (!confirmed) return;
 
         try {
-            const response = await fetch(`/api/roles/${roleName}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ agent: '' })
-            });
-            const data = await response.json();
+            const data = await AppState.api.assignRole(roleName, '');
 
             if (data.success) {
                 Notifications.success(`Agent unassigned from ${role.label} role`);
@@ -382,7 +372,7 @@ class RolesView {
             }
         } catch (error) {
             console.error('Failed to unassign agent:', error);
-            Notifications.error('Failed to unassign agent');
+            Notifications.error(error.message || 'Failed to unassign agent');
         }
     }
 

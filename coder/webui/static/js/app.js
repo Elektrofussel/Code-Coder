@@ -957,23 +957,44 @@ class Router {
     }
 
     loadSettings() {
-        // Wire up language selector buttons
-        document.querySelectorAll('.lang-btn').forEach(btn => {
-            btn.addEventListener('click', () => {
-                if (window.I18n) I18n.setLocale(btn.dataset.lang);
+        if (!this._settingsBound) {
+            document.querySelectorAll('.lang-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    if (window.I18n) I18n.setLocale(btn.dataset.lang);
+                });
             });
-        });
+
+            document.querySelectorAll('.settings-section input, .settings-section select').forEach(el => {
+                el.addEventListener('change', () => this._saveSettingsToStorage());
+            });
+            document.getElementById('setting-default-project')?.addEventListener('change', async (event) => {
+                const projectId = event.target.value || '';
+                if (!projectId || !AppState.projectsView) {
+                    return;
+                }
+                try {
+                    await AppState.projectsView.switchProject(projectId);
+                } catch (error) {
+                    Notifications?.error(error.message || 'Failed to switch project');
+                }
+            });
+            document.addEventListener('projectChanged', (event) => {
+                this._populateDefaultProjectSetting(event.detail?.projectId || '');
+            });
+            document.addEventListener('projectsChanged', () => {
+                this._populateDefaultProjectSetting();
+            });
+
+            this._settingsBound = true;
+        }
+
         // Apply active state for current locale
         if (window.I18n) I18n.setLocale(I18n.locale);
 
         // Load saved settings from localStorage
         const saved = this._loadSettingsFromStorage();
         this._applySettingsToUI(saved);
-
-        // Auto-save on every change
-        document.querySelectorAll('.settings-section input, .settings-section select').forEach(el => {
-            el.addEventListener('change', () => this._saveSettingsToStorage());
-        });
+        this._populateDefaultProjectSetting(saved.defaultProject || '');
 
         this._initControlCenterSettings();
     }
@@ -1086,6 +1107,10 @@ class Router {
                 this._ccOauthPollTimer = window.setTimeout(() => this._pollControlCenterOAuthSession(), 1500);
             }
         } catch (error) {
+            if (error?.status === 404 || /OAuth session not found/i.test(String(error?.message || ''))) {
+                this._renderControlCenterOAuthSession(null);
+                return;
+            }
             this._renderControlCenterOAuthSession(null);
             Toasts?.error(error.message || 'OAuth session lost');
         }
@@ -1149,7 +1174,9 @@ class Router {
         try {
             await AppState.api.cancelControlCenterOAuth(this._ccOauthSessionId);
         } catch (error) {
-            Toasts?.error(error.message || 'Failed to stop OAuth session');
+            if (!(error?.status === 404 || /OAuth session not found/i.test(String(error?.message || '')))) {
+                Toasts?.error(error.message || 'Failed to stop OAuth session');
+            }
         } finally {
             if (this._ccOauthPollTimer) {
                 window.clearTimeout(this._ccOauthPollTimer);
@@ -1192,9 +1219,12 @@ class Router {
             this._updateControlCenterProviderUI();
             if (summary) {
                 const restrictions = data.restrictions || {};
-                const providers = Number(data.providers || 0);
-                const subscriptions = Number(data.subscriptions || 0);
-                const agents = Number(data.agents || 0);
+                const providersDetail = Array.isArray(data.providers_detail) ? data.providers_detail : [];
+                const subscriptionsDetail = Array.isArray(data.subscriptions_detail) ? data.subscriptions_detail : [];
+                const agentsDetail = Array.isArray(data.agents_detail) ? data.agents_detail : [];
+                const providers = providersDetail.length || Number(data.providers || 0);
+                const subscriptions = subscriptionsDetail.length || Number(data.subscriptions || 0);
+                const agents = agentsDetail.length || Number(data.agents || 0);
                 const systemMode = String(data.system_mode || 'UNKNOWN').toUpperCase();
                 const modeClass = systemMode === 'READY'
                     ? 'ready'
@@ -1492,6 +1522,7 @@ class Router {
                 el.value = val;
             }
         });
+        this._applyRuntimeSettings(settings);
     }
 
     _saveSettingsToStorage() {
@@ -1503,13 +1534,57 @@ class Router {
                           : type === 'int'  ? parseInt(el.value, 10)
                           : el.value;
         });
+        const defaultProjectSelect = document.getElementById('setting-default-project');
+        if (defaultProjectSelect) {
+            settings.defaultProject = defaultProjectSelect.value || '';
+        }
         try {
             localStorage.setItem('cc-settings', JSON.stringify(settings));
-            // Apply theme immediately
-            if (settings.theme) document.documentElement.setAttribute('data-theme', settings.theme);
-            if (settings.compact !== undefined) document.body.classList.toggle('compact-mode', settings.compact);
+            this._applyRuntimeSettings(settings);
             Toasts?.success('Settings saved', { duration: 1500 });
         } catch { /* ignore */ }
+    }
+
+    _populateDefaultProjectSetting(selectedProjectId = '') {
+        const select = document.getElementById('setting-default-project');
+        if (!select) return;
+
+        const projects = AppState.projectsView?.projects || [];
+        const activeProjectId = AppState.projectsView?.activeProjectId || '';
+        const desiredProjectId = selectedProjectId || activeProjectId || '';
+        const options = [
+            '<option value="">None</option>',
+            ...projects.map((project) => `
+                <option value="${this.escapeHtml(project.id)}">${this.escapeHtml(project.name)}</option>
+            `),
+        ];
+        select.innerHTML = options.join('');
+        select.value = projects.some(project => project.id === desiredProjectId) ? desiredProjectId : '';
+    }
+
+    _applyRuntimeSettings(settings = {}) {
+        if (settings.theme) {
+            document.documentElement.setAttribute('data-theme', settings.theme);
+        }
+        if (settings.compact !== undefined) {
+            document.body.classList.toggle('compact-mode', Boolean(settings.compact));
+        }
+        document.body.classList.toggle('sidebar-collapsed', Boolean(settings.sidebarCollapsed));
+        document.body.classList.toggle('animations-disabled', settings.animations === false);
+
+        const apiBaseUrl = settings.apiUrl || '/api';
+        const parsedTimeout = Number.isFinite(settings.apiTimeout)
+            ? settings.apiTimeout
+            : parseInt(settings.apiTimeout, 10);
+        localStorage.setItem('api-base-url', apiBaseUrl);
+        if (window.AppState?.api) {
+            AppState.api.setBaseUrl(apiBaseUrl);
+            AppState.api.setTimeout(parsedTimeout);
+        }
+
+        if (settings.notifications && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+            Notification.requestPermission().catch(() => {});
+        }
     }
 
     async loadAgents() {
@@ -2013,9 +2088,17 @@ function initApp() {
     // Initialize i18n after Loading is ready
     if (window.I18n) I18n.init();
 
+    let savedSettings = {};
+    try {
+        savedSettings = JSON.parse(localStorage.getItem('cc-settings') || '{}');
+    } catch {
+        savedSettings = {};
+    }
+
     // Initialize API client
-    const apiBaseUrl = localStorage.getItem('api-base-url') || '/api';
+    const apiBaseUrl = savedSettings.apiUrl || localStorage.getItem('api-base-url') || '/api';
     AppState.api = new APIClient(apiBaseUrl);
+    AppState.api.setTimeout(savedSettings.apiTimeout);
     AppState.sse = new SSEManager('');
     
     // Initialize components
@@ -2060,7 +2143,7 @@ function initApp() {
     window.updatesManager = new UpdatesManager();
 
     // Load app version from API
-    fetch('/api/health').then(r => r.json()).then(data => {
+    AppState.api.fetch('/health').then(data => {
         const version = data?.version || data?.data?.version || null;
         const el = document.getElementById('app-version');
         if (el) el.textContent = version ? 'v' + version : '';

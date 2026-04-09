@@ -36,9 +36,9 @@ class WorkspaceView {
     
     bindElements() {
         // Explorer action buttons
-        this.btnNewFile = document.querySelector('.explorer-actions button[title="New File"]');
-        this.btnNewFolder = document.querySelector('.explorer-actions button[title="New Folder"]');
-        this.btnRefresh = document.querySelector('.explorer-actions button[title="Refresh"]');
+        this.btnNewFile = document.getElementById('btn-new-file');
+        this.btnNewFolder = document.getElementById('btn-new-folder');
+        this.btnRefresh = document.getElementById('btn-refresh');
         this.btnUp = document.getElementById('workspace-up-btn');
         this.btnUpload = document.getElementById('btn-upload');
     }
@@ -182,11 +182,15 @@ class WorkspaceView {
     
     async loadWorkspace() {
         if (!AppState.currentProject) {
+            this.updateCurrentPath('/');
             this.showNoProjectState();
             return;
         }
         
         this.currentProject = AppState.currentProject;
+        if (!this.currentPath) {
+            this.updateCurrentPath('/');
+        }
         this.rootElement.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i></div>';
         
         try {
@@ -238,6 +242,7 @@ class WorkspaceView {
     
     renderFileTree() {
         if (!this.rootElement) return;
+        this.updateCurrentPath(this.currentPath || '/');
         
         this.rootElement.innerHTML = '';
         
@@ -367,6 +372,7 @@ class WorkspaceView {
         e.stopPropagation();
         
         if (item.type === 'directory') {
+            this.updateCurrentPath(item.path);
             // Toggle expand/collapse
             const childrenContainer = element.querySelector('.file-tree-children');
             const expandIcon = element.querySelector('.expand-icon');
@@ -453,6 +459,7 @@ class WorkspaceView {
         }
         
         try {
+            this.updateCurrentPath(path.split('/').slice(0, -1).join('/') || '/');
             const response = await AppState.api.getFileContent(path, this.currentProject);
             const data = response.data || response;
             
@@ -657,7 +664,7 @@ class WorkspaceView {
         if (!this.currentPath || this.currentPath === '/') return;
         const parts = this.currentPath.split('/').filter(p => p);
         parts.pop();
-        this.currentPath = parts.join('/') || '/';
+        this.updateCurrentPath(parts.join('/') || '/');
         this.refresh();
     }
     
@@ -735,19 +742,22 @@ class WorkspaceView {
     
     async handleDelete() {
         if (!this.deleteItem) return;
+        const item = this.deleteItem;
+        const itemPath = item.path;
+        const itemName = item.name;
         
         try {
-            const recursive = this.deleteItem.type === 'directory';
-            await AppState.api.deleteItem(this.deleteItem.path, recursive);
+            const recursive = item.type === 'directory';
+            await AppState.api.deleteItem(itemPath, recursive);
             
-            Notifications.success(`Deleted: ${this.deleteItem.name}`);
+            Notifications.success(`Deleted: ${itemName}`);
             this.hideDeleteModal();
-            this.refresh();
             
             // Close tab if open
-            if (this.openFiles.has(this.deleteItem.path)) {
-                this.closeFileTab(this.deleteItem.path);
+            if (this.openFiles.has(itemPath)) {
+                this.closeFileTab(itemPath);
             }
+            this.refresh();
         } catch (error) {
             Notifications.error(`Failed to delete: ${error.message}`);
         }
@@ -833,6 +843,15 @@ class WorkspaceView {
         const div = document.createElement('div');
         div.textContent = text;
         return div.innerHTML;
+    }
+
+    updateCurrentPath(path = '/') {
+        this.currentPath = path || '/';
+        const breadcrumb = document.getElementById('workspace-breadcrumb');
+        if (breadcrumb) {
+            breadcrumb.textContent = this.currentPath;
+            breadcrumb.title = this.currentPath;
+        }
     }
 }
 
