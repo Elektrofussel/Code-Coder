@@ -335,7 +335,7 @@ class TestOrchestratorAPI:
         response = client.post(f"/api/orchestrator/resume?project={registered_project['id']}")
         assert response.status_code == 200
 
-        run_process_mock.assert_called_once_with(registered_project['path'], ['resume', '--max-loops', '2'])
+        run_process_mock.assert_called_once_with(registered_project['path'], ['resume', '--no-live', '--max-loops', '2'])
 
     @patch('coder.webui.routes.orchestrator.threading.Thread')
     @patch('coder.webui.routes.orchestrator._run_coder_process')
@@ -372,7 +372,7 @@ class TestOrchestratorAPI:
 
         payload = response.get_json()
         assert payload['message'] == 'Orchestrator recovery started'
-        run_process_mock.assert_called_once_with(registered_project['path'], ['recover', '--max-loops', '2'])
+        run_process_mock.assert_called_once_with(registered_project['path'], ['recover', '--no-live', '--max-loops', '2'])
 
     @patch('coder.webui.routes.orchestrator.stop_active_run')
     @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
