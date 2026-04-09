@@ -812,10 +812,11 @@ def resume_run() -> Any:
         }), 404
 
     status = _status_from_supervisor(project["id"], allow_repair=True, persist=True)
-    if not status or status["status"] != "paused":
+    current_status = str((status or {}).get("status") or "")
+    if not status or current_status not in {"paused", "resumeable"}:
         return jsonify({
             "success": False,
-            "error": "Orchestrator is not paused",
+            "error": "Orchestrator is not resumable",
             "data": status or _run_state.get_status(),
         }), 409
 
@@ -830,7 +831,7 @@ def resume_run() -> Any:
             "data": _status_from_supervisor(project["id"], allow_repair=True, persist=True) or _run_state.get_status(),
         })
 
-    args = ["resume"]
+    args = ["resume"] if current_status == "paused" else ["recover"]
     if current.get("maxLoops"):
         args.extend(["--max-loops", str(current["maxLoops"])])
 
@@ -861,7 +862,7 @@ def resume_run() -> Any:
 
     return jsonify({
         "success": True,
-        "message": "Orchestrator resume started",
+        "message": "Orchestrator resume started" if current_status == "paused" else "Orchestrator recovery started",
         "data": _run_state.get_status(),
     })
 

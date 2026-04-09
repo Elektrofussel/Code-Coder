@@ -337,6 +337,43 @@ class TestOrchestratorAPI:
 
         run_process_mock.assert_called_once_with(registered_project['path'], ['resume', '--max-loops', '2'])
 
+    @patch('coder.webui.routes.orchestrator.threading.Thread')
+    @patch('coder.webui.routes.orchestrator._run_coder_process')
+    @patch('coder.webui.routes.orchestrator.load_current_run')
+    @patch('coder.webui.routes.orchestrator.clear_pause_request')
+    @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
+    @patch('coder.webui.routes.orchestrator.supervisor_snapshot')
+    def test_resumeable_run_starts_recover_process(
+        self,
+        snapshot_mock,
+        reconcile_mock,
+        clear_pause_mock,
+        load_current_mock,
+        run_process_mock,
+        thread_mock,
+        client,
+        registered_project,
+    ):
+        """Resumeable runtimes should use the recover CLI path."""
+        snapshot_mock.return_value = {
+            'state': {'status': 'resumeable', 'runPid': 0},
+            'run': {'runId': 'run-3'},
+            'pause': {'requested': False},
+        }
+        load_current_mock.return_value = {'maxLoops': 2}
+        process = Mock()
+        process.poll.return_value = None
+        process.stdout = None
+        run_process_mock.return_value = process
+        thread_mock.return_value.start = Mock()
+
+        response = client.post(f"/api/orchestrator/resume?project={registered_project['id']}")
+        assert response.status_code == 200
+
+        payload = response.get_json()
+        assert payload['message'] == 'Orchestrator recovery started'
+        run_process_mock.assert_called_once_with(registered_project['path'], ['recover', '--max-loops', '2'])
+
     @patch('coder.webui.routes.orchestrator.stop_active_run')
     @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
     @patch('coder.webui.routes.orchestrator.supervisor_snapshot')

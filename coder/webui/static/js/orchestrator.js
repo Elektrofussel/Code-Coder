@@ -223,17 +223,18 @@ class OrchestratorManager {
 
         const isRunning = this.isActiveStatus(this.status);
         const isPaused = this.status === 'paused';
-        const isIdle = this.status === 'idle';
+        const canResume = ['paused', 'resumeable'].includes(this.status);
+        const isStartable = ['idle', 'resumeable', 'error'].includes(this.status);
         const hasProject = !!this.currentProject;
 
         if (startBtn) {
-            startBtn.disabled = !isIdle || !hasProject;
+            startBtn.disabled = !isStartable || !hasProject;
         }
         if (pauseBtn) {
             pauseBtn.disabled = !isRunning;
         }
         if (resumeBtn) {
-            resumeBtn.disabled = !isPaused;
+            resumeBtn.disabled = !canResume;
         }
         if (stopBtn) {
             stopBtn.disabled = !isRunning && !isPaused;
@@ -308,7 +309,7 @@ class OrchestratorManager {
             const result = await AppState.api.resumeOrchestrator(this.currentProject);
 
             if (result.success) {
-                Notifications?.success('Orchestrator resumed');
+                Notifications?.success(result.message || 'Orchestrator resumed');
                 this.updateStatus(result.data);
             } else {
                 Notifications?.error(result.error || 'Failed to resume orchestrator');
