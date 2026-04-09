@@ -651,23 +651,23 @@ def _get_git_remote_version() -> dict[str, Any]:
             timeout=120,
         )
         
-        # Get latest tag
+        # Prefer the VERSION file on the tracked branch. Tags can be stale or
+        # unrelated to the current release line on long-lived deployments.
         returncode, stdout, stderr = _run_command(
-            ["git", "describe", "--tags", "--abbrev=0", f"origin/{update_branch}"],
+            ["git", "show", f"origin/{update_branch}:VERSION"],
             cwd=REPO_PATH,
             timeout=30,
         )
-        
-        if returncode == 0 and stdout.strip():
-            remote_version = stdout.strip().lstrip("v")
-        else:
-            # Fallback: check origin/main VERSION file
+        remote_version = stdout.strip() if returncode == 0 and stdout.strip() else None
+
+        if not remote_version:
+            # Fallback to the latest reachable tag only if VERSION cannot be read.
             returncode, stdout, stderr = _run_command(
-                ["git", "show", f"origin/{update_branch}:VERSION"],
+                ["git", "describe", "--tags", "--abbrev=0", f"origin/{update_branch}"],
                 cwd=REPO_PATH,
                 timeout=30,
             )
-            remote_version = stdout.strip() if returncode == 0 else None
+            remote_version = stdout.strip().lstrip("v") if returncode == 0 and stdout.strip() else None
         
         # Check for commits behind
         _, behind_output, _ = _run_command(
