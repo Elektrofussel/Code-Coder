@@ -83,6 +83,9 @@ class ChatSession:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _response_queue: queue.Queue[str] = field(default_factory=queue.Queue)
     _is_generating: bool = False
+    _generation_started_at: float | None = None
+    _last_generation_duration_ms: int | None = None
+    _last_error: str | None = None
 
     def try_begin_generation(self) -> bool:
         """Mark this session as generating unless another request is active."""
@@ -90,11 +93,17 @@ class ChatSession:
             if self._is_generating:
                 return False
             self._is_generating = True
+            self._generation_started_at = time.time()
+            self._last_error = None
             return True
 
-    def end_generation(self) -> None:
-        """Clear the active generation flag."""
+    def end_generation(self, error: str | None = None) -> None:
+        """Clear the active generation flag and capture timing/error metadata."""
         with self._lock:
+            if self._generation_started_at is not None:
+                self._last_generation_duration_ms = int((time.time() - self._generation_started_at) * 1000)
+            self._generation_started_at = None
+            self._last_error = error
             self._is_generating = False
     
     def add_message(self, role: str, content: str) -> ChatMessage:
@@ -226,6 +235,18 @@ def _sync_session_history(project_id: str, session: ChatSession) -> list[ChatMes
         return list(session.messages)
 
 
+def _current_boss_agent_name() -> str | None:
+    """Return the currently assigned boss agent name, if configured."""
+    try:
+        from coder.config import load_cfg
+
+        cfg = load_cfg()
+        boss_name = (cfg.get("roles") or {}).get("boss")
+        return boss_name or None
+    except Exception:
+        return None
+
+
 def _validate_project(project_id: str | None) -> tuple[str | None, Any | None]:
     """Validate project presence and existence."""
     if not project_id:
@@ -274,6 +295,7 @@ def _send_message_sync(project_id: str, message: str) -> Any:
             "error": "Boss chat is already generating a response for this project",
         }), 409
 
+    generation_error: str | None = None
     try:
         user_msg = session.add_message("user", message)
         _save_chat_message(project_id, "user", message)
@@ -281,17 +303,24 @@ def _send_message_sync(project_id: str, message: str) -> Any:
         response_text = "".join(_get_boss_response(project_id, message, session))
         assistant_msg = session.add_message("assistant", response_text)
         _save_chat_message(project_id, "assistant", response_text)
+        duration_ms = None
+        if session._generation_started_at is not None:
+            duration_ms = int((time.time() - session._generation_started_at) * 1000)
 
         return jsonify({
             "success": True,
             "data": {
                 "userMessage": _serialize_message(user_msg),
                 "message": _serialize_message(assistant_msg),
+                "durationMs": duration_ms,
                 "projectId": project_id,
             },
         })
+    except Exception as exc:
+        generation_error = str(exc)
+        raise
     finally:
-        session.end_generation()
+        session.end_generation(generation_error)
 
 
 def _get_boss_response(project_id: str, message: str, session: ChatSession) -> Generator[str, None, None]:
@@ -468,6 +497,7 @@ def stream_chat() -> Response:
     def event_stream() -> Generator[str, None, None]:
         """Generate SSE events for chat response."""
         client_disconnected = False
+        generation_error: str | None = None
         # Add user message
         user_msg = session.add_message("user", message)
         _save_chat_message(project_id, "user", message)
@@ -495,6 +525,7 @@ def stream_chat() -> Response:
                     continue
 
                 if event_type == "error":
+                    generation_error = payload or "Unknown error"
                     yield f"data: {json.dumps({'type': 'error', 'message': payload or 'Unknown error'})}\n\n"
                     break
 
@@ -510,7 +541,7 @@ def stream_chat() -> Response:
             client_disconnected = True
             raise
         finally:
-            session.end_generation()
+            session.end_generation(generation_error)
             if not client_disconnected:
                 yield "data: [DONE]\n\n"
     
@@ -611,6 +642,10 @@ def get_chat_status() -> Any:
             "projectId": project_id,
             "messageCount": len(persisted_messages),
             "isGenerating": session._is_generating,
+            "bossAgent": _current_boss_agent_name(),
+            "generationStartedAt": session._generation_started_at,
+            "lastGenerationDurationMs": session._last_generation_duration_ms,
+            "lastError": session._last_error,
         },
     })
 

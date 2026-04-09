@@ -280,6 +280,7 @@ class WorkspaceView {
         element.className = `file-tree-item ${item.type}`;
         element.dataset.path = item.path;
         element.dataset.type = item.type;
+        element.dataset.level = String(level);
         element.style.paddingLeft = `${level * 16 + 8}px`;
         
         const isExpanded = this.expandedFolders.has(item.path);
@@ -389,7 +390,7 @@ class WorkspaceView {
                 
                 if (childrenContainer.children.length === 0) {
                     // Load children
-                    await this.loadDirectory(item.path, childrenContainer, 1);
+                    await this.loadDirectory(item.path, childrenContainer, Number(element.dataset.level || 0) + 1);
                 }
                 childrenContainer.style.display = 'block';
             }
@@ -655,8 +656,10 @@ class WorkspaceView {
         try {
             await AppState.api.uploadFile(targetPath, file, this.currentProject);
             Notifications.success(`Uploaded: ${file.name}`);
+            return true;
         } catch (error) {
             Notifications.error(`Failed to upload ${file.name}: ${error.message}`);
+            return false;
         }
     }
     
@@ -673,8 +676,12 @@ class WorkspaceView {
         input.type = 'file';
         input.multiple = true;
         input.onchange = async (e) => {
+            let uploadedAny = false;
             for (const file of e.target.files) {
-                await this.uploadFile(file, this.currentPath);
+                uploadedAny = (await this.uploadFile(file, this.currentPath)) || uploadedAny;
+            }
+            if (uploadedAny) {
+                await this.refresh();
             }
         };
         input.click();
@@ -714,7 +721,7 @@ class WorkspaceView {
         const path = this.createPath === '/' ? name : `${this.createPath}/${name}`;
         
         try {
-            await AppState.api.createFileOrDirectory(path, this.createType);
+            await AppState.api.createFileOrDirectory(path, this.createType, this.currentProject);
             Notifications.success(`Created ${this.createType}: ${name}`);
             this.hideCreateModal();
             this.refresh();
@@ -748,7 +755,7 @@ class WorkspaceView {
         
         try {
             const recursive = item.type === 'directory';
-            await AppState.api.deleteItem(itemPath, recursive);
+            await AppState.api.deleteItem(itemPath, recursive, this.currentProject);
             
             Notifications.success(`Deleted: ${itemName}`);
             this.hideDeleteModal();
@@ -790,7 +797,7 @@ class WorkspaceView {
         const newPath = parentPath === '/' ? newName : `${parentPath}/${newName}`;
         
         try {
-            await AppState.api.renameItem(oldPath, newPath);
+            await AppState.api.renameItem(oldPath, newPath, this.currentProject);
             Notifications.success(`Renamed to: ${newName}`);
             this.hideRenameModal();
             this.refresh();

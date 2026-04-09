@@ -18,8 +18,8 @@ def client():
         yield client
 
 
-def test_index_serves_git_updates_and_control_center_shell(client):
-    """The SPA shell should expose the core Git, Updates and Control Center anchors."""
+def test_index_serves_core_shells_for_git_updates_control_center_and_boss_chat(client):
+    """The SPA shell should expose the core Git, Updates, Control Center, Boss Chat and Workspace anchors."""
     response = client.get("/")
     assert response.status_code == 200
 
@@ -30,6 +30,10 @@ def test_index_serves_git_updates_and_control_center_shell(client):
     assert 'id="cc-setup-form"' in html
     assert 'id="git-workspace-name"' in html
     assert 'id="codecoder-update-card"' in html
+    assert 'id="boss-chat-project"' in html
+    assert 'id="boss-chat-send"' in html
+    assert 'id="btn-upload"' in html
+    assert 'id="workspace-up-btn"' in html
 
 
 def test_static_frontend_modules_are_served(client):

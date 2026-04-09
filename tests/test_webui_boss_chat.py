@@ -179,6 +179,7 @@ class TestBossChatWithProject:
         assert data['success'] is True
         assert 'data' in data
         assert 'message' in data['data']
+        assert 'durationMs' in data['data']
 
     def test_send_alias_matches_message_contract(self, client, registered_project, monkeypatch):
         """POST /send should behave like POST /message."""
@@ -287,6 +288,26 @@ class TestBossChatWithProject:
         assert 'data' in data
         assert 'projectId' in data['data']
         assert 'messageCount' in data['data']
+        assert 'bossAgent' in data['data']
+        assert 'lastGenerationDurationMs' in data['data']
+        assert 'lastError' in data['data']
+
+    def test_get_status_includes_generation_metadata(self, client, registered_project, monkeypatch):
+        """Status should expose boss identity and last generation metadata."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        monkeypatch.setattr(boss_chat_routes, "_current_boss_agent_name", lambda: "codex")
+        session = boss_chat_routes._get_chat_session(registered_project)
+        session._last_generation_duration_ms = 2345
+        session._last_error = None
+
+        response = client.get(f'/api/boss-chat/status?project={registered_project}')
+        assert response.status_code == 200
+
+        data = response.get_json()['data']
+        assert data['bossAgent'] == 'codex'
+        assert data['lastGenerationDurationMs'] == 2345
+        assert data['lastError'] is None
 
     def test_stream_close_does_not_raise_generator_exit_runtime_error(self, client, registered_project, monkeypatch):
         """Closing the SSE response should not raise a RuntimeError."""

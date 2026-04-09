@@ -11,6 +11,7 @@ class BossChatManager {
         this.sseConnection = null;
         this.messageIdCounter = 0;
         this.pendingResponseId = null;
+        this.generationInfo = null;
         
         // Initialize when DOM is ready
         if (document.readyState === 'loading') {
@@ -80,7 +81,10 @@ class BossChatManager {
      * Set the current project
      */
     setProject(projectId) {
+        this.closeSSE();
+        this.setStreaming(false);
         this.currentProject = projectId;
+        this.generationInfo = null;
 
         // Update project label
         if (this.projectLabel) {
@@ -96,6 +100,7 @@ class BossChatManager {
         this.clearMessages();
         if (projectId) {
             this.loadChatHistory();
+            this.refreshStatus();
         }
     }
 
@@ -116,6 +121,39 @@ class BossChatManager {
             console.error('Failed to load chat history:', error);
             Notifications?.error(error.message || 'Failed to load chat history');
         }
+    }
+
+    async refreshStatus() {
+        if (!this.currentProject) return;
+
+        try {
+            const result = await AppState.api.getBossChatStatus(this.currentProject);
+            if (result.success && result.data) {
+                this.generationInfo = result.data;
+                this.updateProjectLabel();
+            }
+        } catch (error) {
+            console.error('Failed to load boss chat status:', error);
+        }
+    }
+
+    updateProjectLabel() {
+        if (!this.projectLabel) return;
+        if (!this.currentProject) {
+            this.projectLabel.textContent = 'No project selected';
+            return;
+        }
+
+        const project = window.AppState?.projects?.find(p => p.id === this.currentProject);
+        const projectName = project ? project.name : this.currentProject;
+        const bossAgent = this.generationInfo?.bossAgent || 'boss';
+        const statusText = this.isStreaming
+            ? `Responding with ${bossAgent}...`
+            : this.generationInfo?.lastGenerationDurationMs
+                ? `Last reply ${this.formatDurationMs(this.generationInfo.lastGenerationDurationMs)} via ${bossAgent}`
+                : `Ready via ${bossAgent}`;
+
+        this.projectLabel.textContent = `${projectName} • ${statusText}`;
     }
 
     /**
@@ -218,6 +256,7 @@ class BossChatManager {
                         });
                         this.pendingResponseId = null;
                         this.setStreaming(false);
+                        this.refreshStatus();
                         this.closeSSE();
                         break;
 
@@ -230,6 +269,7 @@ class BossChatManager {
                         });
                         this.pendingResponseId = null;
                         this.setStreaming(false);
+                        this.refreshStatus();
                         this.closeSSE();
                         break;
 
@@ -258,6 +298,7 @@ class BossChatManager {
             });
             this.pendingResponseId = null;
             this.setStreaming(false);
+            this.refreshStatus();
             this.closeSSE();
         };
     }
@@ -338,6 +379,15 @@ class BossChatManager {
         if (!isStreaming) {
             this.pendingResponseId = null;
         }
+        this.updateProjectLabel();
+    }
+
+    formatDurationMs(durationMs) {
+        if (!durationMs || durationMs < 1000) {
+            return `${durationMs || 0}ms`;
+        }
+        const seconds = durationMs / 1000;
+        return seconds >= 10 ? `${seconds.toFixed(0)}s` : `${seconds.toFixed(1)}s`;
     }
 
     /**
