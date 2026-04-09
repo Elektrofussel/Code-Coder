@@ -21,6 +21,8 @@ from typing import Protocol, runtime_checkable
 from .provider_matrix import DEFAULT_CLAUDE_MODEL, agent_default_model
 
 CLAUDE_WRAPPER_MARKER = 'CODE_CODER_CLAUDE_WRAPPER'
+_CMD_PATH_CACHE_TTL_SECONDS = 300
+_cmd_path_cache: dict[str, tuple[float, str | None]] = {}
 
 
 @dataclass(frozen=True)
@@ -109,12 +111,21 @@ def check_agent_health(cmd: str) -> dict:
 
 
 def _resolve_cmd_path(cmd: str) -> str | None:
+    now = time.time()
+    cached = _cmd_path_cache.get(cmd)
+    if cached and (now - cached[0]) < _CMD_PATH_CACHE_TTL_SECONDS:
+        return cached[1]
+
     resolved = shutil.which(cmd)
     if resolved:
+        _cmd_path_cache[cmd] = (now, resolved)
         return resolved
     candidate = Path(cmd).expanduser()
     if candidate.exists() and os.access(candidate, os.X_OK):
-        return str(candidate)
+        resolved = str(candidate)
+        _cmd_path_cache[cmd] = (now, resolved)
+        return resolved
+    _cmd_path_cache[cmd] = (now, None)
     return None
 
 

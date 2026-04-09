@@ -76,7 +76,7 @@ def _get_cached_health(agent_name: str, cmd: str) -> dict:
     return health
 
 
-def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
+def _get_agent_status(agent_name: str, agent_config: dict, *, include_health: bool = True) -> dict:
     """Get agent status information.
     
     Args:
@@ -112,18 +112,27 @@ def _get_agent_status(agent_name: str, agent_config: dict) -> dict:
     else:
         api_key_configured = True  # Assume configured for other types
     
-    # Perform health check (with caching)
-    health = _get_cached_health(agent_name, cmd)
+    if include_health:
+        health = _get_cached_health(agent_name, cmd)
+        ready = available and api_key_configured and health["status"] == "online"
+    else:
+        health = {
+            "status": "unknown",
+            "latency_ms": None,
+            "version": None,
+            "cached": False,
+        }
+        ready = available and api_key_configured
     
     return {
         "available": available,
         "api_key_configured": api_key_configured,
-        "ready": available and api_key_configured and health["status"] == "online",
+        "ready": ready,
         "health": health,
     }
 
 
-def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = None) -> dict:
+def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = None, *, include_health: bool = True) -> dict:
     """Get agent configuration merged with catalog defaults.
     
     Args:
@@ -151,7 +160,7 @@ def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = 
             "name": agent_name,
             "cmd": user_config.get('cmd', ''),
             "model": user_config.get('model', ''),
-            "status": _get_agent_status(agent_name, user_config),
+            "status": _get_agent_status(agent_name, user_config, include_health=include_health),
         }
     
     # Merge user config with defaults
@@ -174,7 +183,7 @@ def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = 
     }
     
     # Add status
-    config["status"] = _get_agent_status(agent_name, config)
+    config["status"] = _get_agent_status(agent_name, config, include_health=include_health)
     
     # Add catalog info
     config["catalog"] = {
@@ -239,10 +248,10 @@ def list_agents() -> Any:
 
     for name in paginated_names:
         if name in configured_agents:
-            agent_info = _get_agent_config_with_defaults(name, configured_agents[name])
+            agent_info = _get_agent_config_with_defaults(name, configured_agents[name], include_health=False)
             agent_info["configured"] = True
         else:
-            agent_info = _get_agent_config_with_defaults(name, {})
+            agent_info = _get_agent_config_with_defaults(name, {}, include_health=False)
             agent_info["configured"] = False
         paginated_agents.append(agent_info)
     

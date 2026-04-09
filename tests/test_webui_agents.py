@@ -128,7 +128,7 @@ class TestAgentsAPI:
             }
         }
 
-        def fake_agent(name, cfg):
+        def fake_agent(name, cfg, include_health=True):
             return {'name': name, 'status': {}, 'cmd': cfg.get('cmd', ''), 'model': ''}
 
         config_with_defaults_mock.side_effect = fake_agent
