@@ -557,6 +557,52 @@ def run_codex_agent(agent: AgentSpec, prompt: str, workdir: Path, timeout: int =
     raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
 
 
+def run_codex_chat(agent: AgentSpec, prompt: str, workdir: Path, timeout: int = 180) -> str:
+    """Run Codex in a lightweight single-attempt chat mode.
+
+    Boss chat does not need workspace diff synthesis or the second fallback
+    variant without --skip-git-repo-check. Keeping this path compact reduces
+    failure latency and avoids treating a chat reply like a coder task.
+    """
+    prompt = _sanitize_prompt(prompt)
+    prefix = build_cmd(agent)
+    env = build_env(agent)
+    last_err = None
+    with tempfile.NamedTemporaryFile(prefix='codex-chat-', suffix='.txt', dir=str(workdir), delete=False) as tmp:
+        out_path = Path(tmp.name)
+
+    try:
+        cmd = prefix + ['exec', '--skip-git-repo-check', '-o', str(out_path), '-']
+        if out_path.exists():
+            out_path.write_text('', encoding='utf-8')
+        try:
+            p = subprocess.run(
+                cmd,
+                cwd=str(workdir),
+                input=prompt,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+            final_message = out_path.read_text(encoding='utf-8', errors='ignore').strip() if out_path.exists() else ''
+            if p.returncode == 0 and final_message:
+                return final_message
+            if p.returncode == 0 and (p.stdout.strip() or p.stderr.strip()):
+                return (p.stdout + '\n' + p.stderr).strip()
+            last_err = f"rc={p.returncode} {(p.stderr or p.stdout)[-400:]}"
+        except subprocess.TimeoutExpired as e:
+            last_err = _compact_error_text(e, timeout)
+        except Exception as e:
+            last_err = _compact_error_text(e, timeout)
+    finally:
+        try:
+            out_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    raise RuntimeError(f"Agent {agent.name} failed: {last_err}")
+
+
 def _extract_openai_content(payload: dict) -> str:
     choices = payload.get('choices') or []
     if not choices:

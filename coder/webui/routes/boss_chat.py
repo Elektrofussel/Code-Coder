@@ -338,7 +338,7 @@ def _get_boss_response(project_id: str, message: str, session: ChatSession) -> G
     import coder.orchestrator as orchestrator_module
     from coder.orchestrator_defs import agent_from_cfg
     from coder.orchestrator_prompts import build_boss_chat_prompt
-    from coder.adapters import run_agent
+    from coder.adapters import run_agent, run_codex_chat
 
     cfg = load_cfg()
     roles = cfg.get("roles", {})
@@ -362,7 +362,10 @@ def _get_boss_response(project_id: str, message: str, session: ChatSession) -> G
 
 Antworte direkt, konkret und hilfreich. Wenn du mehrere Punkte hast, nutze eine kurze nummerierte Liste.
 """
-    response_text = run_agent(boss, prompt, project_root, timeout=180).strip()
+    if boss.name == "codex":
+        response_text = run_codex_chat(boss, prompt, project_root, timeout=180).strip()
+    else:
+        response_text = run_agent(boss, prompt, project_root, timeout=180).strip()
     if not response_text:
         raise RuntimeError("Boss agent returned an empty response")
 
@@ -636,6 +639,10 @@ def get_chat_status() -> Any:
     session = _get_chat_session(project_id)
     persisted_messages = _sync_session_history(project_id, session)
     
+    elapsed_generation_ms = None
+    if session._generation_started_at is not None:
+        elapsed_generation_ms = max(0, int((time.time() - session._generation_started_at) * 1000))
+
     return jsonify({
         "success": True,
         "data": {
@@ -644,6 +651,7 @@ def get_chat_status() -> Any:
             "isGenerating": session._is_generating,
             "bossAgent": _current_boss_agent_name(),
             "generationStartedAt": session._generation_started_at,
+            "elapsedGenerationMs": elapsed_generation_ms,
             "lastGenerationDurationMs": session._last_generation_duration_ms,
             "lastError": session._last_error,
         },

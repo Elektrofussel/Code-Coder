@@ -289,6 +289,7 @@ class TestBossChatWithProject:
         assert 'projectId' in data['data']
         assert 'messageCount' in data['data']
         assert 'bossAgent' in data['data']
+        assert 'elapsedGenerationMs' in data['data']
         assert 'lastGenerationDurationMs' in data['data']
         assert 'lastError' in data['data']
 
@@ -306,8 +307,57 @@ class TestBossChatWithProject:
 
         data = response.get_json()['data']
         assert data['bossAgent'] == 'codex'
+        assert data['elapsedGenerationMs'] is None
         assert data['lastGenerationDurationMs'] == 2345
         assert data['lastError'] is None
+
+    def test_get_status_includes_elapsed_generation_time(self, client, registered_project):
+        """Status should expose an elapsed duration while generation is active."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        session = boss_chat_routes._get_chat_session(registered_project)
+        session._is_generating = True
+        session._generation_started_at = time.time() - 1.2
+        session._last_generation_duration_ms = None
+
+        response = client.get(f'/api/boss-chat/status?project={registered_project}')
+        assert response.status_code == 200
+
+        data = response.get_json()['data']
+        assert data['isGenerating'] is True
+        assert isinstance(data['elapsedGenerationMs'], int)
+        assert data['elapsedGenerationMs'] >= 1000
+
+    def test_get_boss_response_uses_codex_chat_runner_for_codex_boss(self, registered_project, monkeypatch):
+        """Codex boss chat should use the lightweight chat runner instead of coder mode."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        class DummyBoss:
+            name = 'codex'
+
+        monkeypatch.setattr('coder.orchestrator._build_boss_chat_context', lambda *_args, **_kwargs: 'CTX')
+        monkeypatch.setattr('coder.orchestrator_defs.agent_from_cfg', lambda *_args, **_kwargs: DummyBoss())
+        monkeypatch.setattr('coder.orchestrator_prompts.build_boss_chat_prompt', lambda *_args, **_kwargs: 'PROMPT')
+        monkeypatch.setattr('coder.config.load_cfg', lambda: {'roles': {'boss': 'codex'}})
+        monkeypatch.setattr(boss_chat_routes, 'get_registry', boss_chat_routes.get_registry)
+
+        called = {'codex_chat': 0, 'run_agent': 0}
+
+        def fake_codex_chat(agent, prompt, workdir, timeout=180):
+            called['codex_chat'] += 1
+            return 'READY'
+
+        def fake_run_agent(agent, prompt, workdir, timeout=180):
+            called['run_agent'] += 1
+            return 'WRONG'
+
+        monkeypatch.setattr('coder.adapters.run_codex_chat', fake_codex_chat)
+        monkeypatch.setattr('coder.adapters.run_agent', fake_run_agent)
+
+        chunks = list(boss_chat_routes._get_boss_response(registered_project, 'Hello', boss_chat_routes._get_chat_session(registered_project)))
+        assert ''.join(chunks) == 'READY'
+        assert called['codex_chat'] == 1
+        assert called['run_agent'] == 0
 
     def test_stream_close_does_not_raise_generator_exit_runtime_error(self, client, registered_project, monkeypatch):
         """Closing the SSE response should not raise a RuntimeError."""

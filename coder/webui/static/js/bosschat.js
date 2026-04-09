@@ -12,6 +12,7 @@ class BossChatManager {
         this.messageIdCounter = 0;
         this.pendingResponseId = null;
         this.generationInfo = null;
+        this.statusRefreshTimer = null;
         
         // Initialize when DOM is ready
         if (document.readyState === 'loading') {
@@ -147,8 +148,11 @@ class BossChatManager {
         const project = window.AppState?.projects?.find(p => p.id === this.currentProject);
         const projectName = project ? project.name : this.currentProject;
         const bossAgent = this.generationInfo?.bossAgent || 'boss';
+        const elapsedMs = this.generationInfo?.elapsedGenerationMs || 0;
         const statusText = this.isStreaming
-            ? `Responding with ${bossAgent}...`
+            ? elapsedMs > 0
+                ? `Responding ${this.formatDurationMs(elapsedMs)} via ${bossAgent}...`
+                : `Responding with ${bossAgent}...`
             : this.generationInfo?.lastGenerationDurationMs
                 ? `Last reply ${this.formatDurationMs(this.generationInfo.lastGenerationDurationMs)} via ${bossAgent}`
                 : `Ready via ${bossAgent}`;
@@ -206,6 +210,7 @@ class BossChatManager {
         }
 
         this.setStreaming(true);
+        this.startStatusRefresh();
 
         // Create placeholder for assistant response
         const responseId = `msg-${++this.messageIdCounter}`;
@@ -308,6 +313,7 @@ class BossChatManager {
      */
     async sendMessageRegular(message) {
         this.setStreaming(true);
+        this.startStatusRefresh();
 
         // Show loading indicator
         const loadingId = `msg-${++this.messageIdCounter}`;
@@ -378,8 +384,28 @@ class BossChatManager {
         }
         if (!isStreaming) {
             this.pendingResponseId = null;
+            this.stopStatusRefresh();
         }
         this.updateProjectLabel();
+    }
+
+    startStatusRefresh() {
+        this.stopStatusRefresh();
+        this.refreshStatus();
+        this.statusRefreshTimer = window.setInterval(() => {
+            if (!this.currentProject || !this.isStreaming) {
+                this.stopStatusRefresh();
+                return;
+            }
+            this.refreshStatus();
+        }, 3000);
+    }
+
+    stopStatusRefresh() {
+        if (this.statusRefreshTimer) {
+            window.clearInterval(this.statusRefreshTimer);
+            this.statusRefreshTimer = null;
+        }
     }
 
     formatDurationMs(durationMs) {

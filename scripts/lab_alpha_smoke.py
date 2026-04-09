@@ -66,7 +66,7 @@ def _exercise_boss_chat(base_url: str, project_id: str) -> dict[str, Any]:
         base_url,
         f"/api/boss-chat/message?project={project_id}",
         {"message": "Antworte nur mit READY."},
-        timeout=90,
+        timeout=210,
     )
     _expect(status == 200, f"boss chat message returned {status}")
 
