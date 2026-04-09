@@ -1,6 +1,6 @@
 /**
  * Code-Coder WebUI - Boss Chat Module
- * Handles Boss chat interface, messaging, and streaming responses
+ * Handles Boss chat interface, messaging, streaming responses, and async job mode
  */
 
 class BossChatManager {
@@ -13,7 +13,16 @@ class BossChatManager {
         this.pendingResponseId = null;
         this.generationInfo = null;
         this.statusRefreshTimer = null;
-        
+        this.currentJobId = null;
+        this.jobPollTimer = null;
+
+        // Configuration
+        this.config = {
+            useAsyncMode: false,  // Enable for long-running operations
+            jobPollInterval: 2000,  // Poll interval for async jobs (ms)
+            statusRefreshInterval: 3000,  // Status refresh interval (ms)
+        };
+
         // Initialize when DOM is ready
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', () => this.init());
@@ -28,6 +37,7 @@ class BossChatManager {
     init() {
         this.setupEventListeners();
         this.setupChatInterface();
+        this.createCancelButton();
     }
 
     /**
@@ -79,13 +89,33 @@ class BossChatManager {
     }
 
     /**
+     * Create cancel button (hidden by default)
+     */
+    createCancelButton() {
+        const inputContainer = document.querySelector('.chat-input-container');
+        if (!inputContainer) return;
+
+        this.cancelButton = document.createElement('button');
+        this.cancelButton.className = 'btn btn-danger';
+        this.cancelButton.id = 'boss-chat-cancel';
+        this.cancelButton.innerHTML = '<i class="fas fa-stop"></i>';
+        this.cancelButton.title = 'Cancel generation';
+        this.cancelButton.style.display = 'none';
+        this.cancelButton.addEventListener('click', () => this.cancelGeneration());
+
+        inputContainer.appendChild(this.cancelButton);
+    }
+
+    /**
      * Set the current project
      */
     setProject(projectId) {
         this.closeSSE();
+        this.stopJobPolling();
         this.setStreaming(false);
         this.currentProject = projectId;
         this.generationInfo = null;
+        this.currentJobId = null;
 
         // Update project label
         if (this.projectLabel) {
@@ -131,6 +161,13 @@ class BossChatManager {
             const result = await AppState.api.getBossChatStatus(this.currentProject);
             if (result.success && result.data) {
                 this.generationInfo = result.data;
+                this.currentJobId = result.data.currentJobId;
+
+                // If there's an active job, start polling
+                if (this.currentJobId && result.data.isGenerating) {
+                    this.startJobPolling();
+                }
+
                 this.updateProjectLabel();
             }
         } catch (error) {
@@ -149,13 +186,21 @@ class BossChatManager {
         const projectName = project ? project.name : this.currentProject;
         const bossAgent = this.generationInfo?.bossAgent || 'boss';
         const elapsedMs = this.generationInfo?.elapsedGenerationMs || 0;
-        const statusText = this.isStreaming
-            ? elapsedMs > 0
-                ? `Responding ${this.formatDurationMs(elapsedMs)} via ${bossAgent}...`
-                : `Responding with ${bossAgent}...`
-            : this.generationInfo?.lastGenerationDurationMs
-                ? `Last reply ${this.formatDurationMs(this.generationInfo.lastGenerationDurationMs)} via ${bossAgent}`
-                : `Ready via ${bossAgent}`;
+
+        let statusText;
+        if (this.isStreaming) {
+            if (this.currentJobId) {
+                statusText = `Processing via ${bossAgent} (async)...`;
+            } else if (elapsedMs > 0) {
+                statusText = `Responding ${this.formatDurationMs(elapsedMs)} via ${bossAgent}...`;
+            } else {
+                statusText = `Responding with ${bossAgent}...`;
+            }
+        } else if (this.generationInfo?.lastGenerationDurationMs) {
+            statusText = `Last reply ${this.formatDurationMs(this.generationInfo.lastGenerationDurationMs)} via ${bossAgent}`;
+        } else {
+            statusText = `Ready via ${bossAgent}`;
+        }
 
         this.projectLabel.textContent = `${projectName} • ${statusText}`;
     }
@@ -187,17 +232,194 @@ class BossChatManager {
 
         // Send message
         try {
-            // Option 1: Use streaming (SSE)
-            if (typeof EventSource !== 'undefined') {
+            if (this.config.useAsyncMode) {
+                await this.sendMessageAsync(message);
+            } else if (typeof EventSource !== 'undefined') {
                 this.sendMessageStreaming(message);
             } else {
-                // Option 2: Use regular POST
                 this.sendMessageRegular(message);
             }
         } catch (error) {
             console.error('Failed to send message:', error);
             Notifications?.error('Failed to send message');
             this.setStreaming(false);
+        }
+    }
+
+    /**
+     * Send message using async job mode
+     */
+    async sendMessageAsync(message) {
+        try {
+            const result = await AppState.api.sendBossChatMessageAsync(this.currentProject, message);
+
+            if (result.success && result.data?.jobId) {
+                this.currentJobId = result.data.jobId;
+                this.setStreaming(true);
+
+                // Create placeholder for assistant response
+                const responseId = `msg-${++this.messageIdCounter}`;
+                this.pendingResponseId = responseId;
+                this.addMessage({
+                    id: responseId,
+                    role: 'assistant',
+                    content: '<i class="fas fa-circle-notch fa-spin"></i> Processing...',
+                    timestamp: Date.now() / 1000,
+                    isStreaming: true,
+                });
+
+                // Start polling for job status
+                this.startJobPolling();
+            } else {
+                throw new Error(result.error || 'Failed to create async job');
+            }
+        } catch (error) {
+            console.error('Async send failed:', error);
+            Notifications?.error(error.message || 'Failed to send message');
+            this.setStreaming(false);
+        }
+    }
+
+    /**
+     * Start polling for async job status
+     */
+    startJobPolling() {
+        this.stopJobPolling();
+        this.refreshStatus();
+
+        this.jobPollTimer = window.setInterval(async () => {
+            if (!this.currentJobId || !this.currentProject) {
+                this.stopJobPolling();
+                return;
+            }
+
+            try {
+                const result = await AppState.api.getBossChatJobStatus(this.currentProject, this.currentJobId);
+
+                if (result.success && result.data) {
+                    const job = result.data;
+
+                    switch (job.status) {
+                        case 'completed':
+                            this.handleAsyncJobComplete(job);
+                            break;
+                        case 'failed':
+                            this.handleAsyncJobError(job.error || 'Job failed');
+                            break;
+                        case 'cancelled':
+                            this.handleAsyncJobCancelled();
+                            break;
+                        case 'running':
+                            // Update status to show progress
+                            this.updateProjectLabel();
+                            break;
+                    }
+                }
+            } catch (error) {
+                console.error('Job polling failed:', error);
+            }
+        }, this.config.jobPollInterval);
+    }
+
+    /**
+     * Stop polling for job status
+     */
+    stopJobPolling() {
+        if (this.jobPollTimer) {
+            window.clearInterval(this.jobPollTimer);
+            this.jobPollTimer = null;
+        }
+    }
+
+    /**
+     * Handle async job completion
+     */
+    handleAsyncJobComplete(job) {
+        this.stopJobPolling();
+
+        if (this.pendingResponseId && job.result?.message) {
+            this.updateMessage(this.pendingResponseId, {
+                content: job.result.message.content,
+                isStreaming: false,
+                timestamp: job.result.message.timestamp,
+            });
+        }
+
+        this.pendingResponseId = null;
+        this.setStreaming(false);
+        this.currentJobId = null;
+        Notifications?.success(`Response received in ${this.formatDurationMs(job.durationMs)}`);
+    }
+
+    /**
+     * Handle async job error
+     */
+    handleAsyncJobError(error) {
+        this.stopJobPolling();
+
+        if (this.pendingResponseId) {
+            this.updateMessage(this.pendingResponseId, {
+                content: `\n\n[Error: ${error}]`,
+                isStreaming: false,
+            });
+        }
+
+        this.pendingResponseId = null;
+        this.setStreaming(false);
+        this.currentJobId = null;
+        Notifications?.error(error);
+    }
+
+    /**
+     * Handle async job cancellation
+     */
+    handleAsyncJobCancelled() {
+        this.stopJobPolling();
+
+        if (this.pendingResponseId) {
+            this.updateMessage(this.pendingResponseId, {
+                content: '\n\n[Cancelled]',
+                isStreaming: false,
+            });
+        }
+
+        this.pendingResponseId = null;
+        this.setStreaming(false);
+        this.currentJobId = null;
+        Notifications?.info('Generation cancelled');
+    }
+
+    /**
+     * Cancel current generation
+     */
+    async cancelGeneration() {
+        if (!this.currentProject) return;
+
+        try {
+            // If we have an async job, cancel it
+            if (this.currentJobId) {
+                const result = await AppState.api.cancelBossChatJob(this.currentProject, this.currentJobId);
+                if (result.success) {
+                    this.handleAsyncJobCancelled();
+                }
+            } else {
+                // Cancel regular generation
+                const result = await AppState.api.cancelBossChatGeneration(this.currentProject);
+                if (result.success) {
+                    this.closeSSE();
+                    if (this.pendingResponseId) {
+                        this.updateMessage(this.pendingResponseId, {
+                            content: '\n\n[Cancelled]',
+                            isStreaming: false,
+                        });
+                    }
+                    this.setStreaming(false);
+                    Notifications?.info('Generation cancelled');
+                }
+            }
+        } catch (error) {
+            console.error('Cancel failed:', error);
+            Notifications?.error('Failed to cancel generation');
         }
     }
 
@@ -266,7 +488,7 @@ class BossChatManager {
                         break;
 
                     case 'error':
-                        // Error occurred
+                        // Error occurred - use formatted error message
                         console.error('Chat error:', data.message);
                         this.updateMessage(responseId, {
                             content: fullContent + `\n\n[Error: ${data.message}]`,
@@ -276,6 +498,11 @@ class BossChatManager {
                         this.setStreaming(false);
                         this.refreshStatus();
                         this.closeSSE();
+
+                        // Show toast notification for errors
+                        if (data.errorCode && data.errorCode !== 'CANCELLED') {
+                            Notifications?.error(data.message);
+                        }
                         break;
 
                     default:
@@ -305,6 +532,7 @@ class BossChatManager {
             this.setStreaming(false);
             this.refreshStatus();
             this.closeSSE();
+            Notifications?.error('Connection error. Please try again.');
         };
     }
 
@@ -339,11 +567,14 @@ class BossChatManager {
                     timestamp: result.data.message?.timestamp || Date.now() / 1000,
                 });
             } else {
+                // Handle error with formatted message
+                const errorMsg = result.error || 'Failed to get response';
                 this.addMessage({
                     role: 'assistant',
-                    content: `Error: ${result.error || 'Failed to get response'}`,
+                    content: `Error: ${errorMsg}`,
                     timestamp: Date.now() / 1000,
                 });
+                Notifications?.error(errorMsg);
             }
         } catch (error) {
             console.error('Failed to send message:', error);
@@ -353,6 +584,7 @@ class BossChatManager {
                 content: 'Sorry, I encountered an error. Please try again.',
                 timestamp: Date.now() / 1000,
             });
+            Notifications?.error(error.message || 'Failed to send message');
         } finally {
             this.setStreaming(false);
         }
@@ -373,15 +605,25 @@ class BossChatManager {
      */
     setStreaming(isStreaming) {
         this.isStreaming = isStreaming;
+
+        // Update send button
         if (this.sendButton) {
             this.sendButton.disabled = isStreaming;
-            this.sendButton.innerHTML = isStreaming 
-                ? '<i class="fas fa-spinner fa-spin"></i>' 
+            this.sendButton.innerHTML = isStreaming
+                ? '<i class="fas fa-spinner fa-spin"></i>'
                 : '<i class="fas fa-paper-plane"></i>';
         }
+
+        // Update input field
         if (this.inputField) {
             this.inputField.disabled = isStreaming;
         }
+
+        // Toggle cancel button
+        if (this.cancelButton) {
+            this.cancelButton.style.display = isStreaming ? 'inline-flex' : 'none';
+        }
+
         if (!isStreaming) {
             this.pendingResponseId = null;
             this.stopStatusRefresh();
@@ -398,7 +640,7 @@ class BossChatManager {
                 return;
             }
             this.refreshStatus();
-        }, 3000);
+        }, this.config.statusRefreshInterval);
     }
 
     stopStatusRefresh() {
@@ -472,7 +714,7 @@ class BossChatManager {
         const avatar = isUser ? 'user' : 'robot';
         const author = isUser ? 'You' : 'Boss';
         const time = this.formatTime(message.timestamp);
-        const content = message.isStreaming 
+        const content = message.isStreaming
             ? message.content || '<span class="typing-indicator">...</span>'
             : this.formatContent(message.content);
 
@@ -500,7 +742,7 @@ class BossChatManager {
         if (el) {
             const contentEl = el.querySelector('.message-text');
             if (contentEl) {
-                contentEl.innerHTML = message.isStreaming 
+                contentEl.innerHTML = message.isStreaming
                     ? message.content || '<span class="typing-indicator">...</span>'
                     : this.formatContent(message.content);
             }
@@ -628,10 +870,20 @@ class BossChatManager {
     }
 
     /**
+     * Enable/disable async mode
+     */
+    setAsyncMode(enabled) {
+        this.config.useAsyncMode = enabled;
+        console.log(`Boss Chat async mode: ${enabled ? 'enabled' : 'disabled'}`);
+    }
+
+    /**
      * Cleanup resources
      */
     destroy() {
         this.closeSSE();
+        this.stopJobPolling();
+        this.stopStatusRefresh();
     }
 }
 

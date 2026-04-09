@@ -25,19 +25,21 @@ from ...config import load_cfg, get_state
 from ...orchestrator_process import _pid_alive, reconcile_runtime_state, stop_active_run
 from ...orchestrator_recovery import supervisor_snapshot
 from ...orchestrator_state import clear_pause_request, load_current_run, request_pause_run
+from ...orchestrator_status import (
+    OrchestratorState,
+    normalize_state,
+    determine_state_from_runtime,
+    get_state_metadata,
+    CONTROLLABLE_STATES,
+    ACTIVE_STATES,
+    RESUMABLE_STATES,
+)
 
 bp = Blueprint("orchestrator", __name__, url_prefix="/api/orchestrator")
 
-ACTIVE_RUNTIME_STATUSES = {
-    "running",
-    "warmup",
-    "recovering",
-    "dispatch",
-    "starting",
-    "slow",
-    "degraded",
-}
-CONTROLLABLE_RUNTIME_STATUSES = ACTIVE_RUNTIME_STATUSES | {"paused"}
+# Legacy status compatibility - use OrchestratorState enum for new code
+ACTIVE_RUNTIME_STATUSES = ACTIVE_STATES | {"warmup", "dispatch", "slow", "degraded"}
+CONTROLLABLE_RUNTIME_STATUSES = CONTROLLABLE_STATES | {"paused", "warmup", "dispatch", "slow", "degraded"}
 
 # ============================================================================
 # GLOBAL STATE VARIABLES - READ CAREFULLY
@@ -69,12 +71,19 @@ CONTROLLABLE_RUNTIME_STATUSES = ACTIVE_RUNTIME_STATUSES | {"paused"}
 # ============================================================================
 
 
+# Use canonical OrchestratorState from orchestrator_status module
+# Maintained for backward compatibility - new code should use OrchestratorState directly
 class OrchestratorStatus(str, Enum):
-    """Orchestrator execution statuses."""
-    IDLE = "idle"
-    RUNNING = "running"
-    PAUSED = "paused"
-    ERROR = "error"
+    """Orchestrator execution statuses (legacy - use OrchestratorState)."""
+    IDLE = OrchestratorState.IDLE.value
+    RUNNING = OrchestratorState.RUNNING.value
+    PAUSED = OrchestratorState.PAUSED.value
+    ERROR = OrchestratorState.FAILED.value
+    STARTING = OrchestratorState.STARTING.value
+    STOPPING = OrchestratorState.STOPPING.value
+    RESUMABLE = OrchestratorState.RESUMABLE.value
+    RECOVERING = OrchestratorState.RECOVERING.value
+    COMPLETED = OrchestratorState.COMPLETED.value
 
 
 @dataclass
@@ -234,7 +243,7 @@ def _status_from_supervisor(
     project_root = Path(project["path"])
     if not project_root.exists():
         return {
-            "status": OrchestratorStatus.IDLE.value,
+            "status": OrchestratorState.IDLE.value,
             "projectId": project["id"],
             "projectPath": project["path"],
             "isRunning": False,
@@ -263,7 +272,14 @@ def _status_from_supervisor(
     snapshot = supervisor_snapshot(project_root, cfg=cfg, persist=persist)
     run = snapshot.get("run") or {}
     state = snapshot.get("state") or {}
-    status = str(state.get("status") or OrchestratorStatus.IDLE.value)
+    
+    # Use canonical state determination
+    has_active_process = bool(state.get("runPid") and _pid_alive(int(state.get("runPid") or 0)))
+    canonical_state = determine_state_from_runtime(run, snapshot, has_active_process)
+    status = canonical_state.value
+    
+    # Get state metadata for UI
+    state_meta = get_state_metadata(canonical_state)
 
     payload = {
         "status": status,
@@ -273,11 +289,15 @@ def _status_from_supervisor(
         "endTime": run.get("finishedAt"),
         "duration": None,
         "errorMessage": state.get("staleReason") or run.get("lastError") or "",
-        "isRunning": status in ("running", "warmup", "recovering", "dispatch", "starting", "slow", "degraded"),
+        "isRunning": canonical_state in ACTIVE_STATES,
+        "isControllable": canonical_state in CONTROLLABLE_STATES,
+        "isResumable": canonical_state in RESUMABLE_STATES,
         "runId": run.get("runId") or state.get("runId") or "",
         "runPid": state.get("runPid") or run.get("pid") or 0,
         "source": "supervisor",
         "supervisor": snapshot,
+        "stateMetadata": state_meta,
+        "canonicalState": status,
     }
     if not allow_repair and not persist:
         with _supervisor_status_cache_lock:
@@ -559,20 +579,33 @@ def get_status() -> Any:
         project: (optional) Filter by project ID
         
     Returns:
-        JSON response with current status.
+        JSON response with current status including canonical state metadata.
     """
     project_id = request.args.get("project")
 
     runtime_status = _status_from_supervisor(project_id)
     if runtime_status is not None:
+        # Ensure stateMetadata is present
+        if "stateMetadata" not in runtime_status:
+            canonical = normalize_state(runtime_status.get("status"))
+            runtime_status["stateMetadata"] = get_state_metadata(canonical)
+            runtime_status["canonicalState"] = canonical.value
         return jsonify({
             "success": True,
             "data": runtime_status,
         })
 
+    # Memory-only status - enrich with canonical state
+    memory_status = _run_state.get_status()
+    canonical = normalize_state(memory_status.get("status"))
+    memory_status["stateMetadata"] = get_state_metadata(canonical)
+    memory_status["canonicalState"] = canonical.value
+    memory_status["isRunning"] = canonical in ACTIVE_STATES
+    memory_status["isControllable"] = canonical in CONTROLLABLE_STATES
+
     return jsonify({
         "success": True,
-        "data": _run_state.get_status(),
+        "data": memory_status,
     })
 
 
@@ -812,8 +845,8 @@ def resume_run() -> Any:
         }), 404
 
     status = _status_from_supervisor(project["id"], allow_repair=True, persist=True)
-    current_status = str((status or {}).get("status") or "")
-    if not status or current_status not in {"paused", "resumeable"}:
+    current_status = normalize_state(str((status or {}).get("status") or ""))
+    if not status or current_status not in RESUMABLE_STATES:
         return jsonify({
             "success": False,
             "error": "Orchestrator is not resumable",
@@ -831,7 +864,7 @@ def resume_run() -> Any:
             "data": _status_from_supervisor(project["id"], allow_repair=True, persist=True) or _run_state.get_status(),
         })
 
-    args = ["resume", "--no-live"] if current_status == "paused" else ["recover", "--no-live"]
+    args = ["resume", "--no-live"] if current_status == OrchestratorState.PAUSED else ["recover", "--no-live"]
     if current.get("maxLoops"):
         args.extend(["--max-loops", str(current["maxLoops"])])
 
@@ -862,7 +895,7 @@ def resume_run() -> Any:
 
     return jsonify({
         "success": True,
-        "message": "Orchestrator resume started" if current_status == "paused" else "Orchestrator recovery started",
+        "message": "Orchestrator resume started" if current_status == OrchestratorState.PAUSED else "Orchestrator recovery started",
         "data": _run_state.get_status(),
     })
 

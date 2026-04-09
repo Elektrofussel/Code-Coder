@@ -1,4 +1,12 @@
-"""Tests for Code-Coder WebUI Boss Chat routes."""
+"""Tests for Code-Coder WebUI Boss Chat routes.
+
+Covers:
+- Basic API endpoints
+- Streaming functionality
+- Async job mode
+- Cancel functionality
+- Error handling and timeouts
+"""
 
 import threading
 import json
@@ -44,6 +52,10 @@ def registered_project(tmp_path):
         pass
 
 
+# =============================================================================
+# BASIC API TESTS
+# =============================================================================
+
 class TestBossChatAPI:
     """Test boss_chat API endpoints."""
 
@@ -55,6 +67,7 @@ class TestBossChatAPI:
         data = response.get_json()
         assert data['success'] is False
         assert 'error' in data
+        assert data.get('errorCode') == 'MISSING_PROJECT'
 
     def test_get_chat_history_nonexistent_project_returns_404(self, client):
         """Test GET /api/boss-chat with nonexistent project returns 404."""
@@ -63,6 +76,7 @@ class TestBossChatAPI:
 
         data = response.get_json()
         assert data['success'] is False
+        assert data.get('errorCode') == 'PROJECT_NOT_FOUND'
 
     def test_send_message_without_project_returns_400(self, client):
         """Test POST /api/boss-chat/message without project returns 400."""
@@ -75,6 +89,7 @@ class TestBossChatAPI:
 
         data = response.get_json()
         assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
 
     def test_send_message_nonexistent_project_returns_404(self, client):
         """Test POST /api/boss-chat/message with nonexistent project returns 404."""
@@ -85,6 +100,10 @@ class TestBossChatAPI:
         )
         assert response.status_code == 404
 
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'PROJECT_NOT_FOUND'
+
     def test_send_message_empty_message_returns_400(self, client, registered_project):
         """Test POST /api/boss-chat/message with empty message returns 400."""
         response = client.post(
@@ -93,6 +112,10 @@ class TestBossChatAPI:
             content_type='application/json'
         )
         assert response.status_code == 400
+
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'EMPTY_MESSAGE'
 
     def test_send_message_no_json_returns_400(self, client, registered_project):
         """Test POST /api/boss-chat/message without JSON returns 400."""
@@ -103,17 +126,31 @@ class TestBossChatAPI:
         )
         assert response.status_code == 400
 
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'INVALID_CONTENT_TYPE'
+
     def test_stream_without_project_returns_error_stream(self, client):
         """Test GET /api/boss-chat/stream without project returns error stream."""
         response = client.get('/api/boss-chat/stream')
         assert response.status_code == 200
         assert 'text/event-stream' in response.content_type
 
-    def test_stream_empty_message_returns_error_stream(self, client):
+        # Read the stream
+        stream_data = b''.join(response.response).decode('utf-8')
+        assert 'error' in stream_data
+        assert 'MISSING_PROJECT' in stream_data
+
+    def test_stream_empty_message_returns_error_stream(self, client, registered_project):
         """Test GET /api/boss-chat/stream with empty message returns error stream."""
-        response = client.get('/api/boss-chat/stream?project=test_project')
+        response = client.get(f'/api/boss-chat/stream?project={registered_project}')
         assert response.status_code == 200
         assert 'text/event-stream' in response.content_type
+
+        # Read the stream
+        stream_data = b''.join(response.response).decode('utf-8')
+        assert 'error' in stream_data
+        assert 'EMPTY_MESSAGE' in stream_data
 
     def test_clear_history_without_project_returns_400(self, client):
         """Test POST /api/boss-chat/clear without project returns 400."""
@@ -122,11 +159,16 @@ class TestBossChatAPI:
 
         data = response.get_json()
         assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
 
     def test_clear_history_nonexistent_project_returns_404(self, client):
         """Test POST /api/boss-chat/clear with nonexistent project returns 404."""
         response = client.post('/api/boss-chat/clear?project=nonexistent_project_xyz')
         assert response.status_code == 404
+
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'PROJECT_NOT_FOUND'
 
     def test_get_status_without_project_returns_400(self, client):
         """Test GET /api/boss-chat/status without project returns 400."""
@@ -135,12 +177,21 @@ class TestBossChatAPI:
 
         data = response.get_json()
         assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
 
     def test_get_status_nonexistent_project_returns_404(self, client):
         """Test GET /api/boss-chat/status with nonexistent project returns 404."""
         response = client.get('/api/boss-chat/status?project=nonexistent_project_xyz')
         assert response.status_code == 404
 
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'PROJECT_NOT_FOUND'
+
+
+# =============================================================================
+# PROJECT-SPECIFIC TESTS
+# =============================================================================
 
 class TestBossChatWithProject:
     """Test boss_chat API with an active project."""
@@ -240,6 +291,8 @@ class TestBossChatWithProject:
         payload = second.get_json()
         assert payload['success'] is False
         assert 'already generating' in payload['error']
+        assert payload.get('errorCode') == 'ALREADY_GENERATING'
+        assert payload.get('isGenerating') is True
         assert statuses == [200]
 
     def test_stream_rejects_parallel_generation_with_error_event(self, client, registered_project, monkeypatch):
@@ -267,6 +320,7 @@ class TestBossChatWithProject:
         release.set()
         session.end_generation()
         assert 'already generating' in first
+        assert 'ALREADY_GENERATING' in first
         assert '[DONE]' in second
 
     def test_clear_history_success(self, client, registered_project):
@@ -292,6 +346,7 @@ class TestBossChatWithProject:
         assert 'elapsedGenerationMs' in data['data']
         assert 'lastGenerationDurationMs' in data['data']
         assert 'lastError' in data['data']
+        assert 'currentJobId' in data['data']
 
     def test_get_status_includes_generation_metadata(self, client, registered_project, monkeypatch):
         """Status should expose boss identity and last generation metadata."""
@@ -403,6 +458,245 @@ class TestBossChatWithProject:
         assert '[DONE]' in payload
 
 
+# =============================================================================
+# ASYNC JOB MODE TESTS
+# =============================================================================
+
+class TestAsyncJobMode:
+    """Test async job mode functionality."""
+
+    def test_create_async_job_requires_project(self, client):
+        """Creating an async job requires a project parameter."""
+        response = client.post(
+            '/api/boss-chat/jobs',
+            json={'message': 'Hello'},
+            content_type='application/json'
+        )
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
+
+    def test_create_async_job_requires_message(self, client, registered_project):
+        """Creating an async job requires a non-empty message."""
+        response = client.post(
+            f'/api/boss-chat/jobs?project={registered_project}',
+            json={'message': ''},
+            content_type='application/json'
+        )
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'EMPTY_MESSAGE'
+
+    def test_create_async_job_returns_job_id(self, client, registered_project, monkeypatch):
+        """Creating an async job should return a job ID."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def fake_response(*_args, **_kwargs):
+            yield "Test response"
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", fake_response)
+
+        response = client.post(
+            f'/api/boss-chat/jobs?project={registered_project}',
+            json={'message': 'Hello'},
+            content_type='application/json'
+        )
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert 'data' in data
+        assert 'jobId' in data['data']
+        assert 'status' in data['data']
+        assert data['data']['status'] == 'pending'
+
+        # Wait for job to complete
+        job_id = data['data']['jobId']
+        time.sleep(0.5)
+
+        # Cleanup
+        with boss_chat_routes._jobs_lock:
+            boss_chat_routes._active_jobs.pop(job_id, None)
+
+    def test_get_job_status_requires_project(self, client):
+        """Getting job status requires a project parameter."""
+        response = client.get('/api/boss-chat/jobs/test-job-id')
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
+
+    def test_get_job_status_returns_not_found_for_unknown_job(self, client, registered_project):
+        """Getting status for unknown job returns 404."""
+        response = client.get(f'/api/boss-chat/jobs/nonexistent-job?project={registered_project}')
+        assert response.status_code == 404
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'JOB_NOT_FOUND'
+
+    def test_get_job_status_validates_project(self, client, registered_project):
+        """Getting job status validates project ownership."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        # Create a fake job for a different project
+        job = boss_chat_routes.BossChatJob(
+            job_id='test-job-123',
+            project_id='different-project'
+        )
+        with boss_chat_routes._jobs_lock:
+            boss_chat_routes._active_jobs['test-job-123'] = job
+
+        response = client.get(f'/api/boss-chat/jobs/test-job-123?project={registered_project}')
+        assert response.status_code == 403
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'JOB_PROJECT_MISMATCH'
+
+        # Cleanup
+        with boss_chat_routes._jobs_lock:
+            boss_chat_routes._active_jobs.pop('test-job-123', None)
+
+
+# =============================================================================
+# CANCEL FUNCTIONALITY TESTS
+# =============================================================================
+
+class TestCancelFunctionality:
+    """Test cancel functionality for Boss Chat."""
+
+    def test_cancel_requires_project(self, client):
+        """Cancelling requires a project parameter."""
+        response = client.post('/api/boss-chat/cancel')
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
+
+    def test_cancel_validates_project_exists(self, client):
+        """Cancelling validates that project exists."""
+        response = client.post('/api/boss-chat/cancel?project=nonexistent')
+        assert response.status_code == 404
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'PROJECT_NOT_FOUND'
+
+    def test_cancel_returns_not_generating_when_idle(self, client, registered_project):
+        """Cancelling when not generating returns wasGenerating=False."""
+        response = client.post(f'/api/boss-chat/cancel?project={registered_project}')
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert data['data']['wasGenerating'] is False
+        assert 'No generation' in data['data']['message']
+
+    def test_cancel_returns_generating_when_active(self, client, registered_project, monkeypatch):
+        """Cancelling when generating returns wasGenerating=True."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        # Start a generation
+        session = boss_chat_routes._get_chat_session(registered_project)
+        session._is_generating = True
+        session._generation_started_at = time.time()
+
+        response = client.post(f'/api/boss-chat/cancel?project={registered_project}')
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert data['data']['wasGenerating'] is True
+        assert 'cancelled' in data['data']['message'].lower()
+
+        # Verify session was cancelled
+        assert session._is_generating is False
+        assert session._last_error == "Cancelled by user"
+
+    def test_cancel_job_requires_project(self, client):
+        """Cancelling a job requires a project parameter."""
+        response = client.post('/api/boss-chat/jobs/test-job/cancel')
+        assert response.status_code == 400
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'MISSING_PROJECT'
+
+    def test_cancel_job_returns_not_found_for_unknown_job(self, client, registered_project):
+        """Cancelling unknown job returns 404."""
+        response = client.post(f'/api/boss-chat/jobs/nonexistent/cancel?project={registered_project}')
+        assert response.status_code == 404
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'JOB_NOT_FOUND'
+
+
+# =============================================================================
+# ERROR HANDLING TESTS
+# =============================================================================
+
+class TestErrorHandling:
+    """Test error handling and formatting."""
+
+    def test_error_formatting_timeout(self, client, registered_project, monkeypatch):
+        """Timeout errors should be formatted with user-friendly message."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def timeout_response(*_args, **_kwargs):
+            raise TimeoutError("Request timed out")
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", timeout_response)
+
+        response = client.post(
+            f'/api/boss-chat/message?project={registered_project}',
+            json={'message': 'Hello'},
+            content_type='application/json'
+        )
+        assert response.status_code == 500
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'TIMEOUT'
+        assert 'took too long' in data['error'].lower() or 'async mode' in data['error'].lower()
+
+    def test_error_formatting_empty_response(self, client, registered_project, monkeypatch):
+        """Empty response errors should be formatted appropriately."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def empty_response(*_args, **_kwargs):
+            raise RuntimeError("Boss agent returned an empty response")
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", empty_response)
+
+        response = client.post(
+            f'/api/boss-chat/message?project={registered_project}',
+            json={'message': 'Hello'},
+            content_type='application/json'
+        )
+        assert response.status_code == 500
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'EMPTY_RESPONSE'
+
+    def test_error_formatting_cancelled(self, client, registered_project, monkeypatch):
+        """Cancelled errors should be formatted appropriately."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def cancelled_response(*_args, **_kwargs):
+            raise RuntimeError("Job was cancelled")
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", cancelled_response)
+
+        response = client.post(
+            f'/api/boss-chat/message?project={registered_project}',
+            json={'message': 'Hello'},
+            content_type='application/json'
+        )
+        assert response.status_code == 500
+        data = response.get_json()
+        assert data['success'] is False
+        assert data.get('errorCode') == 'CANCELLED'
+
+
+# =============================================================================
+# BLUEPRINT TESTS
+# =============================================================================
+
 class TestBossChatBlueprint:
     """Test boss_chat blueprint registration."""
 
@@ -411,6 +705,8 @@ class TestBossChatBlueprint:
         endpoints = [
             '/api/boss-chat',
             '/api/boss-chat/status',
+            '/api/boss-chat/history',
+            '/api/boss-chat/clear',
         ]
 
         for endpoint in endpoints:

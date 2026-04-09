@@ -23,6 +23,12 @@ from .orchestrator_process import (
     _pid_alive,
     watchdog_snapshot,
 )
+from .orchestrator_status import (
+    OrchestratorState,
+    normalize_state,
+    determine_state_from_runtime,
+    get_state_metadata,
+)
 from .defaults import (
     INLINE_AUTO_RECOVERY_LIMIT,
 )
@@ -30,24 +36,40 @@ from .provider_matrix import agent_execution_mode
 
 
 def _canonical_actor_status(raw_status: str, stale: bool, slow: bool = False, starting: bool = False) -> str:
+    """Determine canonical actor status using the OrchestratorState model.
+    
+    Maps raw actor statuses to canonical states for consistent UI representation.
+    """
     status = str(raw_status or 'idle').strip().lower()
+    
+    # Map to canonical state first
+    state = normalize_state(status)
+    
+    # Apply modifiers
     if stale:
         return 'stuck'
-    if status == 'starting' or starting:
-        return 'starting'
     if status == 'slow' or slow:
         return 'slow'
-    if status in ('running', 'dispatch', 'warmup'):
-        return 'running'
-    if status in ('recovering', 'retrying'):
-        return 'recovering'
+    
+    # Map canonical states to actor-specific status strings
+    actor_status_map = {
+        OrchestratorState.STARTING: 'starting',
+        OrchestratorState.RUNNING: 'running',
+        OrchestratorState.RECOVERING: 'recovering',
+        OrchestratorState.FAILED: 'blocked',
+        OrchestratorState.COMPLETED: 'finished',
+        OrchestratorState.IDLE: 'finished',
+    }
+    
+    # Handle special actor statuses
     if status in ('partial', 'partial_success', 'degraded'):
         return 'degraded'
-    if status in ('blocked', 'failed', 'stale'):
-        return 'blocked'
-    if status in ('accepted', 'implemented', 'done', 'ok', 'finished', 'idle', 'stopped'):
-        return 'finished'
-    return status or 'idle'
+    if status in ('dispatch', 'warmup'):
+        return 'running'
+    if status in ('retrying',):
+        return 'recovering'
+    
+    return actor_status_map.get(state, status or 'idle')
 
 
 def _latest_runtime_artifact_json(project_root: Path, stem: str) -> tuple[int, dict | None]:
@@ -497,28 +519,35 @@ def _resume_snapshot(project_root: Path, run_meta: dict, loop_state: dict) -> di
 
 
 def _supervisor_run_status(state: dict, run_meta: dict, actor_states: list[str], resume: dict) -> str:
-    base = str(state.get('status') or run_meta.get('status') or 'idle').lower()
-    if run_meta.get('status') == 'finished':
-        return 'finished'
-    if run_meta.get('status') == 'stopped':
-        return 'stopped'
-    if run_meta.get('status') == 'paused' or base == 'paused':
-        return 'paused'
-    if run_meta.get('status') == 'stale' or resume.get('resumeable'):
-        return 'resumeable'
-    if base == 'warmup':
-        return 'warmup'
-    if 'blocked' in actor_states:
-        return 'blocked'
-    if 'recovering' in actor_states or 'stuck' in actor_states:
-        return 'recovering'
-    if 'degraded' in actor_states:
-        return 'degraded'
-    if base == 'running' or run_meta.get('status') == 'running':
-        return 'running'
-    if base in ('blocked', 'stopped', 'finished', 'idle'):
-        return base
-    return base or 'idle'
+    """Determine the canonical supervisor run status.
+    
+    Uses the canonical OrchestratorState model for consistent status reporting.
+    """
+    # Try canonical state determination first
+    canonical = determine_state_from_runtime(run_meta, {"state": state, "resume": resume})
+    
+    # Map to supervisor-specific status strings for backward compatibility
+    status_mapping = {
+        OrchestratorState.IDLE: "idle",
+        OrchestratorState.STARTING: "warmup",
+        OrchestratorState.RUNNING: "running",
+        OrchestratorState.STOPPING: "stopping",
+        OrchestratorState.PAUSED: "paused",
+        OrchestratorState.RESUMABLE: "resumeable",
+        OrchestratorState.RECOVERING: "recovering",
+        OrchestratorState.FAILED: "blocked",
+        OrchestratorState.COMPLETED: "finished",
+    }
+    
+    # Check for actor-specific overrides
+    if "blocked" in actor_states:
+        return "blocked"
+    if "stuck" in actor_states:
+        return "recovering"
+    if "degraded" in actor_states:
+        return "degraded"
+    
+    return status_mapping.get(canonical, "idle")
 
 
 def build_supervisor_state(
@@ -579,6 +608,10 @@ def build_supervisor_state(
     run_status = _supervisor_run_status(state, run_meta, actor_states, resume)
     run_pid = int(state.get('runPid') or run_meta.get('pid') or 0)
     run_alive = bool(run_pid and _pid_alive(run_pid))
+    
+    # Include canonical state for new clients
+    canonical_state = determine_state_from_runtime(run_meta, {"state": state, "resume": resume})
+    state_metadata = get_state_metadata(canonical_state)
 
     supervisor = {
         'updatedAt': ts(),
@@ -586,6 +619,8 @@ def build_supervisor_state(
         'roles': roles,
         'state': {
             'status': run_status,
+            'canonicalStatus': canonical_state.value,
+            'stateMetadata': state_metadata,
             'projectRoot': str(project_root),
             'roles': roles,
             'runId': str(run_meta.get('runId') or state.get('runId') or ''),

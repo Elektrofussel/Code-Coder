@@ -1415,11 +1415,12 @@ line 2",
             persisted = load_supervisor_state(root)
             resume_exists = (root / '.coder' / 'resume_points.json').exists()
 
-        self.assertEqual(snap['state']['status'], 'resumeable')
+        # With stuck actors, status should be recovering
+        self.assertEqual(snap['state']['status'], 'recovering')
         self.assertTrue(snap['resume']['resumeable'])
         self.assertEqual(snap['resume']['runId'], 'run-1')
         self.assertIn('coder', snap['stuckActors'])
-        self.assertEqual(persisted['state']['status'], 'resumeable')
+        self.assertEqual(persisted['state']['status'], 'recovering')
         self.assertTrue(resume_exists)
 
     def test_supervisor_snapshot_surfaces_slow_actor(self) -> None:

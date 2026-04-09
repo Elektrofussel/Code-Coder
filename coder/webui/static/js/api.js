@@ -751,6 +751,41 @@ class APIClient {
         return this.fetch('/boss/status');
     }
 
+    /**
+     * Send message to Boss using async job mode
+     */
+    async sendBossChatMessageAsync(projectId, message) {
+        return this.fetch(`/boss-chat/jobs?project=${projectId}`, {
+            method: 'POST',
+            body: { message },
+        });
+    }
+
+    /**
+     * Get async job status for Boss chat
+     */
+    async getBossChatJobStatus(projectId, jobId) {
+        return this.fetch(`/boss-chat/jobs/${jobId}?project=${projectId}`);
+    }
+
+    /**
+     * Cancel an async Boss chat job
+     */
+    async cancelBossChatJob(projectId, jobId) {
+        return this.fetch(`/boss-chat/jobs/${jobId}/cancel?project=${projectId}`, {
+            method: 'POST',
+        });
+    }
+
+    /**
+     * Cancel current Boss chat generation
+     */
+    async cancelBossChatGeneration(projectId) {
+        return this.fetch(`/boss-chat/cancel?project=${projectId}`, {
+            method: 'POST',
+        });
+    }
+
     // ============================================
     // Settings API
     // ============================================

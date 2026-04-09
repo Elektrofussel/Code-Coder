@@ -27,6 +27,9 @@ bp = Blueprint("agents", __name__, url_prefix="/api/agents")
 # Structure: {f"{agent_name}:{cmd}": {"result": dict, "timestamp": float}}
 _health_check_cache: dict[str, dict] = {}
 _HEALTH_CACHE_TTL_SECONDS = 60
+# Staggered health check: minimum interval between checks for different agents
+_HEALTH_STAGGER_INTERVAL_MS = 100
+_last_health_check_time: float = 0
 
 
 def _health_cache_key(agent_name: str, cmd: str) -> str:
@@ -41,26 +44,47 @@ def _invalidate_health_cache(agent_name: str) -> None:
         _health_check_cache.pop(key, None)
 
 
-def _get_cached_health(agent_name: str, cmd: str) -> dict:
+def _get_cached_health(agent_name: str, cmd: str, force_fresh: bool = False) -> dict:
     """Get cached health check result or perform new check.
     
     Args:
         agent_name: The agent name
         cmd: The command to check
+        force_fresh: If True, bypass cache and perform fresh check
         
     Returns:
         Dictionary with health status including cached_at timestamp
     """
+    global _last_health_check_time
+    
     now = time.time()
     cache_key = _health_cache_key(agent_name, cmd)
-    cached = _health_check_cache.get(cache_key)
     
-    if cached and (now - cached["timestamp"]) < _HEALTH_CACHE_TTL_SECONDS:
-        # Return cached result with cached_at timestamp
-        result = cached["result"].copy()
-        result["cached"] = True
-        result["cached_at"] = cached["timestamp"]
-        return result
+    # Check cache first (unless force_fresh)
+    if not force_fresh:
+        cached = _health_check_cache.get(cache_key)
+        if cached and (now - cached["timestamp"]) < _HEALTH_CACHE_TTL_SECONDS:
+            # Return cached result with cached_at timestamp
+            result = cached["result"].copy()
+            result["cached"] = True
+            result["cached_at"] = cached["timestamp"]
+            return result
+    
+    # Stagger health checks to avoid thundering herd
+    elapsed_since_last = (now - _last_health_check_time) * 1000
+    if elapsed_since_last < _HEALTH_STAGGER_INTERVAL_MS:
+        # Return a quick "pending" status instead of blocking
+        pending_result = {
+            "status": "checking",
+            "latency_ms": None,
+            "version": None,
+            "cached": False,
+            "pending": True,
+            "checked_at": now,
+        }
+        return pending_result
+    
+    _last_health_check_time = now
     
     # Perform fresh health check
     health = check_agent_health(cmd)
@@ -76,12 +100,15 @@ def _get_cached_health(agent_name: str, cmd: str) -> dict:
     return health
 
 
-def _get_agent_status(agent_name: str, agent_config: dict, *, include_health: bool = True) -> dict:
+def _get_agent_status(agent_name: str, agent_config: dict, *, include_health: bool = True, 
+                      force_health_refresh: bool = False) -> dict:
     """Get agent status information.
     
     Args:
         agent_name: The agent name
         agent_config: The agent configuration from config
+        include_health: Whether to include detailed health check (slower)
+        force_health_refresh: Force a fresh health check even if cached
         
     Returns:
         Dictionary with status info including health check results
@@ -113,7 +140,7 @@ def _get_agent_status(agent_name: str, agent_config: dict, *, include_health: bo
         api_key_configured = True  # Assume configured for other types
     
     if include_health:
-        health = _get_cached_health(agent_name, cmd)
+        health = _get_cached_health(agent_name, cmd, force_fresh=force_health_refresh)
         ready = available and api_key_configured and health["status"] == "online"
     else:
         health = {
@@ -132,12 +159,18 @@ def _get_agent_status(agent_name: str, agent_config: dict, *, include_health: bo
     }
 
 
-def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = None, *, include_health: bool = True) -> dict:
+def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = None, 
+                                    *, include_health: bool = True,
+                                    include_catalog: bool = True,
+                                    force_health_refresh: bool = False) -> dict:
     """Get agent configuration merged with catalog defaults.
     
     Args:
         agent_name: The agent name
         user_config: User-provided configuration
+        include_health: Whether to include health check (slower)
+        include_catalog: Whether to include full catalog info
+        force_health_refresh: Force fresh health check
         
     Returns:
         Merged configuration dictionary
@@ -183,22 +216,24 @@ def _get_agent_config_with_defaults(agent_name: str, user_config: dict | None = 
     }
     
     # Add status
-    config["status"] = _get_agent_status(agent_name, config, include_health=include_health)
+    config["status"] = _get_agent_status(agent_name, config, include_health=include_health,
+                                         force_health_refresh=force_health_refresh)
     
-    # Add catalog info
-    config["catalog"] = {
-        "default_model": catalog_entry.default_model,
-        "selectable_models": list(catalog_entry.selectable_models),
-        "auth_kind": catalog_entry.auth_kind,
-        "role_capabilities": list(catalog_entry.role_capabilities),
-        "support_tier": catalog_entry.support_tier,
-        "support_notes": list(catalog_entry.support_notes),
-        "can_orchestrate": catalog_entry.can_orchestrate,
-        "can_generate_code": catalog_entry.can_generate_code,
-        "can_review_code": catalog_entry.can_review_code,
-        "can_access_workspace": catalog_entry.can_access_workspace,
-        "max_context_tokens": catalog_entry.max_context_tokens,
-    }
+    # Add catalog info (can be skipped for lightweight responses)
+    if include_catalog:
+        config["catalog"] = {
+            "default_model": catalog_entry.default_model,
+            "selectable_models": list(catalog_entry.selectable_models),
+            "auth_kind": catalog_entry.auth_kind,
+            "role_capabilities": list(catalog_entry.role_capabilities),
+            "support_tier": catalog_entry.support_tier,
+            "support_notes": list(catalog_entry.support_notes),
+            "can_orchestrate": catalog_entry.can_orchestrate,
+            "can_generate_code": catalog_entry.can_generate_code,
+            "can_review_code": catalog_entry.can_review_code,
+            "can_access_workspace": catalog_entry.can_access_workspace,
+            "max_context_tokens": catalog_entry.max_context_tokens,
+        }
     
     return config
 
@@ -211,7 +246,9 @@ def list_agents() -> Any:
     Query Parameters:
         page: Page number (default: 1)
         per_page: Items per page (default: 20, max: 100)
-    
+        include_health: Include health checks (default: false for speed)
+        include_catalog: Include full catalog info (default: true)
+        
     Returns:
         JSON response with agents list and pagination info.
     """
@@ -221,6 +258,10 @@ def list_agents() -> Any:
     # Pagination parameters
     page = request.args.get('page', 1, type=int)
     per_page = request.args.get('per_page', 20, type=int)
+    
+    # Feature flags for performance tuning
+    include_health = request.args.get('include_health', 'false').lower() in ('true', '1', 'yes')
+    include_catalog = request.args.get('include_catalog', 'true').lower() in ('true', '1', 'yes')
     
     # Validate pagination
     if page < 1:
@@ -248,10 +289,18 @@ def list_agents() -> Any:
 
     for name in paginated_names:
         if name in configured_agents:
-            agent_info = _get_agent_config_with_defaults(name, configured_agents[name], include_health=False)
+            agent_info = _get_agent_config_with_defaults(
+                name, configured_agents[name], 
+                include_health=include_health,
+                include_catalog=include_catalog
+            )
             agent_info["configured"] = True
         else:
-            agent_info = _get_agent_config_with_defaults(name, {}, include_health=False)
+            agent_info = _get_agent_config_with_defaults(
+                name, {}, 
+                include_health=include_health,
+                include_catalog=include_catalog
+            )
             agent_info["configured"] = False
         paginated_agents.append(agent_info)
     
@@ -266,6 +315,10 @@ def list_agents() -> Any:
                 "per_page": per_page,
                 "total": total,
                 "pages": (total + per_page - 1) // per_page
+            },
+            "_meta": {
+                "include_health": include_health,
+                "include_catalog": include_catalog,
             }
         },
     })
@@ -275,12 +328,20 @@ def list_agents() -> Any:
 def get_agent(name: str) -> Any:
     """Get agent details.
     
+    Query Parameters:
+        include_health: Include health check (default: true)
+        force_health_refresh: Force fresh health check (default: false)
+        
     Args:
         name: The agent name.
         
     Returns:
         JSON response with agent details.
     """
+    # Query parameters for lazy loading
+    include_health = request.args.get('include_health', 'true').lower() in ('true', '1', 'yes')
+    force_health_refresh = request.args.get('force_health_refresh', 'false').lower() in ('true', '1', 'yes')
+    
     cfg = load_cfg()
     configured_agents = cfg.get('agents', {})
     
@@ -291,12 +352,61 @@ def get_agent(name: str) -> Any:
         }), 404
     
     agent_config = configured_agents.get(name, {})
-    agent_info = _get_agent_config_with_defaults(name, agent_config)
+    agent_info = _get_agent_config_with_defaults(
+        name, agent_config,
+        include_health=include_health,
+        force_health_refresh=force_health_refresh
+    )
     agent_info["configured"] = name in configured_agents
     
     return jsonify({
         "success": True,
         "data": agent_info,
+    })
+
+
+@bp.route("/<name>/lightweight", methods=["GET"])
+@cached(timeout=60)
+def get_agent_lightweight(name: str) -> Any:
+    """Get lightweight agent info (no health checks, minimal data).
+    
+    This endpoint is optimized for fast responses and should be used
+    when only basic agent info is needed (e.g., dropdown lists).
+    
+    Args:
+        name: The agent name.
+        
+    Returns:
+        JSON response with minimal agent info.
+    """
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    catalog_entry = AGENT_CATALOG.get(name)
+    agent_config = configured_agents.get(name, {})
+    
+    if not catalog_entry and name not in configured_agents:
+        return jsonify({
+            "success": False,
+            "error": f"Agent not found: {name}",
+        }), 404
+    
+    # Build minimal response
+    cmd = agent_config.get('cmd', catalog_entry.default_cmd if catalog_entry else name)
+    available = is_available(cmd)
+    
+    result = {
+        "name": name,
+        "cmd": cmd,
+        "model": agent_config.get('model', catalog_entry.default_model if catalog_entry else ''),
+        "configured": name in configured_agents,
+        "available": available,
+        "execution_mode": catalog_entry.execution_mode if catalog_entry else 'cli_workspace',
+    }
+    
+    return jsonify({
+        "success": True,
+        "data": result,
     })
 
 
@@ -649,6 +759,10 @@ def list_catalog() -> Any:
 def get_agents_status() -> Any:
     """Get status of all agents with health checks.
     
+    Query Parameters:
+        refresh: Force refresh of health checks (default: false)
+        stagger_ms: Milliseconds to stagger between checks (default: 100)
+        
     Returns:
         JSON response with status for all agents including health info.
     """
@@ -656,12 +770,20 @@ def get_agents_status() -> Any:
         cfg = load_cfg()
         configured_agents = cfg.get('agents', {})
         
+        # Allow overriding stagger interval
+        stagger_ms = request.args.get('stagger_ms', type=int)
+        if stagger_ms is not None and stagger_ms >= 0:
+            global _HEALTH_STAGGER_INTERVAL_MS
+            _HEALTH_STAGGER_INTERVAL_MS = stagger_ms
+        
+        force_refresh = request.args.get('refresh', 'false').lower() in ('true', '1', 'yes')
+        
         agent_statuses = {}
         
         # Get status for all agents in catalog
         for name in AGENT_CATALOG:
             agent_config = configured_agents.get(name, {})
-            status = _get_agent_status(name, agent_config)
+            status = _get_agent_status(name, agent_config, force_health_refresh=force_refresh)
             agent_statuses[name] = {
                 "name": name,
                 "configured": name in configured_agents,
@@ -673,7 +795,7 @@ def get_agents_status() -> Any:
             if not name or name not in AGENT_CATALOG:
                 if not name:
                     continue  # Skip empty-named agents (corrupted config)
-                status = _get_agent_status(name, agent_config)
+                status = _get_agent_status(name, agent_config, force_health_refresh=force_refresh)
                 agent_statuses[name] = {
                     "name": name,
                     "configured": True,
@@ -687,6 +809,8 @@ def get_agents_status() -> Any:
                      if a["status"].get("health", {}).get("status") == "online")
         offline = sum(1 for a in agent_statuses.values() 
                       if a["status"].get("health", {}).get("status") == "offline")
+        pending = sum(1 for a in agent_statuses.values() 
+                      if a["status"].get("health", {}).get("status") == "checking")
         
         return jsonify({
             "success": True,
@@ -696,7 +820,9 @@ def get_agents_status() -> Any:
                 "ready": ready,
                 "online": online,
                 "offline": offline,
+                "pending": pending,
                 "health_check_interval_seconds": _HEALTH_CACHE_TTL_SECONDS,
+                "stagger_interval_ms": _HEALTH_STAGGER_INTERVAL_MS,
             },
         })
     except Exception as e:
@@ -710,11 +836,14 @@ def get_agents_status() -> Any:
 def get_agent_health(name: str) -> Any:
     """Get detailed health status for a specific agent.
     
+    Query Parameters:
+        force: Force fresh health check, bypassing cache (default: false)
+        
     Args:
         name: The agent name.
         
     Returns:
-        JSON response with detailed health status (force fresh check).
+        JSON response with detailed health status.
     """
     cfg = load_cfg()
     configured_agents = cfg.get('agents', {})
@@ -725,21 +854,19 @@ def get_agent_health(name: str) -> Any:
             "error": f"Agent not found: {name}",
         }), 404
     
+    force_fresh = request.args.get('force', 'false').lower() in ('true', '1', 'yes')
+    
     catalog_entry = AGENT_CATALOG.get(name)
     agent_config = configured_agents.get(name, {})
     cmd = agent_config.get('cmd', catalog_entry.default_cmd if catalog_entry else name)
     
-    # Force fresh health check (bypass cache)
+    # Get health (cached or fresh depending on force parameter)
     now = time.time()
-    health = check_agent_health(cmd)
-    health["cached"] = False
-    health["checked_at"] = now
+    health = _get_cached_health(name, cmd, force_fresh=force_fresh)
     
-    # Update cache with fresh result
-    _health_check_cache[_health_cache_key(name, cmd)] = {
-        "result": health.copy(),
-        "timestamp": now
-    }
+    # If force was requested, update the checked_at timestamp
+    if force_fresh and not health.get("cached", False):
+        health["checked_at"] = now
     
     # Get API key status for provider-based agents
     api_key_configured = False
@@ -770,4 +897,70 @@ def get_agent_health(name: str) -> Any:
             "api_key_configured": api_key_configured,
             "ready": health["status"] == "online" and api_key_configured,
         },
+    })
+
+
+@bp.route("/health/batch", methods=["POST"])
+def batch_health_check() -> Any:
+    """Check health for multiple agents in one request.
+    
+    Request Body:
+        agents: List of agent names to check (default: all configured agents)
+        force: Force fresh checks (default: false)
+        
+    Returns:
+        JSON response with health status for requested agents.
+    """
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json() or {}
+    cfg = load_cfg()
+    configured_agents = cfg.get('agents', {})
+    
+    # Get list of agents to check
+    agent_names = data.get('agents', list(configured_agents.keys()))
+    force_fresh = data.get('force', False)
+    
+    results = {}
+    for name in agent_names:
+        if name not in configured_agents and name not in AGENT_CATALOG:
+            results[name] = {"error": "Agent not found"}
+            continue
+        
+        catalog_entry = AGENT_CATALOG.get(name)
+        agent_config = configured_agents.get(name, {})
+        cmd = agent_config.get('cmd', catalog_entry.default_cmd if catalog_entry else name)
+        
+        health = _get_cached_health(name, cmd, force_fresh=force_fresh)
+        results[name] = health
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "agents": results,
+            "total": len(results),
+            "force_fresh": force_fresh,
+        },
+    })
+
+
+@bp.route("/cache/clear", methods=["POST"])
+def clear_health_cache() -> Any:
+    """Clear the health check cache.
+    
+    Returns:
+        JSON response confirming cache clear.
+    """
+    global _health_check_cache
+    count = len(_health_check_cache)
+    _health_check_cache.clear()
+    
+    return jsonify({
+        "success": True,
+        "message": f"Health cache cleared ({count} entries)",
+        "data": {"cleared_entries": count},
     })

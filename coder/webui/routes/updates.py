@@ -45,10 +45,19 @@ REPO_PATH = _find_repo_root()
 INSTALL_SCRIPT = REPO_PATH / "install-coder.sh"
 UPDATE_LOCK_FILE = webui_config.DATA_DIR / "update.lock"
 LAST_UPDATE_FILE = webui_config.DATA_DIR / "last_update.json"
+RELEASE_ARTIFACTS_DIR = webui_config.DATA_DIR / "releases"
 UPDATE_LOCK_MAX_AGE_SECONDS = 1800
 IGNORED_LOCAL_CHANGE_PATHS = {
     ".webui_installed",
 }
+
+# Transaction state management
+_transaction_state: dict[str, Any] = {}
+
+
+def _ensure_release_artifacts_dir() -> None:
+    """Ensure the release artifacts directory exists."""
+    RELEASE_ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _get_update_branch() -> str:
@@ -72,6 +81,61 @@ def _get_current_head() -> str:
         timeout=15,
     )
     return stdout.strip() if rc == 0 else ""
+
+
+def _get_commit_info(commit: str) -> dict[str, Any]:
+    """Get detailed info about a commit."""
+    rc, stdout, _ = _run_command(
+        ["git", "show", "--format=%H|%ci|%s", "--no-patch", commit],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    if rc != 0 or not stdout.strip():
+        return {"commit": commit, "error": "Failed to get commit info"}
+    
+    parts = stdout.strip().split("|", 2)
+    return {
+        "commit": parts[0] if len(parts) > 0 else commit,
+        "date": parts[1] if len(parts) > 1 else "",
+        "subject": parts[2] if len(parts) > 2 else "",
+    }
+
+
+def _get_commit_diff_stat(commit1: str, commit2: str) -> dict[str, Any]:
+    """Get diff statistics between two commits."""
+    rc, stdout, _ = _run_command(
+        ["git", "diff", "--stat", commit1, commit2],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc != 0:
+        return {"error": "Failed to get diff stat"}
+    
+    lines = stdout.strip().split("\n")
+    files_changed = len([l for l in lines if "|" in l])
+    
+    # Parse summary line (last line)
+    summary = lines[-1] if lines else ""
+    insertions = 0
+    deletions = 0
+    
+    if "insertion" in summary:
+        import re
+        match = re.search(r'(\d+) insertion', summary)
+        if match:
+            insertions = int(match.group(1))
+    if "deletion" in summary:
+        import re
+        match = re.search(r'(\d+) deletion', summary)
+        if match:
+            deletions = int(match.group(1))
+    
+    return {
+        "files_changed": files_changed,
+        "insertions": insertions,
+        "deletions": deletions,
+        "summary": summary,
+    }
 
 
 def _write_last_update_state(state: dict[str, Any]) -> None:
@@ -137,7 +201,45 @@ def _clear_stale_update_lock() -> dict[str, Any] | None:
     return None
 
 
-def _get_recent_stashes(limit: int = 5) -> list[dict[str, str]]:
+def _get_stash_details(stash_ref: str) -> dict[str, Any]:
+    """Get detailed information about a stash."""
+    # Get stash show (file list)
+    rc, files_stdout, _ = _run_command(
+        ["git", "stash", "show", "--name-only", stash_ref],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    files = [f.strip() for f in files_stdout.split("\n") if f.strip()] if rc == 0 else []
+    
+    # Get stash stat (changes summary)
+    rc, stat_stdout, _ = _run_command(
+        ["git", "stash", "show", stash_ref],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    stat = stat_stdout.strip() if rc == 0 else ""
+    
+    return {
+        "ref": stash_ref,
+        "files": files,
+        "file_count": len(files),
+        "stat": stat,
+    }
+
+
+def _get_stash_diff(stash_ref: str) -> str:
+    """Get the diff content of a stash."""
+    rc, stdout, stderr = _run_command(
+        ["git", "stash", "show", "-p", stash_ref],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc != 0:
+        return f"Error: {stderr}"
+    return stdout
+
+
+def _get_recent_stashes(limit: int = 10) -> list[dict[str, Any]]:
     """Return recent git stash entries for maintenance visibility."""
     rc, stdout, _ = _run_command(
         ["git", "stash", "list", f"--max-count={limit}", "--pretty=format:%gd|%ct|%s"],
@@ -147,17 +249,48 @@ def _get_recent_stashes(limit: int = 5) -> list[dict[str, str]]:
     if rc != 0:
         return []
 
-    stashes: list[dict[str, str]] = []
+    stashes: list[dict[str, Any]] = []
     for line in stdout.splitlines():
         if not line or "|" not in line:
             continue
-        ref, timestamp, message = (line.split("|", 2) + ["", "", ""])[:3]
-        stashes.append({
-            "ref": ref.strip(),
-            "timestamp": timestamp.strip(),
-            "message": message.strip(),
-        })
+        parts = line.split("|", 2)
+        ref = parts[0].strip() if len(parts) > 0 else ""
+        timestamp = parts[1].strip() if len(parts) > 1 else ""
+        message = parts[2].strip() if len(parts) > 2 else ""
+        
+        stash_info = {
+            "ref": ref,
+            "timestamp": timestamp,
+            "message": message,
+            "is_update_stash": message.startswith("webui-update-"),
+        }
+        
+        # Add details for update stashes
+        if stash_info["is_update_stash"]:
+            stash_info["details"] = _get_stash_details(ref)
+        
+        stashes.append(stash_info)
+    
     return stashes
+
+
+def _compare_stashes(stash1: str, stash2: str) -> dict[str, Any]:
+    """Compare two stashes and show differences."""
+    details1 = _get_stash_details(stash1)
+    details2 = _get_stash_details(stash2)
+    
+    files1 = set(details1.get("files", []))
+    files2 = set(details2.get("files", []))
+    
+    return {
+        "stash1": stash1,
+        "stash2": stash2,
+        "files_only_in_stash1": list(files1 - files2),
+        "files_only_in_stash2": list(files2 - files1),
+        "files_in_both": list(files1 & files2),
+        "stash1_file_count": len(files1),
+        "stash2_file_count": len(files2),
+    }
 
 
 def _has_meaningful_local_changes() -> bool:
@@ -182,6 +315,54 @@ def _has_meaningful_local_changes() -> bool:
             continue
         return True
     return False
+
+
+def _get_deploy_drift() -> dict[str, Any]:
+    """Analyze deploy drift between current state and remote."""
+    branch = _get_update_branch()
+    head = _get_current_head()
+    
+    # Get commits that are local-only (not on remote)
+    rc, local_commits, _ = _run_command(
+        ["git", "log", f"origin/{branch}..HEAD", "--oneline"],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    
+    # Get commits that are remote-only (not local)
+    rc2, remote_commits, _ = _run_command(
+        ["git", "log", f"HEAD..origin/{branch}", "--oneline"],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    
+    # Check for uncommitted changes
+    has_uncommitted = _has_meaningful_local_changes()
+    
+    # Get untracked files
+    rc3, untracked, _ = _run_command(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=REPO_PATH,
+        timeout=15,
+    )
+    untracked_files = [f.strip() for f in untracked.split("\n") if f.strip()] if rc3 == 0 else []
+    
+    local_commits_list = [c.strip() for c in local_commits.split("\n") if c.strip()] if rc == 0 else []
+    remote_commits_list = [c.strip() for c in remote_commits.split("\n") if c.strip()] if rc2 == 0 else []
+    
+    return {
+        "current_branch": branch,
+        "current_commit": head,
+        "current_commit_info": _get_commit_info(head),
+        "commits_ahead": len(local_commits_list),
+        "commits_behind": len(remote_commits_list),
+        "local_commits": local_commits_list[:20],  # Limit to 20
+        "remote_commits": remote_commits_list[:20],  # Limit to 20
+        "has_uncommitted_changes": has_uncommitted,
+        "untracked_files": untracked_files[:50],  # Limit to 50
+        "untracked_file_count": len(untracked_files),
+        "is_drifted": len(local_commits_list) > 0 or has_uncommitted or len(untracked_files) > 0,
+    }
 
 
 def _get_projects_file_summary() -> dict[str, Any]:
@@ -214,11 +395,13 @@ def _build_maintenance_snapshot() -> dict[str, Any]:
     """Build maintenance metadata for stashes and persisted workspace data."""
     stashes = _get_recent_stashes()
     update_lock = _read_update_lock()
+    drift = _get_deploy_drift()
     return {
         "recent_stashes": stashes,
         "stash_count": len(stashes),
-        "projects_file": _get_projects_file_summary(),
         "update_lock": update_lock,
+        "deploy_drift": drift,
+        "projects_file": _get_projects_file_summary(),
     }
 
 
@@ -312,6 +495,81 @@ def _prune_update_stashes(keep: int = 3) -> dict[str, Any]:
         "kept": kept,
         "errors": errors,
     }
+
+
+def _delete_stash(stash_ref: str) -> dict[str, Any]:
+    """Delete a specific stash."""
+    rc, stdout, stderr = _run_command(
+        ["git", "stash", "drop", stash_ref],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc == 0:
+        return {"success": True, "message": f"Stash {stash_ref} deleted"}
+    return {"success": False, "error": stderr or stdout}
+
+
+def _apply_stash(stash_ref: str, delete_after: bool = False) -> dict[str, Any]:
+    """Apply a stash to the working directory."""
+    rc, stdout, stderr = _run_command(
+        ["git", "stash", "apply", stash_ref],
+        cwd=REPO_PATH,
+        timeout=60,
+    )
+    if rc != 0:
+        return {"success": False, "error": stderr or stdout}
+    
+    result = {
+        "success": True,
+        "message": f"Stash {stash_ref} applied",
+        "output": stdout.strip(),
+    }
+    
+    if delete_after:
+        drop_result = _delete_stash(stash_ref)
+        result["deleted"] = drop_result["success"]
+    
+    return result
+
+
+def _create_release_artifact(version: str, commit: str) -> dict[str, Any]:
+    """Create a release artifact (git archive) for rollback."""
+    _ensure_release_artifacts_dir()
+    
+    artifact_name = f"code-coder-{version}-{commit[:8]}.tar.gz"
+    artifact_path = RELEASE_ARTIFACTS_DIR / artifact_name
+    
+    rc, stdout, stderr = _run_command(
+        ["git", "archive", "--format=tar.gz", "-o", str(artifact_path), commit],
+        cwd=REPO_PATH,
+        timeout=60,
+    )
+    
+    if rc == 0:
+        return {
+            "success": True,
+            "path": str(artifact_path),
+            "name": artifact_name,
+            "size_bytes": artifact_path.stat().st_size if artifact_path.exists() else 0,
+        }
+    return {"success": False, "error": stderr or stdout}
+
+
+def _list_release_artifacts() -> list[dict[str, Any]]:
+    """List available release artifacts."""
+    _ensure_release_artifacts_dir()
+    
+    artifacts = []
+    for artifact in sorted(RELEASE_ARTIFACTS_DIR.glob("code-coder-*.tar.gz"), reverse=True):
+        stat = artifact.stat()
+        artifacts.append({
+            "name": artifact.name,
+            "path": str(artifact),
+            "size_bytes": stat.st_size,
+            "created": stat.st_mtime,
+        })
+    
+    return artifacts
 
 
 def _run_command(
@@ -476,7 +734,7 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
             returncode, stdout, stderr = _run_command(version_cmd)
             if returncode == 0:
                 version = stdout.strip() or stderr.strip()
-                version_match = re.search(r'(\d+\.\d+\.?\d*)', version)
+                version_match = re.search(r'(\d+\.\.?\d*)', version)
                 parsed_version = version_match.group(1) if version_match else "installed"
                 return {
                     "installed": True,
@@ -505,7 +763,7 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
         returncode, stdout, stderr = _run_command(cmd)
         if returncode == 0:
             version = stdout.strip() or stderr.strip()
-            version_match = re.search(r'(\d+\.\d+\.?\d*)', version)
+            version_match = re.search(r'(\d+\.\.?\d*)', version)
             parsed_version = version_match.group(1) if version_match else (version[:50] or "installed")
             return {
                 "installed": True,
@@ -619,6 +877,7 @@ def check_updates() -> Any:
             "install_script_available": INSTALL_SCRIPT.exists(),
             "maintenance": _build_maintenance_snapshot(),
             "last_update": _read_last_update_state(),
+            "release_artifacts": _list_release_artifacts(),
         }
         
         if "error" in git_info:
@@ -667,11 +926,14 @@ def _install_generator(
         return
     UPDATE_LOCK_FILE.write_text(json.dumps({"pid": os.getpid(), "started_at": time.time()}))
     
+    # Transaction tracking
+    transaction_id = f"txn-{int(time.time())}"
+    pre_update_commit = _get_current_head()
+    stash_ref: str | None = None
+    
     try:
-        yield emit("status", "Starting update process...")
+        yield emit("status", f"Starting update process... [Transaction: {transaction_id}]")
         update_branch = _get_update_branch()
-        pre_update_commit = _get_current_head()
-        stash_ref: str | None = None
         update_state: dict[str, Any] = {
             "status": "running",
             "method": method,
@@ -680,8 +942,16 @@ def _install_generator(
             "repo_path": str(REPO_PATH),
             "started_at": time.time(),
             "pre_update_commit": pre_update_commit,
+            "transaction_id": transaction_id,
         }
         _write_last_update_state(update_state)
+        
+        # Create release artifact for rollback
+        yield emit("progress", "Creating release artifact for potential rollback...", percent=5)
+        artifact = _create_release_artifact(APP_VERSION, pre_update_commit)
+        if artifact["success"]:
+            update_state["release_artifact"] = artifact
+            yield emit("output", f"Release artifact created: {artifact['name']}")
         
         # Check local changes
         has_local_changes = _has_meaningful_local_changes()
@@ -741,13 +1011,16 @@ def _install_generator(
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+                    # Attempt rollback on timeout
+                    rollback = _restore_update_state(pre_update_commit, stash_ref)
                     update_state.update({
                         "status": "failed",
                         "finished_at": time.time(),
                         "error": "Installation timed out after 15 minutes",
+                        "rollback": rollback,
                     })
                     _write_last_update_state(update_state)
-                    yield emit("error", "Installation timed out after 15 minutes")
+                    yield emit("error", "Installation timed out after 15 minutes", rollback=rollback)
                     return
                 
                 if process.returncode == 0:
@@ -758,24 +1031,28 @@ def _install_generator(
                     })
                     _write_last_update_state(update_state)
                     yield emit("success", "Update completed successfully. Restart the WebUI to apply changes.", 
-                              percent=100, needs_restart=True)
+                              percent=100, needs_restart=True, transaction_id=transaction_id)
                 else:
+                    rollback = _restore_update_state(pre_update_commit, stash_ref)
                     update_state.update({
                         "status": "failed",
                         "finished_at": time.time(),
                         "error": f"Install script exited with code {process.returncode}",
+                        "rollback": rollback,
                     })
                     _write_last_update_state(update_state)
-                    yield emit("error", f"Update failed with code {process.returncode}")
+                    yield emit("error", f"Update failed with code {process.returncode}", rollback=rollback)
                     
             except Exception as e:
+                rollback = _restore_update_state(pre_update_commit, stash_ref)
                 update_state.update({
                     "status": "failed",
                     "finished_at": time.time(),
                     "error": str(e),
+                    "rollback": rollback,
                 })
                 _write_last_update_state(update_state)
-                yield emit("error", f"Failed to run install script: {str(e)}")
+                yield emit("error", f"Failed to run install script: {str(e)}", rollback=rollback)
                 
         else:
             yield emit("progress", "Fetching from remote...", percent=20)
@@ -867,7 +1144,7 @@ def _install_generator(
                 "post_update_commit": _get_current_head(),
             })
             _write_last_update_state(update_state)
-            yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True)
+            yield emit("success", "Update completed. Restart the WebUI to apply changes.", percent=100, needs_restart=True, transaction_id=transaction_id)
     except Exception as e:
         rollback = _restore_update_state(pre_update_commit, locals().get("stash_ref"))
         _write_last_update_state({
@@ -879,8 +1156,9 @@ def _install_generator(
             "finished_at": time.time(),
             "error": str(e),
             "rollback": rollback,
+            "transaction_id": transaction_id,
         })
-        raise
+        yield emit("error", f"Update failed: {str(e)}", rollback=rollback)
     finally:
         UPDATE_LOCK_FILE.unlink(missing_ok=True)
 
@@ -946,9 +1224,167 @@ def get_update_maintenance() -> Any:
         "data": {
             "repo_path": str(REPO_PATH),
             "branch": _get_update_branch(),
+            "current_commit": _get_current_head(),
+            "current_commit_info": _get_commit_info(_get_current_head()),
             "maintenance": _build_maintenance_snapshot(),
             "last_update": _read_last_update_state(),
+            "release_artifacts": _list_release_artifacts(),
+            "artifacts_dir": str(RELEASE_ARTIFACTS_DIR),
         },
+    })
+
+
+@bp.route("/maintenance/stashes", methods=["GET"])
+def list_stashes() -> Any:
+    """List all stashes with optional filtering."""
+    limit = request.args.get('limit', 20, type=int)
+    only_update_stashes = request.args.get('only_update_stashes', 'false').lower() in ('true', '1', 'yes')
+    
+    stashes = _get_recent_stashes(limit=limit)
+    
+    if only_update_stashes:
+        stashes = [s for s in stashes if s.get("is_update_stash", False)]
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "stashes": stashes,
+            "total": len(stashes),
+            "update_stash_count": sum(1 for s in stashes if s.get("is_update_stash", False)),
+        },
+    })
+
+
+@bp.route("/maintenance/stashes/<stash_ref>", methods=["GET"])
+def get_stash_detail(stash_ref: str) -> Any:
+    """Get detailed information about a specific stash."""
+    # Decode URL-encoded stash ref
+    import urllib.parse
+    stash_ref = urllib.parse.unquote(stash_ref)
+    
+    details = _get_stash_details(stash_ref)
+    
+    if "error" in details:
+        return jsonify({
+            "success": False,
+            "error": details["error"],
+        }), 404
+    
+    # Also get the diff
+    diff = _get_stash_diff(stash_ref)
+    details["diff"] = diff
+    
+    return jsonify({
+        "success": True,
+        "data": details,
+    })
+
+
+@bp.route("/maintenance/stashes/compare", methods=["POST"])
+def compare_stashes_endpoint() -> Any:
+    """Compare two stashes."""
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json() or {}
+    stash1 = data.get("stash1")
+    stash2 = data.get("stash2")
+    
+    if not stash1 or not stash2:
+        return jsonify({
+            "success": False,
+            "error": "Both stash1 and stash2 are required",
+        }), 400
+    
+    comparison = _compare_stashes(stash1, stash2)
+    
+    return jsonify({
+        "success": True,
+        "data": comparison,
+    })
+
+
+@bp.route("/maintenance/stashes/apply", methods=["POST"])
+def apply_stash_endpoint() -> Any:
+    """Apply a stash to the working directory."""
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json() or {}
+    stash_ref = data.get("stash_ref")
+    delete_after = data.get("delete_after", False)
+    
+    if not stash_ref:
+        return jsonify({
+            "success": False,
+            "error": "stash_ref is required",
+        }), 400
+    
+    result = _apply_stash(stash_ref, delete_after=delete_after)
+    
+    if result["success"]:
+        return jsonify({
+            "success": True,
+            "data": result,
+        })
+    else:
+        return jsonify({
+            "success": False,
+            "error": result.get("error", "Failed to apply stash"),
+        }), 400
+
+
+@bp.route("/maintenance/stashes/delete", methods=["POST"])
+def delete_stash_endpoint() -> Any:
+    """Delete a specific stash."""
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json() or {}
+    stash_ref = data.get("stash_ref")
+    
+    if not stash_ref:
+        return jsonify({
+            "success": False,
+            "error": "stash_ref is required",
+        }), 400
+    
+    result = _delete_stash(stash_ref)
+    
+    if result["success"]:
+        return jsonify({
+            "success": True,
+            "data": result,
+        })
+    else:
+        return jsonify({
+            "success": False,
+            "error": result.get("error", "Failed to delete stash"),
+        }), 400
+
+
+@bp.route("/maintenance/drift", methods=["GET"])
+def get_deploy_drift_endpoint() -> Any:
+    """Get detailed deploy drift information."""
+    drift = _get_deploy_drift()
+    
+    # Add comparison between current and origin
+    if drift.get("commits_behind", 0) > 0:
+        diff_stat = _get_commit_diff_stat(_get_current_head(), f"origin/{_get_update_branch()}")
+        drift["diff_stat"] = diff_stat
+    
+    return jsonify({
+        "success": True,
+        "data": drift,
     })
 
 
@@ -959,6 +1395,8 @@ def cleanup_update_maintenance() -> Any:
     keep_stashes = max(0, min(int(data.get("keep_update_stashes", 3)), 50))
     prune_update_stashes = bool(data.get("prune_update_stashes", False))
     cleanup_projects = bool(data.get("cleanup_projects", False))
+    cleanup_artifacts = bool(data.get("cleanup_artifacts", False))
+    keep_artifacts = max(1, min(int(data.get("keep_artifacts", 5)), 20))
 
     result: dict[str, Any] = {
         "repo_path": str(REPO_PATH),
@@ -974,6 +1412,24 @@ def cleanup_update_maintenance() -> Any:
 
         result["project_cleanup"] = get_registry().cleanup_persisted_projects()
         result["actions"].append("cleanup_projects")
+    
+    if cleanup_artifacts:
+        artifacts = _list_release_artifacts()
+        to_delete = artifacts[keep_artifacts:]
+        deleted = []
+        errors = []
+        for artifact in to_delete:
+            try:
+                Path(artifact["path"]).unlink()
+                deleted.append(artifact["name"])
+            except Exception as e:
+                errors.append({"name": artifact["name"], "error": str(e)})
+        result["artifact_cleanup"] = {
+            "deleted": deleted,
+            "errors": errors,
+            "kept": [a["name"] for a in artifacts[:keep_artifacts]],
+        }
+        result["actions"].append("cleanup_artifacts")
 
     result["maintenance"] = _build_maintenance_snapshot()
     result["last_update"] = _read_last_update_state()
@@ -1014,6 +1470,62 @@ def rollback_last_update() -> Any:
             "rollback": rollback,
         },
     })
+
+
+@bp.route("/rollback/release", methods=["POST"])
+def rollback_to_release() -> Any:
+    """Rollback to a specific release artifact or commit."""
+    if not request.is_json:
+        return jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400
+    
+    data = request.get_json() or {}
+    commit = data.get("commit")
+    artifact_name = data.get("artifact_name")
+    
+    if not commit and not artifact_name:
+        return jsonify({
+            "success": False,
+            "error": "Either commit or artifact_name is required",
+        }), 400
+    
+    if artifact_name:
+        # Use artifact for rollback
+        artifact_path = RELEASE_ARTIFACTS_DIR / artifact_name
+        if not artifact_path.exists():
+            return jsonify({
+                "success": False,
+                "error": f"Artifact not found: {artifact_name}",
+            }), 404
+        
+        # Extract artifact
+        rc, stdout, stderr = _run_command(
+            ["tar", "-xzf", str(artifact_path), "-C", str(REPO_PATH)],
+            cwd=REPO_PATH,
+            timeout=60,
+        )
+        if rc != 0:
+            return jsonify({
+                "success": False,
+                "error": f"Failed to extract artifact: {stderr}",
+            }), 500
+        
+        return jsonify({
+            "success": True,
+            "message": f"Rolled back using artifact: {artifact_name}",
+            "data": {"artifact": artifact_name},
+        })
+    else:
+        # Use git reset to commit
+        rollback = _restore_update_state(commit, None)
+        
+        return jsonify({
+            "success": rollback["rolled_back"],
+            "message": "Rollback attempted" if rollback["rolled_back"] else "Rollback failed",
+            "data": rollback,
+        })
 
 
 @bp.route("/agents", methods=["GET"])
