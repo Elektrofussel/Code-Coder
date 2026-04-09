@@ -1,6 +1,8 @@
 """Tests for Code-Coder WebUI Boss Chat routes."""
 
 import json
+import time
+
 import pytest
 
 
@@ -155,11 +157,21 @@ class TestBossChatWithProject:
 
     def test_send_message_success(self, client, registered_project):
         """Test POST /api/boss-chat/message with valid project."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def fake_response(*_args, **_kwargs):
+            yield "READY"
+
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", fake_response)
+
         response = client.post(
             f'/api/boss-chat/message?project={registered_project}',
             json={'message': 'Hello, Boss!'},
             content_type='application/json'
         )
+        monkeypatch.undo()
+
         assert response.status_code == 200
 
         data = response.get_json()
@@ -186,6 +198,25 @@ class TestBossChatWithProject:
         assert 'data' in data
         assert 'projectId' in data['data']
         assert 'messageCount' in data['data']
+
+    def test_stream_close_does_not_raise_generator_exit_runtime_error(self, client, registered_project, monkeypatch):
+        """Closing the SSE response should not raise a RuntimeError."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def slow_response(*_args, **_kwargs):
+            time.sleep(2)
+            yield "READY"
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", slow_response)
+
+        with client.application.test_request_context(
+            f"/api/boss-chat/stream?project={registered_project}&message=Hello"
+        ):
+            response = boss_chat_routes.stream_chat()
+            stream = response.response
+            assert next(stream).startswith("data: ")
+            assert next(stream).startswith("data: ")
+            response.close()
 
 
 class TestBossChatBlueprint:

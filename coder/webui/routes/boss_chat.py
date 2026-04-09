@@ -456,6 +456,7 @@ def stream_chat() -> Response:
     
     def event_stream() -> Generator[str, None, None]:
         """Generate SSE events for chat response."""
+        client_disconnected = False
         # Add user message
         user_msg = session.add_message("user", message)
         _save_chat_message(project_id, "user", message)
@@ -496,9 +497,13 @@ def stream_chat() -> Response:
                 _save_chat_message(project_id, "assistant", full_response)
                 yield f"data: {json.dumps({'type': 'complete', 'message': {'id': assistant_msg.id, 'role': 'assistant', 'content': full_response}})}\n\n"
                 break
+        except GeneratorExit:
+            client_disconnected = True
+            raise
         finally:
             session._is_generating = False
-            yield "data: [DONE]\n\n"
+            if not client_disconnected:
+                yield "data: [DONE]\n\n"
     
     return Response(
         event_stream(),
