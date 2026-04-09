@@ -1,5 +1,6 @@
 """Tests for Code-Coder WebUI Boss Chat routes."""
 
+import threading
 import json
 import time
 
@@ -38,7 +39,7 @@ def registered_project(tmp_path):
 
     # Cleanup
     try:
-        registry.remove_project(project_id)
+        registry.remove_project(project["id"])
     except Exception:
         pass
 
@@ -179,6 +180,94 @@ class TestBossChatWithProject:
         assert 'data' in data
         assert 'message' in data['data']
 
+    def test_send_alias_matches_message_contract(self, client, registered_project, monkeypatch):
+        """POST /send should behave like POST /message."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def fake_response(*_args, **_kwargs):
+            yield "ALIAS READY"
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", fake_response)
+
+        response = client.post(
+            f'/api/boss-chat/send?project={registered_project}',
+            json={'message': 'Hello alias'},
+            content_type='application/json'
+        )
+
+        assert response.status_code == 200
+        data = response.get_json()
+        assert data['success'] is True
+        assert data['data']['message']['content'] == 'ALIAS READY'
+
+    def test_send_message_rejects_parallel_request(self, client, registered_project, monkeypatch):
+        """Only one synchronous generation should run per project."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        release = threading.Event()
+
+        def slow_response(*_args, **_kwargs):
+            release.wait(timeout=2)
+            yield "READY"
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", slow_response)
+
+        statuses = []
+
+        def send_first():
+            with client.application.test_client() as isolated:
+                resp = isolated.post(
+                    f'/api/boss-chat/message?project={registered_project}',
+                    json={'message': 'First'},
+                    content_type='application/json'
+                )
+                statuses.append(resp.status_code)
+
+        thread = threading.Thread(target=send_first)
+        thread.start()
+        time.sleep(0.1)
+
+        second = client.post(
+            f'/api/boss-chat/message?project={registered_project}',
+            json={'message': 'Second'},
+            content_type='application/json'
+        )
+        release.set()
+        thread.join(timeout=3)
+
+        assert second.status_code == 409
+        payload = second.get_json()
+        assert payload['success'] is False
+        assert 'already generating' in payload['error']
+        assert statuses == [200]
+
+    def test_stream_rejects_parallel_generation_with_error_event(self, client, registered_project, monkeypatch):
+        """Streaming should emit an explicit busy error when a session is already generating."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        release = threading.Event()
+
+        def slow_response(*_args, **_kwargs):
+            release.wait(timeout=2)
+            yield "READY"
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", slow_response)
+        session = boss_chat_routes._get_chat_session(registered_project)
+        assert session.try_begin_generation() is True
+
+        with client.application.test_request_context(
+            f"/api/boss-chat/stream?project={registered_project}&message=Hello"
+        ):
+            response = boss_chat_routes.stream_chat()
+            stream = response.response
+            first = next(stream)
+            second = next(stream)
+
+        release.set()
+        session.end_generation()
+        assert 'already generating' in first
+        assert '[DONE]' in second
+
     def test_clear_history_success(self, client, registered_project):
         """Test POST /api/boss-chat/clear with valid project."""
         response = client.post(f'/api/boss-chat/clear?project={registered_project}')
@@ -217,6 +306,30 @@ class TestBossChatWithProject:
             assert next(stream).startswith("data: ")
             assert next(stream).startswith("data: ")
             response.close()
+
+    def test_stream_emits_started_complete_and_done(self, client, registered_project, monkeypatch):
+        """Streaming contract should include lifecycle events and a final done marker."""
+        from coder.webui.routes import boss_chat as boss_chat_routes
+
+        def fake_response(*_args, **_kwargs):
+            yield "Line 1\n"
+            yield "Line 2"
+
+        monkeypatch.setattr(boss_chat_routes, "_get_boss_response", fake_response)
+
+        with client.application.test_request_context(
+            f"/api/boss-chat/stream?project={registered_project}&message=Hello"
+        ):
+            response = boss_chat_routes.stream_chat()
+            stream = response.response
+            chunks = list(stream)
+
+        payload = "".join(chunks)
+        assert '"type": "user_message"' in payload
+        assert '"type": "started"' in payload
+        assert '"type": "chunk"' in payload
+        assert '"type": "complete"' in payload
+        assert '[DONE]' in payload
 
 
 class TestBossChatBlueprint:

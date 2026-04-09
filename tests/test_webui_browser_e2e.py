@@ -73,3 +73,12 @@ def test_agents_view_opens_detail_panel(page, live_server):
     page.wait_for_selector("#agent-detail-panel.active")
     page.wait_for_selector("#agent-detail-content .detail-section")
     assert "Configuration" in page.locator("#agent-detail-content").inner_text()
+
+
+def test_boss_chat_view_renders_controls(page, live_server):
+    """The Boss Chat tab should render its core controls without crashing."""
+    page.goto(live_server)
+    page.evaluate("window.router.navigate('boss-chat')")
+    page.wait_for_selector("#boss-chat-input")
+    page.wait_for_selector("#boss-chat-send")
+    assert page.locator("#boss-chat-send").inner_text()

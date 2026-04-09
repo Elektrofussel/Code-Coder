@@ -12,6 +12,7 @@ from typing import Any
 from flask import Blueprint, jsonify, request, send_file
 from werkzeug.utils import secure_filename
 
+from .. import config
 from ..server import upload_rate_limit
 from ..services.project_registry import get_registry
 
@@ -163,6 +164,13 @@ def list_directory(directory: Path, project_path: Path) -> list[dict[str, Any]]:
         pass
     
     return items
+
+
+def _write_new_file_content(file_path: Path, content: str) -> None:
+    """Create a new text file with optional initial content."""
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(file_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
 
 
 # ============================================
@@ -650,6 +658,10 @@ def create_item(file_path: str) -> Any:
         }), 404
     
     item_type = request.args.get("type", "file")
+    initial_content = ""
+    if request.is_json:
+        data = request.get_json(silent=True) or {}
+        initial_content = str(data.get("content", ""))
     full_path = project_path / file_path
     
     if not is_path_within_sandbox(full_path, project_path):
@@ -668,9 +680,7 @@ def create_item(file_path: str) -> Any:
         if item_type == "directory":
             full_path.mkdir(parents=True, exist_ok=False)
         else:
-            # Create file
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            full_path.touch()
+            _write_new_file_content(full_path, initial_content)
         
         return jsonify({
             "success": True,
@@ -813,12 +823,14 @@ def create_item_root() -> Any:
         }), 404
     
     item_type = request.args.get("type", "file")
+    initial_content = ""
     
     # Get name from query params or JSON body
     name = request.args.get("name", "").strip()
     if not name and request.is_json:
         data = request.get_json() or {}
         name = data.get("name", "").strip()
+        initial_content = str(data.get("content", ""))
     
     if not name:
         return jsonify({
@@ -852,9 +864,7 @@ def create_item_root() -> Any:
         if item_type == "directory":
             full_path.mkdir(parents=True, exist_ok=False)
         else:
-            # Create file
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            full_path.touch()
+            _write_new_file_content(full_path, initial_content)
         
         return jsonify({
             "success": True,

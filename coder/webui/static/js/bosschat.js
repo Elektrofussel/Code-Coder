@@ -10,6 +10,7 @@ class BossChatManager {
         this.isStreaming = false;
         this.sseConnection = null;
         this.messageIdCounter = 0;
+        this.pendingResponseId = null;
         
         // Initialize when DOM is ready
         if (document.readyState === 'loading') {
@@ -170,6 +171,7 @@ class BossChatManager {
 
         // Create placeholder for assistant response
         const responseId = `msg-${++this.messageIdCounter}`;
+        this.pendingResponseId = responseId;
         this.addMessage({
             id: responseId,
             role: 'assistant',
@@ -194,7 +196,8 @@ class BossChatManager {
 
                 switch (data.type) {
                     case 'user_message':
-                        // User message confirmed
+                    case 'started':
+                    case 'heartbeat':
                         break;
 
                     case 'chunk':
@@ -213,6 +216,7 @@ class BossChatManager {
                             isStreaming: false,
                             timestamp: data.message?.timestamp,
                         });
+                        this.pendingResponseId = null;
                         this.setStreaming(false);
                         this.closeSSE();
                         break;
@@ -224,12 +228,14 @@ class BossChatManager {
                             content: fullContent + `\n\n[Error: ${data.message}]`,
                             isStreaming: false,
                         });
+                        this.pendingResponseId = null;
                         this.setStreaming(false);
                         this.closeSSE();
                         break;
 
                     default:
                         if (event.data === '[DONE]') {
+                            this.pendingResponseId = null;
                             this.setStreaming(false);
                             this.closeSSE();
                         }
@@ -237,6 +243,7 @@ class BossChatManager {
             } catch (error) {
                 // Handle non-JSON messages
                 if (event.data === '[DONE]') {
+                    this.pendingResponseId = null;
                     this.setStreaming(false);
                     this.closeSSE();
                 }
@@ -249,6 +256,7 @@ class BossChatManager {
                 content: fullContent + '\n\n[Connection error]',
                 isStreaming: false,
             });
+            this.pendingResponseId = null;
             this.setStreaming(false);
             this.closeSSE();
         };
@@ -323,6 +331,12 @@ class BossChatManager {
             this.sendButton.innerHTML = isStreaming 
                 ? '<i class="fas fa-spinner fa-spin"></i>' 
                 : '<i class="fas fa-paper-plane"></i>';
+        }
+        if (this.inputField) {
+            this.inputField.disabled = isStreaming;
+        }
+        if (!isStreaming) {
+            this.pendingResponseId = null;
         }
     }
 

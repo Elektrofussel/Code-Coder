@@ -1,6 +1,7 @@
 """Tests for Code-Coder WebUI Workspace routes."""
 
 import json
+import io
 import pytest
 from pathlib import Path
 
@@ -171,6 +172,10 @@ class TestWorkspaceWithProject:
         data = response.get_json()
         assert data['success'] is True
 
+        created = client.get('/api/workspace/brand_new_file.txt/content')
+        assert created.status_code == 200
+        assert created.get_json()['data']['content'] == 'Brand new!'
+
     def test_create_duplicate_file_returns_409(self, client, registered_project):
         """Test POST /api/workspace/<existing> returns 409."""
         response = client.post(
@@ -192,6 +197,32 @@ class TestWorkspaceWithProject:
         """Test DELETE /api/workspace/<nonexistent> returns 404."""
         response = client.delete('/api/workspace/nonexistent_xyz.txt')
         assert response.status_code == 404
+
+    def test_create_root_file_with_content(self, client, registered_project):
+        """Root create endpoint should honor initial file content."""
+        response = client.post(
+            '/api/workspace',
+            json={'name': 'root_created.txt', 'content': 'root content'},
+            content_type='application/json'
+        )
+        assert response.status_code == 201
+
+        content = client.get('/api/workspace/root_created.txt/content')
+        assert content.status_code == 200
+        assert content.get_json()['data']['content'] == 'root content'
+
+    def test_upload_file_succeeds_without_name_error(self, client, registered_project):
+        """Uploading a file should use the configured upload limit and succeed."""
+        response = client.post(
+            '/api/workspace/subdir/upload',
+            data={'file': (io.BytesIO(b'hello upload'), 'hello.txt')},
+            content_type='multipart/form-data'
+        )
+        assert response.status_code == 201
+
+        uploaded = client.get('/api/workspace/subdir/hello.txt/content')
+        assert uploaded.status_code == 200
+        assert uploaded.get_json()['data']['content'] == 'hello upload'
 
 
 class TestWorkspaceBlueprint:

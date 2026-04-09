@@ -83,6 +83,19 @@ class ChatSession:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _response_queue: queue.Queue[str] = field(default_factory=queue.Queue)
     _is_generating: bool = False
+
+    def try_begin_generation(self) -> bool:
+        """Mark this session as generating unless another request is active."""
+        with self._lock:
+            if self._is_generating:
+                return False
+            self._is_generating = True
+            return True
+
+    def end_generation(self) -> None:
+        """Clear the active generation flag."""
+        with self._lock:
+            self._is_generating = False
     
     def add_message(self, role: str, content: str) -> ChatMessage:
         """Add a message to the session."""
@@ -191,6 +204,16 @@ def _save_chat_message(project_id: str, role: str, content: str) -> None:
     registry.save_chat_message(project_id, role, content)
 
 
+def _serialize_message(message: ChatMessage) -> dict[str, Any]:
+    """Serialize a chat message for API responses."""
+    return {
+        "id": message.id,
+        "timestamp": message.timestamp,
+        "role": message.role,
+        "content": message.content,
+    }
+
+
 def _sync_session_history(project_id: str, session: ChatSession) -> list[ChatMessage]:
     """Synchronize in-memory session state from persisted history when safe."""
     history = _load_chat_history_from_registry(project_id)
@@ -201,6 +224,74 @@ def _sync_session_history(project_id: str, session: ChatSession) -> list[ChatMes
             if persisted_count >= in_memory_count:
                 session.messages = history
         return list(session.messages)
+
+
+def _validate_project(project_id: str | None) -> tuple[str | None, Any | None]:
+    """Validate project presence and existence."""
+    if not project_id:
+        return None, (jsonify({
+            "success": False,
+            "error": "Missing required parameter: project",
+        }), 400)
+
+    registry = get_registry()
+    project = registry.get_project(project_id)
+    if not project:
+        return None, (jsonify({
+            "success": False,
+            "error": f"Project not found: {project_id}",
+        }), 404)
+
+    return project_id, None
+
+
+def _parse_json_message() -> tuple[str | None, Any | None]:
+    """Read and validate a JSON chat message payload."""
+    if not request.is_json:
+        return None, (jsonify({
+            "success": False,
+            "error": "Content-Type must be application/json",
+        }), 400)
+
+    data = request.get_json() or {}
+    message = data.get("message", "").strip()
+
+    if not message:
+        return None, (jsonify({
+            "success": False,
+            "error": "Message cannot be empty",
+        }), 400)
+
+    return message, None
+
+
+def _send_message_sync(project_id: str, message: str) -> Any:
+    """Handle a non-streaming boss chat message with single-flight protection."""
+    session = _get_chat_session(project_id)
+    if not session.try_begin_generation():
+        return jsonify({
+            "success": False,
+            "error": "Boss chat is already generating a response for this project",
+        }), 409
+
+    try:
+        user_msg = session.add_message("user", message)
+        _save_chat_message(project_id, "user", message)
+
+        response_text = "".join(_get_boss_response(project_id, message, session))
+        assistant_msg = session.add_message("assistant", response_text)
+        _save_chat_message(project_id, "assistant", response_text)
+
+        return jsonify({
+            "success": True,
+            "data": {
+                "userMessage": _serialize_message(user_msg),
+                "message": _serialize_message(assistant_msg),
+                "projectId": project_id,
+            },
+        })
+    finally:
+        session.end_generation()
 
 
 def _get_boss_response(project_id: str, message: str, session: ChatSession) -> Generator[str, None, None]:
@@ -306,69 +397,15 @@ def send_message() -> Any:
     Returns:
         JSON response with the Boss's reply.
     """
-    project_id = request.args.get("project")
-    
-    if not project_id:
-        return jsonify({
-            "success": False,
-            "error": "Missing required parameter: project",
-        }), 400
-    
-    # Get request body
-    if not request.is_json:
-        return jsonify({
-            "success": False,
-            "error": "Content-Type must be application/json",
-        }), 400
-    
-    data = request.get_json()
-    message = data.get("message", "").strip()
-    
-    if not message:
-        return jsonify({
-            "success": False,
-            "error": "Message cannot be empty",
-        }), 400
-    
-    # Verify project exists
-    registry = get_registry()
-    project = registry.get_project(project_id)
-    if not project:
-        return jsonify({
-            "success": False,
-            "error": f"Project not found: {project_id}",
-        }), 404
-    
-    # Get session
-    session = _get_chat_session(project_id)
-    
-    # Add user message
-    user_msg = session.add_message("user", message)
-    _save_chat_message(project_id, "user", message)
-    
-    # Generate response (placeholder)
-    response_chunks = []
-    for chunk in _get_boss_response(project_id, message, session):
-        response_chunks.append(chunk)
-    
-    response_text = "".join(response_chunks)
-    
-    # Add assistant message
-    assistant_msg = session.add_message("assistant", response_text)
-    _save_chat_message(project_id, "assistant", response_text)
-    
-    return jsonify({
-        "success": True,
-        "data": {
-            "message": {
-                "id": assistant_msg.id,
-                "timestamp": assistant_msg.timestamp,
-                "role": "assistant",
-                "content": response_text,
-            },
-            "projectId": project_id,
-        },
-    })
+    project_id, error_response = _validate_project(request.args.get("project"))
+    if error_response:
+        return error_response
+
+    message, error_response = _parse_json_message()
+    if error_response:
+        return error_response
+
+    return _send_message_sync(project_id, message)
 
 
 @bp.route("", methods=["POST"])
@@ -403,56 +440,30 @@ def stream_chat() -> Response:
     Returns:
         SSE stream of response chunks.
     """
-    project_id = request.args.get("project")
+    def error_response(message: str) -> Response:
+        def error_stream() -> Generator[str, None, None]:
+            yield f"data: {json.dumps({'type': 'error', 'message': message})}\n\n"
+            yield "data: [DONE]\n\n"
+        return Response(
+            error_stream(),
+            mimetype="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    project_id, project_error = _validate_project(request.args.get("project"))
+    if project_error:
+        return error_response(project_error[0].get_json()["error"])
+
     message = request.args.get("message", "").strip()
-    
-    if not project_id:
-        def error_stream() -> Generator[str, None, None]:
-            yield "data: {\"type\": \"error\", \"message\": \"Missing project parameter\"}\n\n"
-            yield "data: [DONE]\n\n"
-        
-        return Response(
-            error_stream(),
-            mimetype="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            },
-        )
-    
     if not message:
-        def error_stream() -> Generator[str, None, None]:
-            yield "data: {\"type\": \"error\", \"message\": \"Message cannot be empty\"}\n\n"
-            yield "data: [DONE]\n\n"
-        
-        return Response(
-            error_stream(),
-            mimetype="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            },
-        )
-    
-    # Verify project exists
-    registry = get_registry()
-    project = registry.get_project(project_id)
-    if not project:
-        def error_stream() -> Generator[str, None, None]:
-            yield f"data: {{\"type\": \"error\", \"message\": \"Project not found: {project_id}\"}}\n\n"
-            yield "data: [DONE]\n\n"
-        
-        return Response(
-            error_stream(),
-            mimetype="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            },
-        )
-    
-    # Get session
+        return error_response("Message cannot be empty")
+
     session = _get_chat_session(project_id)
+    if not session.try_begin_generation():
+        return error_response("Boss chat is already generating a response for this project")
     
     def event_stream() -> Generator[str, None, None]:
         """Generate SSE events for chat response."""
@@ -461,11 +472,9 @@ def stream_chat() -> Response:
         user_msg = session.add_message("user", message)
         _save_chat_message(project_id, "user", message)
         
-        # Yield user message confirmation
-        yield f"data: {json.dumps({'type': 'user_message', 'message': {'id': user_msg.id, 'role': 'user', 'content': message}})}\n\n"
+        yield f"data: {json.dumps({'type': 'user_message', 'message': _serialize_message(user_msg)})}\n\n"
 
         response_queue: queue.Queue[tuple[str, str | None]] = queue.Queue()
-        session._is_generating = True
 
         def worker() -> None:
             try:
@@ -495,13 +504,13 @@ def stream_chat() -> Response:
 
                 assistant_msg = session.add_message("assistant", full_response)
                 _save_chat_message(project_id, "assistant", full_response)
-                yield f"data: {json.dumps({'type': 'complete', 'message': {'id': assistant_msg.id, 'role': 'assistant', 'content': full_response}})}\n\n"
+                yield f"data: {json.dumps({'type': 'complete', 'message': _serialize_message(assistant_msg)})}\n\n"
                 break
         except GeneratorExit:
             client_disconnected = True
             raise
         finally:
-            session._is_generating = False
+            session.end_generation()
             if not client_disconnected:
                 yield "data: [DONE]\n\n"
     
@@ -668,70 +677,16 @@ def send_message_api() -> Any:
     Returns:
         JSON response with the Boss's reply.
     """
+    project_id, error_response = _validate_project(request.args.get("project"))
+    if error_response:
+        return error_response
+
+    message, error_response = _parse_json_message()
+    if error_response:
+        return error_response
+
     try:
-        project_id = request.args.get("project")
-        
-        if not project_id:
-            return jsonify({
-                "success": False,
-                "error": "Missing required parameter: project",
-            }), 400
-        
-        # Get request body
-        if not request.is_json:
-            return jsonify({
-                "success": False,
-                "error": "Content-Type must be application/json",
-            }), 400
-        
-        data = request.get_json()
-        message = data.get("message", "").strip()
-        
-        if not message:
-            return jsonify({
-                "success": False,
-                "error": "Message cannot be empty",
-            }), 400
-        
-        # Verify project exists
-        registry = get_registry()
-        project = registry.get_project(project_id)
-        if not project:
-            return jsonify({
-                "success": False,
-                "error": f"Project not found: {project_id}",
-            }), 404
-        
-        # Get session
-        session = _get_chat_session(project_id)
-        
-        # Add user message
-        user_msg = session.add_message("user", message)
-        _save_chat_message(project_id, "user", message)
-        
-        # Generate response
-        response_chunks = []
-        for chunk in _get_boss_response(project_id, message, session):
-            response_chunks.append(chunk)
-        
-        response_text = "".join(response_chunks)
-        
-        # Add assistant message
-        assistant_msg = session.add_message("assistant", response_text)
-        _save_chat_message(project_id, "assistant", response_text)
-        
-        return jsonify({
-            "success": True,
-            "data": {
-                "message": {
-                    "id": assistant_msg.id,
-                    "timestamp": assistant_msg.timestamp,
-                    "role": "assistant",
-                    "content": response_text,
-                },
-                "projectId": project_id,
-            },
-        })
+        return _send_message_sync(project_id, message)
     except Exception as e:
         return jsonify({
             "success": False,
