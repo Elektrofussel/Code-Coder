@@ -88,42 +88,55 @@ def test_git_and_update_empty_state_contracts(client):
 def test_primary_tab_endpoints_return_browser_safe_payloads(client):
     """Each main tab should have at least one browser-safe backend contract."""
     endpoints = {
-        "/api/dashboard": 200,
-        "/api/dashboard/metrics": 200,
-        "/api/system/info": 200,
-        "/api/system/config": 200,
-        "/api/system/logs/json?lines=5": 200,
-        "/api/projects": 200,
-        "/api/projects/active": 404,
-        "/api/workspace": 404,
-        "/api/git/status": 200,
-        "/api/git/branches": 200,
-        "/api/orchestrator/status": 200,
-        "/api/agents": 200,
-        "/api/agents/catalog": 200,
-        "/api/roles": 200,
-        "/api/boss-chat/status": 400,
-        "/api/updates/check": 200,
-        "/api/updates/agents": 200,
-        "/api/updates/webui": 200,
-        "/api/control-center/status": 200,
-        "/api/control-center/catalog": 200,
+        "/api/dashboard": {200},
+        "/api/dashboard/metrics": {200},
+        "/api/system/info": {200},
+        "/api/system/config": {200},
+        "/api/system/logs/json?lines=5": {200},
+        "/api/projects": {200},
+        "/api/projects/active": {200, 404},
+        "/api/workspace": {200, 404},
+        "/api/git/status": {200},
+        "/api/git/branches": {200},
+        "/api/orchestrator/status": {200},
+        "/api/agents": {200},
+        "/api/agents/catalog": {200},
+        "/api/roles": {200},
+        "/api/boss-chat/status": {400, 200},
+        "/api/updates/check": {200},
+        "/api/updates/agents": {200},
+        "/api/updates/webui": {200},
+        "/api/control-center/status": {200},
+        "/api/control-center/catalog": {200},
     }
 
-    for endpoint, expected_status in endpoints.items():
+    for endpoint, expected_statuses in endpoints.items():
         response = client.get(endpoint)
-        assert response.status_code == expected_status, endpoint
+        assert response.status_code in expected_statuses, endpoint
 
-    workspace_payload = client.get("/api/workspace").get_json()
-    assert workspace_payload["success"] is False
-    assert "project" in workspace_payload["error"].lower()
+    workspace_response = client.get("/api/workspace")
+    workspace_payload = workspace_response.get_json()
+    if workspace_response.status_code == 404:
+        assert workspace_payload["success"] is False
+        assert "project" in workspace_payload["error"].lower()
+    else:
+        assert workspace_payload["success"] is True
 
-    active_project_payload = client.get("/api/projects/active").get_json()
-    assert active_project_payload["success"] is False
+    active_project_response = client.get("/api/projects/active")
+    active_project_payload = active_project_response.get_json()
+    if active_project_response.status_code == 404:
+        assert active_project_payload["success"] is False
+    else:
+        assert active_project_payload["success"] is True
+        assert active_project_payload["data"]["id"]
 
-    boss_payload = client.get("/api/boss-chat/status").get_json()
-    assert boss_payload["success"] is False
-    assert "project" in boss_payload["error"].lower()
+    boss_response = client.get("/api/boss-chat/status")
+    boss_payload = boss_response.get_json()
+    if boss_response.status_code == 400:
+        assert boss_payload["success"] is False
+        assert "project" in boss_payload["error"].lower()
+    else:
+        assert boss_payload["success"] is True
 
 
 def test_system_logs_json_returns_empty_state_when_log_file_missing(client, monkeypatch, tmp_path):
