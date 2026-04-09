@@ -200,6 +200,25 @@ class TestDashboardHelpers:
         assert 'total_configured' in result
         assert 'total_online' in result
         assert isinstance(result['agents'], list)
+
+    def test_get_agent_status_preserves_transitional_runtime_state(self, monkeypatch):
+        """Dashboard status should preserve transitional runtime states like stopping."""
+        from coder.webui.routes.dashboard import _get_agent_status
+
+        monkeypatch.setattr(
+            'coder.webui.routes.dashboard.load_cfg',
+            lambda: {
+                'agents': {'claude': {'model': 'sonnet'}},
+                'roles': {'boss': 'claude'},
+            },
+        )
+        monkeypatch.setattr(
+            'coder.webui.routes.dashboard.get_state',
+            lambda: {'status': 'stopping'},
+        )
+
+        result = _get_agent_status()
+        assert result['overall_status'] == 'stopping'
     
     def test_get_recent_activity(self):
         """Test _get_recent_activity helper function."""

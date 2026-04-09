@@ -330,9 +330,39 @@ class AgentsView {
     // Detail Panel
     // ============================================
 
-    showAgentDetail(agentName) {
-        const agent = this.agents.find(a => a.name === agentName);
-        if (!agent) return;
+    async showAgentDetail(agentName) {
+        const fallbackAgent = this.agents.find(a => a.name === agentName);
+        if (!fallbackAgent) return;
+
+        this.currentAgent = fallbackAgent;
+        this.detailPanel?.classList.add('active');
+        this.detailContent.innerHTML = `
+            <div class="test-loading">
+                <i class="fas fa-circle-notch fa-spin"></i>
+                <p>Loading agent details...</p>
+            </div>
+        `;
+
+        let agent = fallbackAgent;
+        try {
+            const response = await AppState.api.getAgent(agentName);
+            if (response?.success && response.data) {
+                agent = response.data;
+            }
+        } catch (error) {
+            console.error('Failed to load agent details:', error);
+            this.detailContent.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-exclamation-circle"></i>
+                    <p>Failed to load latest agent details.</p>
+                    <small>${this.escapeHtml(error.message || 'Please try again.')}</small>
+                    <button class="btn btn-secondary" onclick="AgentsViewInstance.showAgentDetail('${this.escapeHtml(agentName)}')">
+                        <i class="fas fa-redo"></i> Retry
+                    </button>
+                </div>
+            `;
+            return;
+        }
 
         this.currentAgent = agent;
         const catalog = agent.catalog || {};
@@ -448,7 +478,6 @@ class AgentsView {
             </div>
         `;
 
-        this.detailPanel?.classList.add('active');
     }
 
     hideDetailPanel() {

@@ -192,8 +192,9 @@ class DashboardView {
         const container = document.getElementById('agent-status-card');
         if (!container) return;
 
-        const statusClass = status.overall_status === 'running' ? 'success' :
-                           status.overall_status === 'idle' ? 'info' : 'warning';
+        const statusClass = ['running', 'recovering', 'starting', 'dispatch', 'warmup'].includes(status.overall_status) ? 'success' :
+                           ['idle', 'resumeable'].includes(status.overall_status) ? 'info' :
+                           ['stopping', 'paused', 'degraded', 'slow'].includes(status.overall_status) ? 'warning' : 'warning';
 
         const agentsList = status.agents.map(agent => `
             <div class="agent-item-mini ${agent.is_configured ? 'configured' : ''} ${agent.is_online ? 'online' : ''}">
@@ -215,7 +216,7 @@ class DashboardView {
             <div class="agent-status-header">
                 <span class="status-badge ${statusClass}">
                     <i class="fas fa-circle"></i>
-                    ${status.overall_status}
+                    ${this.escapeHtml(status.overall_status)}
                 </span>
                 <span class="agent-count">
                     ${status.total_online}/${status.total_configured} online

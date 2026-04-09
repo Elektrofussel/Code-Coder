@@ -206,8 +206,12 @@ class OrchestratorManager {
         if (prevStatus !== data.status && prevStatus !== 'unknown') {
             if (data.status === 'error') {
                 Notifications?.error(`Orchestrator error: ${data.errorMessage || 'Unknown error'}`);
+            } else if (data.status === 'stopping') {
+                Notifications?.info('Orchestrator stopping...');
             } else if (data.status === 'idle' && prevStatus === 'running') {
                 Notifications?.success('Orchestrator run completed');
+            } else if (data.status === 'idle' && prevStatus === 'stopping') {
+                Notifications?.success('Orchestrator stopped');
             }
         }
     }
@@ -223,6 +227,7 @@ class OrchestratorManager {
 
         const isRunning = this.isActiveStatus(this.status);
         const isPaused = this.status === 'paused';
+        const isStopping = this.status === 'stopping';
         const canResume = ['paused', 'resumeable'].includes(this.status);
         const isStartable = ['idle', 'resumeable', 'error'].includes(this.status);
         const hasProject = !!this.currentProject;
@@ -231,13 +236,13 @@ class OrchestratorManager {
             startBtn.disabled = !isStartable || !hasProject;
         }
         if (pauseBtn) {
-            pauseBtn.disabled = !isRunning;
+            pauseBtn.disabled = !isRunning || isStopping;
         }
         if (resumeBtn) {
-            resumeBtn.disabled = !canResume;
+            resumeBtn.disabled = !canResume || isStopping;
         }
         if (stopBtn) {
-            stopBtn.disabled = !isRunning && !isPaused;
+            stopBtn.disabled = isStopping || (!isRunning && !isPaused);
         }
     }
 
@@ -250,6 +255,7 @@ class OrchestratorManager {
             'starting',
             'slow',
             'degraded',
+            'stopping',
         ].includes(status);
     }
 

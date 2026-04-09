@@ -62,3 +62,14 @@ def test_updates_view_renders_codecoder_status(page, live_server):
     page.evaluate("window.router.navigate('updates')")
     page.wait_for_selector("#codecoder-update-card .update-status")
     assert page.locator("#codecoder-update-card").inner_text()
+
+
+def test_agents_view_opens_detail_panel(page, live_server):
+    """The Agents tab should open a usable detail panel for a real agent."""
+    page.goto(live_server)
+    page.evaluate("window.router.navigate('agents')")
+    page.wait_for_selector("#agents-grid .agent-card .btn-details")
+    page.locator("#agents-grid .agent-card .btn-details").first.click()
+    page.wait_for_selector("#agent-detail-panel.active")
+    page.wait_for_selector("#agent-detail-content .detail-section")
+    assert "Configuration" in page.locator("#agent-detail-content").inner_text()
