@@ -808,7 +808,8 @@ class UpdatesManager {
 
     async applyStash(ref) {
         try {
-            const result = await AppState.api.applyGitStash(ref, false);
+            // Use applyUpdateStash for update stashes (works on code-coder repo)
+            const result = await AppState.api.applyUpdateStash(ref, false);
             if (!result.success) throw new Error(result.error || 'Apply failed');
             Notifications.success(`Applied ${ref}`);
             await this.checkCodeCoderUpdates();
@@ -819,7 +820,8 @@ class UpdatesManager {
 
     async dropStash(ref) {
         try {
-            const result = await AppState.api.dropGitStash(ref);
+            // Use deleteUpdateStash for update stashes (works on code-coder repo)
+            const result = await AppState.api.deleteUpdateStash(ref);
             if (!result.success) throw new Error(result.error || 'Drop failed');
             Notifications.success(`Dropped ${ref}`);
             await this.checkCodeCoderUpdates();

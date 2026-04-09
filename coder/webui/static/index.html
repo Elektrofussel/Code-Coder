@@ -31,61 +31,61 @@
                 <a href="#dashboard" class="nav-item active" data-view="dashboard" role="menuitem" 
                    aria-label="Dashboard - Overview of your coding environment" tabindex="0">
                     <i class="fas fa-tachometer-alt" aria-hidden="true"></i>
-                    <span>Dashboard</span>
+                    <span data-i18n="nav.dashboard">Dashboard</span>
                     <kbd class="shortcut-hint">Alt+1</kbd>
                 </a>
                 <a href="#projects" class="nav-item" data-view="projects" role="menuitem"
                    aria-label="Projects - Manage your coding projects" tabindex="0">
                     <i class="fas fa-folder-open" aria-hidden="true"></i>
-                    <span>Projects</span>
+                    <span data-i18n="nav.projects">Projects</span>
                     <kbd class="shortcut-hint">Alt+2</kbd>
                 </a>
                 <a href="#workspace" class="nav-item" data-view="workspace" role="menuitem"
                    aria-label="Workspace - File browser and editor" tabindex="0">
                     <i class="fas fa-folder-tree" aria-hidden="true"></i>
-                    <span>Workspace</span>
+                    <span data-i18n="nav.workspace">Workspace</span>
                     <kbd class="shortcut-hint">Alt+3</kbd>
                 </a>
                 <a href="#git" class="nav-item" data-view="git" role="menuitem"
                    aria-label="Git - Version control management" tabindex="0">
                     <i class="fab fa-git-alt" aria-hidden="true"></i>
-                    <span>Git</span>
+                    <span data-i18n="nav.git">Git</span>
                     <kbd class="shortcut-hint">Alt+4</kbd>
                 </a>
                 <a href="#orchestrator" class="nav-item" data-view="orchestrator" role="menuitem"
                    aria-label="Orchestrator - Agent orchestration and workflow" tabindex="0">
                     <i class="fas fa-project-diagram" aria-hidden="true"></i>
-                    <span>Orchestrator</span>
+                    <span data-i18n="nav.orchestrator">Orchestrator</span>
                     <kbd class="shortcut-hint">Alt+5</kbd>
                 </a>
                 <a href="#agents" class="nav-item" data-view="agents" role="menuitem"
                    aria-label="Agents - Configure and manage AI agents" tabindex="0">
                     <i class="fas fa-robot" aria-hidden="true"></i>
-                    <span>Agents</span>
+                    <span data-i18n="nav.agents">Agents</span>
                     <kbd class="shortcut-hint">Alt+6</kbd>
                 </a>
                 <a href="#roles" class="nav-item" data-view="roles" role="menuitem"
                    aria-label="Roles - Assign agents to workflow roles" tabindex="0">
                     <i class="fas fa-users-cog" aria-hidden="true"></i>
-                    <span>Roles</span>
+                    <span data-i18n="nav.roles">Roles</span>
                     <kbd class="shortcut-hint">Alt+7</kbd>
                 </a>
                 <a href="#boss-chat" class="nav-item" data-view="boss-chat" role="menuitem"
                    aria-label="Boss Chat - Chat with the AI orchestrator" tabindex="0">
                     <i class="fas fa-robot" aria-hidden="true"></i>
-                    <span>Boss Chat</span>
+                    <span data-i18n="nav.bossChat">Boss Chat</span>
                     <kbd class="shortcut-hint">Alt+8</kbd>
                 </a>
                 <a href="#updates" class="nav-item" data-view="updates" role="menuitem"
                    aria-label="Updates - Check and install updates" tabindex="0">
                     <i class="fas fa-sync-alt" aria-hidden="true"></i>
-                    <span>Updates</span>
+                    <span data-i18n="nav.updates">Updates</span>
                     <kbd class="shortcut-hint">Alt+9</kbd>
                 </a>
                 <a href="#settings" class="nav-item" data-view="settings" role="menuitem"
                    aria-label="Settings - Configure your environment" tabindex="0">
                     <i class="fas fa-cog" aria-hidden="true"></i>
-                    <span>Settings</span>
+                    <span data-i18n="nav.settings">Settings</span>
                     <kbd class="shortcut-hint">Alt+0</kbd>
                 </a>
             </nav>
@@ -1063,7 +1063,7 @@
                             </button>
                             <button class="settings-nav-item" data-settings="controlCenter" role="tab" aria-selected="false" tabindex="-1">
                                 <i class="fas fa-sliders-h" aria-hidden="true"></i>
-                                <span>Control Center</span>
+                                <span data-i18n="settings.nav.controlCenter">Control Center</span>
                             </button>
                         </div>
                         <div class="settings-content">
@@ -1230,8 +1230,8 @@
 
                             <!-- Control Center -->
                             <div class="settings-section" id="settings-controlCenter" role="tabpanel" hidden>
-                                <h2>Control Center</h2>
-                                <p style="color:var(--text-secondary); margin-bottom:var(--sp-md); font-size:0.95rem;">
+                                <h2 data-i18n="settings.controlCenter.title">Control Center</h2>
+                                <p style="color:var(--text-secondary); margin-bottom:var(--sp-md); font-size:0.95rem;" data-i18n="settings.controlCenter.subtitle">
                                     Configure provider, subscription and role assignment for this host.
                                 </p>
                                 <div class="cc-layout">

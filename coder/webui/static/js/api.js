@@ -573,6 +573,30 @@ class APIClient {
     }
 
     // ============================================
+    // Update Maintenance Stashes API (works on code-coder repo, not project)
+    // ============================================
+
+    /**
+     * Apply an update stash (in code-coder repo, not project).
+     */
+    async applyUpdateStash(stashRef, deleteAfter = false) {
+        return this.fetch('/updates/maintenance/stashes/apply', {
+            method: 'POST',
+            body: { stash_ref: stashRef, delete_after: deleteAfter },
+        });
+    }
+
+    /**
+     * Delete an update stash (in code-coder repo, not project).
+     */
+    async deleteUpdateStash(stashRef) {
+        return this.fetch('/updates/maintenance/stashes/delete', {
+            method: 'POST',
+            body: { stash_ref: stashRef },
+        });
+    }
+
+    // ============================================
     // Orchestrator API
     // ============================================
 

@@ -459,6 +459,7 @@ class KeyboardShortcutsManager {
 
     showShortcutsModal() {
         const modal = document.getElementById('keyboard-shortcuts-modal');
+        if (!modal) return;
         modal.classList.add('active');
     }
 
@@ -472,6 +473,7 @@ class KeyboardShortcutsManager {
 
         // Close notifications panel
         const panel = document.getElementById('notifications-panel');
+        if (!panel) return;
         if (panel.classList.contains('visible')) {
             panel.classList.remove('visible');
             return;
@@ -479,6 +481,7 @@ class KeyboardShortcutsManager {
 
         // Close diff panel
         const diffPanel = document.getElementById('git-diff-panel');
+        if (!diffPanel) return;
         if (diffPanel.classList.contains('active')) {
             diffPanel.classList.remove('active');
             return;
@@ -805,20 +808,24 @@ class Router {
             document.getElementById('sidebar').classList.remove('open');
         }
 
-        // Update page title
-        const titles = {
-            'dashboard': 'Dashboard',
-            'projects': 'Projects',
-            'workspace': 'Workspace',
-            'git': 'Git',
-            'orchestrator': 'Orchestrator',
-            'agents': 'Agents',
-            'roles': 'Roles',
-            'boss-chat': 'Boss Chat',
-            'updates': 'Updates',
-            'settings': 'Settings',
+        // Update page title dynamically with i18n
+        const titleKeys = {
+            'dashboard': 'nav.dashboard',
+            'projects': 'nav.projects',
+            'workspace': 'nav.workspace',
+            'git': 'nav.git',
+            'orchestrator': 'nav.orchestrator',
+            'agents': 'nav.agents',
+            'roles': 'nav.roles',
+            'boss-chat': 'nav.bossChat',
+            'updates': 'nav.updates',
+            'settings': 'nav.settings',
         };
-        document.title = `${titles[viewName] || viewName} - Code-Coder WebUI`;
+        const titleText = (window.I18n && titleKeys[viewName]) 
+            ? I18n.t(titleKeys[viewName]) 
+            : (viewName.charAt(0).toUpperCase() + viewName.slice(1));
+        const appTitle = (window.I18n && I18n.t('app.title')) ? I18n.t('app.title') : 'Code-Coder WebUI';
+        document.title = `${titleText} - ${appTitle}`;
     }
 
     navigate(viewName) {
@@ -958,12 +965,8 @@ class Router {
 
     loadSettings() {
         if (!this._settingsBound) {
-            document.querySelectorAll('.lang-btn').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    if (window.I18n) I18n.setLocale(btn.dataset.lang);
-                });
-            });
-
+            // Note: Language button handlers are now set in UIHandlers.init()
+            
             document.querySelectorAll('.settings-section input, .settings-section select').forEach(el => {
                 el.addEventListener('change', () => this._saveSettingsToStorage());
             });
@@ -989,7 +992,9 @@ class Router {
         }
 
         // Apply active state for current locale
-        if (window.I18n) I18n.setLocale(I18n.locale);
+        if (window.I18n) {
+            I18n.setLocale(I18n.locale);
+        }
 
         // Load saved settings from localStorage
         const saved = this._loadSettingsFromStorage();
@@ -1682,6 +1687,20 @@ class UIHandlers {
             document.getElementById('sidebar').classList.toggle('open');
         });
 
+        // Language button handlers (set early, before loadSettings is called)
+        document.querySelectorAll('.lang-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (window.I18n) {
+                    const result = I18n.setLocale(btn.dataset.lang);
+                    if (result) {
+                        Toasts?.success(`Language changed to ${btn.dataset.lang.toUpperCase()}`);
+                    }
+                }
+            });
+        });
+
         // Settings navigation
         document.querySelectorAll('.settings-nav-item').forEach(item => {
             item.addEventListener('click', (e) => {
@@ -1704,6 +1723,7 @@ class UIHandlers {
                     section.hidden = true;
                 });
                 const section = document.getElementById(`settings-${sectionId}`);
+                if (!section) return;
                 section.classList.add('active');
                 section.hidden = false;
             });

@@ -7,6 +7,9 @@ const I18n = {
 
     translations: {
         en: {
+            app: {
+                title: 'Code-Coder WebUI',
+            },
             nav: {
                 dashboard: 'Dashboard', projects: 'Projects', workspace: 'Workspace',
                 git: 'Git', orchestrator: 'Orchestrator', agents: 'Agents',
@@ -117,7 +120,11 @@ const I18n = {
                 title: 'Settings', subtitle: 'Configure your Code-Coder environment',
                 nav: {
                     general: 'General', appearance: 'Appearance', language: 'Language',
-                    api: 'API Configuration', agentSettings: 'Agent Settings',
+                    api: 'API Configuration', agentSettings: 'Agent Settings', controlCenter: 'Control Center',
+                },
+                controlCenter: {
+                    title: 'Control Center',
+                    subtitle: 'Configure provider, subscription and role assignment for this host.',
                 },
                 general: {
                     title: 'General Settings', defaultProject: 'Default Project',
@@ -193,6 +200,9 @@ const I18n = {
         },
 
         de: {
+            app: {
+                title: 'Code-Coder WebUI',
+            },
             nav: {
                 dashboard: 'Dashboard', projects: 'Projekte', workspace: 'Arbeitsbereich',
                 git: 'Git', orchestrator: 'Orchestrator', agents: 'Agenten',
@@ -303,7 +313,11 @@ const I18n = {
                 title: 'Einstellungen', subtitle: 'Code-Coder-Umgebung konfigurieren',
                 nav: {
                     general: 'Allgemein', appearance: 'Erscheinungsbild', language: 'Sprache',
-                    api: 'API-Konfiguration', agentSettings: 'Agenten-Einstellungen',
+                    api: 'API-Konfiguration', agentSettings: 'Agenten-Einstellungen', controlCenter: 'Control Center',
+                },
+                controlCenter: {
+                    title: 'Control Center',
+                    subtitle: 'Konfiguriere Provider, Subscription und Rollenzuweisung für diesen Host.',
                 },
                 general: {
                     title: 'Allgemeine Einstellungen', defaultProject: 'Standardprojekt',
@@ -379,6 +393,9 @@ const I18n = {
         },
 
         fr: {
+            app: {
+                title: 'Code-Coder WebUI',
+            },
             nav: {
                 dashboard: 'Tableau de bord', projects: 'Projets', workspace: 'Espace de travail',
                 git: 'Git', orchestrator: 'Orchestrateur', agents: 'Agents',
@@ -489,7 +506,11 @@ const I18n = {
                 title: 'Paramètres', subtitle: 'Configurer votre environnement Code-Coder',
                 nav: {
                     general: 'Général', appearance: 'Apparence', language: 'Langue',
-                    api: 'Configuration API', agentSettings: 'Paramètres des agents',
+                    api: 'Configuration API', agentSettings: 'Paramètres des agents', controlCenter: 'Control Center',
+                },
+                controlCenter: {
+                    title: 'Control Center',
+                    subtitle: 'Configurer le fournisseur, l\'abonnement et l\'attribution de rôles pour cet hôte.',
                 },
                 general: {
                     title: 'Paramètres généraux', defaultProject: 'Projet par défaut',
@@ -625,13 +646,20 @@ const I18n = {
                 el.placeholder = translated;
             }
         });
-        // Title/aria-label attributes
+        // Title attributes
         document.querySelectorAll('[data-i18n-title]').forEach(el => {
             const key = el.dataset.i18nTitle;
             const translated = this.t(key);
             if (translated && translated !== key) {
                 el.title = translated;
-                if (el.getAttribute('aria-label')) el.setAttribute('aria-label', translated);
+            }
+        });
+        // Aria-label attributes
+        document.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
+            const key = el.dataset.i18nAriaLabel;
+            const translated = this.t(key);
+            if (translated && translated !== key) {
+                el.setAttribute('aria-label', translated);
             }
         });
     },
