@@ -98,7 +98,20 @@ def _exercise_orchestrator(base_url: str, project_id: str) -> dict[str, Any]:
             return {"start": started, "final": polled, "stopped": None}
     stop_status, stopped = _post_json(base_url, f"/api/orchestrator/stop?project={project_id}", {})
     _expect(stop_status == 200, f"orchestrator stop returned {stop_status}")
-    return {"start": started, "final": last, "stopped": stopped}
+
+    post_stop = stopped
+    for _ in range(8):
+        time.sleep(2)
+        _, polled = _get_json(base_url, f"/api/orchestrator/status?project={project_id}")
+        post_stop = polled
+        current = polled.get("data", {})
+        state = str(current.get("status") or "")
+        if state not in {"running", "starting", "paused"}:
+            break
+
+    final_state = str(post_stop.get("data", {}).get("status") or "")
+    _expect(final_state not in {"running", "starting", "paused"}, f"orchestrator did not settle after stop, last status={final_state}")
+    return {"start": started, "final": last, "stopped": stopped, "post_stop": post_stop}
 
 
 def main() -> int:
