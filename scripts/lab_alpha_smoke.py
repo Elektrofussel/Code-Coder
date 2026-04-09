@@ -6,7 +6,6 @@ import json
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -59,29 +58,34 @@ def _smoke_core(base_url: str) -> dict[str, Any]:
     return summary
 
 
-def _read_sse_prefix(base_url: str, path: str, max_events: int = 4, timeout: int = 15) -> list[str]:
-    req = urllib.request.Request(
-        f"{base_url}{path}",
-        headers={"Accept": "text/event-stream"},
+def _exercise_boss_chat(base_url: str, project_id: str) -> dict[str, Any]:
+    _, before = _get_json(base_url, f"/api/boss-chat/status?project={project_id}")
+    before_data = before.get("data", {})
+
+    status, payload = _post_json(
+        base_url,
+        f"/api/boss-chat/message?project={project_id}",
+        {"message": "Antworte nur mit READY."},
+        timeout=90,
     )
-    events: list[str] = []
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        for raw in resp:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line:
-                continue
-            if line.startswith("data: "):
-                events.append(line[6:])
-            if len(events) >= max_events:
-                break
-    return events
+    _expect(status == 200, f"boss chat message returned {status}")
 
+    message = ((payload.get("data") or {}).get("message") or {}).get("content", "")
+    _expect(bool(message.strip()), "boss chat returned an empty message")
 
-def _exercise_boss_chat(base_url: str, project_id: str) -> list[str]:
-    encoded = urllib.parse.quote("Antworte nur mit READY.")
-    events = _read_sse_prefix(base_url, f"/api/boss-chat/stream?project={project_id}&message={encoded}", max_events=4)
-    _expect(any('"type": "started"' in item or '"type":"started"' in item for item in events), "boss chat stream never emitted started")
-    return events
+    _, after = _get_json(base_url, f"/api/boss-chat/status?project={project_id}")
+    after_data = after.get("data", {})
+    _expect(after_data.get("isGenerating") is False, "boss chat stayed in generating state")
+    _expect(
+        int(after_data.get("messageCount") or 0) >= int(before_data.get("messageCount") or 0) + 2,
+        "boss chat history did not grow by user+assistant messages",
+    )
+
+    return {
+        "boss_agent": after_data.get("bossAgent"),
+        "duration_ms": (payload.get("data") or {}).get("durationMs"),
+        "message_preview": message[:120],
+    }
 
 
 def _exercise_orchestrator(base_url: str, project_id: str) -> dict[str, Any]:
