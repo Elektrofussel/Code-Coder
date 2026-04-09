@@ -219,37 +219,39 @@ def list_agents() -> Any:
     if per_page < 1 or per_page > 100:
         per_page = 20
     
-    agents = []
-    
-    # Add configured agents
-    for name, agent_config in configured_agents.items():
-        agent_info = _get_agent_config_with_defaults(name, agent_config)
-        agent_info["configured"] = True
-        agents.append(agent_info)
-    
-    # Add available agents from catalog that aren't configured
-    for name in AGENT_CATALOG:
-        # Skip empty agent names
-        if not name or not isinstance(name, str):
-            continue
-        if name not in configured_agents:
-            agent_info = _get_agent_config_with_defaults(name, {})
-            agent_info["configured"] = False
-            agents.append(agent_info)
-    
-    total = len(agents)
-    
-    # Slice for pagination
+    configured_names = [
+        name for name in configured_agents
+        if name and isinstance(name, str)
+    ]
+    catalog_only_names = [
+        name for name in AGENT_CATALOG
+        if name and isinstance(name, str) and name not in configured_agents
+    ]
+    ordered_names = configured_names + catalog_only_names
+    total = len(ordered_names)
+
+    # Slice before building status payloads to avoid expensive health checks
+    # for every catalog entry on every request.
     start = (page - 1) * per_page
     end = start + per_page
-    paginated_agents = agents[start:end]
+    paginated_names = ordered_names[start:end]
+    paginated_agents = []
+
+    for name in paginated_names:
+        if name in configured_agents:
+            agent_info = _get_agent_config_with_defaults(name, configured_agents[name])
+            agent_info["configured"] = True
+        else:
+            agent_info = _get_agent_config_with_defaults(name, {})
+            agent_info["configured"] = False
+        paginated_agents.append(agent_info)
     
     return jsonify({
         "success": True,
         "data": {
             "agents": paginated_agents,
             "total": total,
-            "configured": sum(1 for a in agents if a["configured"]),
+            "configured": len(configured_names),
             "pagination": {
                 "page": page,
                 "per_page": per_page,

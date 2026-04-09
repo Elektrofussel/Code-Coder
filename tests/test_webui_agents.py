@@ -1,5 +1,7 @@
 """Tests for Code-Coder WebUI Agents routes."""
 
+from unittest.mock import patch
+
 import json
 import pytest
 
@@ -114,6 +116,32 @@ class TestAgentsAPI:
         """Test POST /api/agents/<unknown>/test returns 404."""
         response = client.post('/api/agents/unknown_agent_test/test')
         assert response.status_code == 404
+
+    @patch('coder.webui.routes.agents._get_agent_config_with_defaults')
+    @patch('coder.webui.routes.agents.load_cfg')
+    def test_list_agents_paginates_before_building_status(self, load_cfg_mock, config_with_defaults_mock, client):
+        """Listing should only build the requested page instead of every catalog entry."""
+        load_cfg_mock.return_value = {
+            'agents': {
+                'claude': {'cmd': 'claude'},
+                'codex': {'cmd': 'codex'},
+            }
+        }
+
+        def fake_agent(name, cfg):
+            return {'name': name, 'status': {}, 'cmd': cfg.get('cmd', ''), 'model': ''}
+
+        config_with_defaults_mock.side_effect = fake_agent
+
+        response = client.get('/api/agents?page=1&per_page=2')
+        assert response.status_code == 200
+
+        payload = response.get_json()['data']
+        assert payload['pagination']['page'] == 1
+        assert payload['pagination']['per_page'] == 2
+        assert len(payload['agents']) == 2
+        assert payload['configured'] == 2
+        assert config_with_defaults_mock.call_count == 2
 
 
 class TestAgentsBlueprint:

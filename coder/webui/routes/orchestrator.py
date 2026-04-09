@@ -912,10 +912,20 @@ def stop_run() -> Any:
         stop_active_run(project_root=Path(project["path"]), stop_boss=True)
     _invalidate_supervisor_status_cache(project["id"])
 
+    data = _status_from_supervisor(project["id"], allow_repair=True, persist=True) or _run_state.get_status()
+    previous_status = str(data.get("status") or "")
+    data = {
+        **data,
+        "status": "stopping",
+        "isRunning": False,
+        "stopRequested": True,
+        "previousStatus": previous_status,
+    }
+
     return jsonify({
         "success": True,
         "message": "Stop requested",
-        "data": _status_from_supervisor(project["id"], allow_repair=True, persist=True) or _run_state.get_status(),
+        "data": data,
     })
 
 

@@ -350,6 +350,10 @@ class TestOrchestratorAPI:
 
         response = client.post(f"/api/orchestrator/stop?project={registered_project['id']}")
         assert response.status_code == 200
+        payload = response.get_json()
+        assert payload['data']['status'] == 'stopping'
+        assert payload['data']['stopRequested'] is True
+        assert payload['data']['previousStatus'] == 'running'
         stop_mock.assert_called_once()
 
     @patch('coder.webui.routes.orchestrator._pid_alive', return_value=True)
