@@ -1,62 +1,51 @@
-# Code-Coder v2.6.0 - STABLE Release
+# Code-Coder v2.7.0-alpha - Alpha Release
 
-> **Status:** Stable ✅  
-> **Datum:** 2026-04-01  
-> **Version:** 2.6.0  
+> **Status:** Alpha ⚠️  
+> **Datum:** 2026-04-10  
+> **Version:** 2.7.0-alpha  
 
 ---
 
 ## 🎉 Release Notes
 
-Code-Coder v2.6.0 ist ein **Bugfix-Release** mit 19 behobenen Bugs, verbesserter Sicherheit und erhöhter Stabilität.
+Code-Coder v2.7.0-alpha ist der aktuelle Alpha-Stand vor dem Beta-Release. Der Fokus liegt auf WebUI-Stabilisierung, Update-Pfad, Orchestrator-Härtung und Browser-/Host-Verifikation.
 
 ---
 
 ## ✅ Was ist neu?
 
-### 🐛 19 Bugs behoben
+### WebUI stabilisiert
 
-| Severity | Count | Status |
-|----------|-------|--------|
-| 🔴 Critical | 3 | 100% gefixt |
-| 🟠 High | 6 | 100% gefixt |
-| 🟡 Medium | 5 | 100% gefixt |
-| 🟢 Low | 5 | 100% gefixt |
+- Reload-/Initialisierungsfehler im Dashboard und Update-Tab behoben
+- Sprachumschaltung robust gegen blockiertes Storage gemacht
+- Große Teile der WebUI auf DE/EN/FR-i18n umgestellt
+- Appearance-Settings wired: Theme, Sidebar-Collapse, Animationen, Compact Mode
+- Auto-Refresh- und Auto-Save-Settings funktional angebunden
 
-### 🔒 Sicherheit: Prompt Injection Protection
+### Update-Pfad gehärtet
 
-Vier neue Sanitization-Funktionen schützen gegen Prompt Injection:
+- WebUI- und Code-Coder-Version auf gemeinsame Release-Quelle gezogen
+- Update-SSE-Parsing im Frontend robuster gemacht
+- Versionsdrift im Update-Tab behoben
+- Install-/Restart-Flow im WebUI-Updatepfad stabilisiert
 
-```python
-_sanitize_user_plan()        # BUG-004
-_sanitize_error_log_entries() # BUG-005
-_sanitize_coder_prompt()      # BUG-006
-_sanitize_raw_section()       # BUG-007
-```
+### Alpha-Funktionalität ausgebaut
 
-**Geschützt gegen:**
-- `### NEW INSTRUCTION`
-- `<system>`, `<admin>` Tags
-- `Ignore previous instructions`
-- `Disregard all above`
-
-### 🚀 Stabilitäts-Verbesserungen
-
-- **Process Registry:** Verhindert Zombie-Prozesse
-- **Signal Handler:** Sauberes Terminal-Restore bei SIGTSTP/SIGTERM
-- **Exception Handling:** try/finally für Live-Pause/Resume
-- **Timeouts:** Alle Subprozesse haben Timeouts
-- **Backup/Restore:** Mikrosekunden-Timestamps, Timeout-Schutz
+- Boss-Chat Async-/Cancel-Pfad
+- Orchestrator-Statusmodell und UI-Härtung
+- Agents-/Health-Optimierungen
+- Erweiterte Update-/Rollback-/Maintenance-Endpunkte
 
 ---
 
-## 📊 Test Ergebnisse
+## 📊 Verifikation
 
 | Test Typ | Ergebnis |
 |----------|----------|
-| Unit Tests (neu) | 11/11 ✅ |
-| Integration Tests | Alle ✅ |
-| Regression Tests | 463/469 ✅ |
+| JS Syntax Checks | ✅ |
+| Lokale API-Checks | ✅ |
+| Lab1 Deploy + Service | ✅ |
+| WebUI Update-Versionen konsistent | ✅ |
 
 ---
 
@@ -72,12 +61,11 @@ code-coder update
 
 ---
 
-## 📝 Offene Punkte (Low Priority)
+## 📝 Alpha-Status
 
-| Issue | Titel | Link |
-|-------|-------|------|
-| #1 | Type Hints Inconsistency | [Gitea](https://git.ezzmor.cloud/ezzmor/Code-Coder/issues/1) |
-| #2 | Compact Mode Refactoring | [Gitea](https://git.ezzmor.cloud/ezzmor/Code-Coder/issues/2) |
+- Dieser Stand ist absichtlich als `alpha` markiert.
+- Browser-E2E und vollständige Host-Abnahme sind weit fortgeschritten, aber noch nicht als Beta abgeschlossen.
+- Release-, Versions- und WebUI-Updatepfade sind jetzt repo-intern konsistent.
 
 ---
 
@@ -89,4 +77,4 @@ code-coder update
 
 ---
 
-**Code-Coder v2.6.0 ist produktiv einsatzbereit! 🚀**
+**Code-Coder v2.7.0-alpha ist der aktuelle verifizierte Alpha-Stand.**

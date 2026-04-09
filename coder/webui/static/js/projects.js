@@ -99,12 +99,21 @@ class ProjectsView {
     }
 
     startAutoRefresh() {
-        // Refresh every 30 seconds
+        this.stopAutoRefresh();
+        let settings = {};
+        try {
+            settings = JSON.parse(window.SafeStorage?.get('cc-settings') || '{}');
+        } catch {}
+        if (settings.autoRefresh === false) {
+            return;
+        }
+        const seconds = Number.parseInt(settings.refreshInterval, 10);
+        const intervalMs = Number.isFinite(seconds) && seconds >= 5 ? seconds * 1000 : 30000;
         this.refreshInterval = setInterval(() => {
             if (AppState.currentView === 'projects') {
                 this.loadProjects();
             }
-        }, 30000);
+        }, intervalMs);
     }
 
     stopAutoRefresh() {
@@ -157,7 +166,7 @@ class ProjectsView {
                     </div>
                     <div class="project-info">
                         <h3 class="project-name">${this.escapeHtml(project.name)}</h3>
-                        ${isActive ? '<span class="project-badge active"><i class="fas fa-check"></i> Active</span>' : ''}
+                        ${isActive ? `<span class="project-badge active"><i class="fas fa-check"></i> ${t('projects.active', 'Active')}</span>` : ''}
                     </div>
                 </div>
                 <div class="project-card-body">
@@ -180,7 +189,7 @@ class ProjectsView {
                 <div class="project-card-footer">
                     <button class="btn btn-primary btn-switch" data-project-id="${project.id}" ${isActive ? 'disabled' : ''}>
                         <i class="fas fa-exchange-alt"></i>
-                        ${isActive ? 'Active' : 'Switch'}
+                        ${isActive ? t('projects.active', 'Active') : t('projects.switch', 'Switch')}
                     </button>
                     <button class="btn btn-secondary btn-delete" data-project-id="${project.id}" data-project-name="${this.escapeHtml(project.name)}">
                         <i class="fas fa-trash"></i>
@@ -197,9 +206,9 @@ class ProjectsView {
             this.grid.innerHTML = `
                 <div class="empty-state" style="grid-column: 1 / -1;">
                     <i class="fas fa-search"></i>
-                    <p>No projects match "${this.escapeHtml(filterText)}"</p>
+                    <p>${t('projects.noAgentsMatch', 'No projects match')} "${this.escapeHtml(filterText)}"</p>
                     <button class="btn btn-secondary" onclick="document.getElementById('projects-search').value=''; document.getElementById('projects-search').dispatchEvent(new Event('input'))">
-                        Clear Search
+                        ${t('agents.clearFilter', 'Clear Search')}
                     </button>
                 </div>
             `;
@@ -207,10 +216,10 @@ class ProjectsView {
             this.grid.innerHTML = `
                 <div class="empty-state" style="grid-column: 1 / -1;">
                     <i class="fas fa-folder-open"></i>
-                    <p>No projects yet</p>
-                    <p class="subtitle">Add your first project to get started</p>
+                    <p>${t('projects.emptyTitle', 'No projects yet')}</p>
+                    <p class="subtitle">${t('projects.emptyBody', 'Add your first project to get started')}</p>
                     <button class="btn btn-primary" onclick="ProjectsViewInstance.showAddProjectModal()">
-                        <i class="fas fa-plus"></i> Add Project
+                        <i class="fas fa-plus"></i> ${t('projects.addProject', 'Add Project')}
                     </button>
                 </div>
             `;
@@ -224,7 +233,7 @@ class ProjectsView {
                 <i class="fas fa-exclamation-circle"></i>
                 <p>${this.escapeHtml(message)}</p>
                 <button class="btn btn-secondary" onclick="ProjectsViewInstance.loadProjects()">
-                    <i class="fas fa-redo"></i> Retry
+                    <i class="fas fa-redo"></i> ${t('projects.retry', 'Retry')}
                 </button>
             </div>
         `;
@@ -257,13 +266,13 @@ class ProjectsView {
         if (activeProject) {
             this.activeIndicator.innerHTML = `
                 <i class="fas fa-check-circle"></i>
-                <span>Active: <strong>${this.escapeHtml(activeProject.name)}</strong></span>
+                <span>${t('projects.active', 'Active')}: <strong>${this.escapeHtml(activeProject.name)}</strong></span>
             `;
             this.activeIndicator.classList.add('has-active');
         } else {
             this.activeIndicator.innerHTML = `
                 <i class="fas fa-info-circle"></i>
-                <span>No active project</span>
+                <span>${t('projects.noActiveProject', 'No active project')}</span>
             `;
             this.activeIndicator.classList.remove('has-active');
         }
@@ -276,7 +285,7 @@ class ProjectsView {
 
         const activeProject = this.projects.find(p => p.id === this.activeProjectId);
         if (activeProject) {
-            breadcrumb.innerHTML = `<span>Workspace</span> <span class="breadcrumb-separator">/</span> <span class="breadcrumb-project">${this.escapeHtml(activeProject.name)}</span>`;
+            breadcrumb.innerHTML = `<span>${t('nav.workspace', 'Workspace')}</span> <span class="breadcrumb-separator">/</span> <span class="breadcrumb-project">${this.escapeHtml(activeProject.name)}</span>`;
         }
     }
 
@@ -293,7 +302,7 @@ class ProjectsView {
             const btn = this.grid?.querySelector(`.btn-switch[data-project-id="${projectId}"]`);
             if (btn) {
                 btn.disabled = true;
-                btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Switching...';
+                btn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('projects.switching', 'Switching...')}`;
             }
 
             await AppState.api.setActiveProject(projectId);
@@ -305,7 +314,7 @@ class ProjectsView {
                 detail: { projectId, project }
             }));
 
-            Notifications.success(`Switched to project: ${project.name}`);
+            Notifications.success(t('projects.switchedTo', 'Switched to project: {name}', { name: project.name }));
             
             // Re-render to update UI
             this.renderProjectList(this.searchInput?.value || '');
@@ -313,7 +322,7 @@ class ProjectsView {
             this.updateHeaderProjectName();
         } catch (error) {
             console.error('Failed to switch project:', error);
-            Notifications.error('Failed to switch project');
+            Notifications.error(t('projects.failedSwitch', 'Failed to switch project'));
             this.renderProjectList(this.searchInput?.value || '');
         }
     }
@@ -321,7 +330,7 @@ class ProjectsView {
     async addProject(name, path, description = '') {
         try {
             const result = await AppState.api.createProject(name, description, path);
-            Notifications.success(`Project "${name}" added successfully`);
+            Notifications.success(t('projects.addedSuccess', 'Project "{name}" added successfully', { name }));
             await this.loadProjects();
             document.dispatchEvent(new CustomEvent('projectsChanged', {
                 detail: { action: 'create', project: result.data || null }
@@ -329,7 +338,7 @@ class ProjectsView {
             return true;
         } catch (error) {
             console.error('Failed to add project:', error);
-            Notifications.error(error.message || 'Failed to add project');
+            Notifications.error(error.message || t('projects.failedAdd', 'Failed to add project'));
             return false;
         }
     }
@@ -348,7 +357,7 @@ class ProjectsView {
                 }));
             }
 
-            Notifications.success('Project deleted successfully');
+            Notifications.success(t('projects.deletedSuccess', 'Project deleted successfully'));
             await this.loadProjects();
             if (deletedProject) {
                 document.dispatchEvent(new CustomEvent('projectsChanged', {
@@ -358,7 +367,7 @@ class ProjectsView {
             return true;
         } catch (error) {
             console.error('Failed to delete project:', error);
-            Notifications.error(error.message || 'Failed to delete project');
+            Notifications.error(error.message || t('projects.failedDelete', 'Failed to delete project'));
             return false;
         }
     }
@@ -389,13 +398,13 @@ class ProjectsView {
         const description = this.descriptionInput?.value.trim();
 
         if (!name) {
-            Notifications.warning('Please enter a project name');
+            Notifications.warning(t('projects.enterName', 'Please enter a project name'));
             this.nameInput?.focus();
             return;
         }
 
         if (!path) {
-            Notifications.warning('Please enter a project path');
+            Notifications.warning(t('projects.enterPath', 'Please enter a project path'));
             this.pathInput?.focus();
             return;
         }
@@ -403,7 +412,7 @@ class ProjectsView {
         // Disable button during submission
         if (this.modalConfirm) {
             this.modalConfirm.disabled = true;
-            this.modalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Adding...';
+            this.modalConfirm.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('projects.adding', 'Adding...')}`;
         }
 
         const success = await this.addProject(name, path, description);
@@ -411,7 +420,7 @@ class ProjectsView {
         // Re-enable button
         if (this.modalConfirm) {
             this.modalConfirm.disabled = false;
-            this.modalConfirm.innerHTML = '<i class="fas fa-plus"></i> Add Project';
+            this.modalConfirm.innerHTML = `<i class="fas fa-plus"></i> ${t('projects.addProject', 'Add Project')}`;
         }
 
         if (success) {
@@ -441,7 +450,7 @@ class ProjectsView {
         // Disable button during deletion
         if (this.deleteModalConfirm) {
             this.deleteModalConfirm.disabled = true;
-            this.deleteModalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Deleting...';
+            this.deleteModalConfirm.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('projects.deleting', 'Deleting...')}`;
         }
 
         await this.deleteProject(this.deleteProjectId);
@@ -449,7 +458,7 @@ class ProjectsView {
         // Re-enable button
         if (this.deleteModalConfirm) {
             this.deleteModalConfirm.disabled = false;
-            this.deleteModalConfirm.innerHTML = '<i class="fas fa-trash"></i> Delete';
+            this.deleteModalConfirm.innerHTML = `<i class="fas fa-trash"></i> ${t('common.delete', 'Delete')}`;
         }
 
         this.hideDeleteModal();
@@ -495,52 +504,52 @@ class ProjectsView {
             <div class="modal-overlay"></div>
             <div class="modal-content">
                 <div class="modal-header">
-                    <h3><i class="fab fa-git-alt"></i> Clone Repository</h3>
+                    <h3><i class="fab fa-git-alt"></i> ${t('projects.clone.title', 'Clone Repository')}</h3>
                     <button class="modal-close" id="clone-modal-close"><i class="fas fa-times"></i></button>
                 </div>
                 <div class="modal-body">
                     <div class="form-group">
-                        <label>Project Name</label>
+                        <label>${t('projects.clone.projectName', 'Project Name')}</label>
                         <input type="text" id="clone-project-name" placeholder="my-project">
                     </div>
                     <div class="form-group">
-                        <label>Repository URL</label>
+                        <label>${t('projects.clone.repositoryUrl', 'Repository URL')}</label>
                         <input type="text" id="clone-repo-url" placeholder="https://github.com/user/repo.git">
-                        <small>Supports GitHub, Gitea, GitLab, and other git repositories</small>
+                        <small>${t('projects.clone.supports', 'Supports GitHub, Gitea, GitLab, and other git repositories')}</small>
                     </div>
                     <div class="form-group">
-                        <label>Local Path</label>
+                        <label>${t('projects.clone.localPath', 'Local Path')}</label>
                         <input type="text" id="clone-local-path" placeholder="/home/user/projects/my-project">
                     </div>
                     <div class="form-group">
-                        <label>Authentication</label>
+                        <label>${t('projects.clone.authentication', 'Authentication')}</label>
                         <select id="clone-auth-type">
-                            <option value="">None / Public Repository</option>
-                            <option value="token">HTTPS Token</option>
-                            <option value="basic">HTTPS Username + Password</option>
-                            <option value="ssh">SSH Private Key</option>
+                            <option value="">${t('projects.clone.publicRepo', 'None / Public Repository')}</option>
+                            <option value="token">${t('projects.clone.httpsToken', 'HTTPS Token')}</option>
+                            <option value="basic">${t('projects.clone.httpsBasic', 'HTTPS Username + Password')}</option>
+                            <option value="ssh">${t('projects.clone.sshKey', 'SSH Private Key')}</option>
                         </select>
                     </div>
                     <div class="form-group" id="clone-auth-token-group" hidden>
-                        <label>Access Token</label>
+                        <label>${t('projects.clone.accessToken', 'Access Token')}</label>
                         <input type="password" id="clone-auth-token" placeholder="ghp_xxx or similar">
                     </div>
                     <div class="form-group" id="clone-auth-username-group" hidden>
-                        <label>Username</label>
+                        <label>${t('projects.clone.username', 'Username')}</label>
                         <input type="text" id="clone-auth-username" placeholder="git username">
                     </div>
                     <div class="form-group" id="clone-auth-password-group" hidden>
-                        <label>Password / Personal Access Token</label>
+                        <label>${t('projects.clone.password', 'Password / Personal Access Token')}</label>
                         <input type="password" id="clone-auth-password" placeholder="password or personal access token">
                     </div>
                     <div class="form-group" id="clone-auth-ssh-group" hidden>
-                        <label>SSH Private Key Path</label>
+                        <label>${t('projects.clone.sshKeyPath', 'SSH Private Key Path')}</label>
                         <input type="text" id="clone-auth-ssh-key" placeholder="/root/.ssh/id_ed25519">
                     </div>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" id="clone-modal-cancel">Cancel</button>
-                    <button class="btn btn-primary" id="clone-modal-confirm"><i class="fab fa-git-alt"></i> Clone</button>
+                    <button class="btn btn-secondary" id="clone-modal-cancel">${t('common.cancel', 'Cancel')}</button>
+                    <button class="btn btn-primary" id="clone-modal-confirm"><i class="fab fa-git-alt"></i> ${t('common.confirm', 'Clone')}</button>
                 </div>
             </div>
         `;
@@ -583,19 +592,19 @@ class ProjectsView {
         const authType = this.cloneAuthTypeInput?.value || '';
         
         if (!name) {
-            Notifications.warning('Please enter a project name');
+            Notifications.warning(t('projects.enterName', 'Please enter a project name'));
             this.cloneNameInput?.focus();
             return;
         }
         
         if (!url) {
-            Notifications.warning('Please enter a repository URL');
+            Notifications.warning(t('projects.clone.enterRepoUrl', 'Please enter a repository URL'));
             this.cloneUrlInput?.focus();
             return;
         }
         
         if (!path) {
-            Notifications.warning('Please enter a local path');
+            Notifications.warning(t('projects.clone.enterLocalPath', 'Please enter a local path'));
             this.clonePathInput?.focus();
             return;
         }
@@ -603,7 +612,7 @@ class ProjectsView {
         // Disable button during clone
         if (this.cloneModalConfirm) {
             this.cloneModalConfirm.disabled = true;
-            this.cloneModalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Cloning...';
+            this.cloneModalConfirm.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('projects.clone.cloning', 'Cloning...')}`;
         }
         
         try {
@@ -636,22 +645,22 @@ class ProjectsView {
                     detail: { action: 'clone', projectId, project: result.data || null }
                 }));
 
-                Notifications.success(`Repository cloned successfully and set as active workspace`);
+                Notifications.success(t('projects.clone.clonedSuccess', 'Repository cloned successfully and set as active workspace'));
                 this.hideCloneProjectModal();
                 await this.loadProjects();
                 if (window.router?.navigate) {
                     window.router.navigate('git');
                 }
             } else {
-                Notifications.error(result.error || 'Failed to clone repository');
+                Notifications.error(result.error || t('projects.clone.failed', 'Failed to clone repository'));
             }
         } catch (error) {
             console.error('Clone error:', error);
-            Notifications.error('Failed to clone repository: ' + error.message);
+            Notifications.error(`${t('projects.clone.failed', 'Failed to clone repository')}: ${error.message}`);
         } finally {
             if (this.cloneModalConfirm) {
                 this.cloneModalConfirm.disabled = false;
-                this.cloneModalConfirm.innerHTML = '<i class="fab fa-git-alt"></i> Clone';
+                this.cloneModalConfirm.innerHTML = `<i class="fab fa-git-alt"></i> ${t('common.confirm', 'Clone')}`;
             }
         }
     }

@@ -1,6 +1,8 @@
 """Code-Coder WebUI package."""
 
-__version__ = "2.6.0"
+from ..release import APP_VERSION
+
+__version__ = APP_VERSION
 
 from .server import create_app
 

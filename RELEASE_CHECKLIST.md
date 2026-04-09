@@ -1,4 +1,4 @@
-# Release Checklist (v2.6.0)
+# Release Checklist (v2.7.0-alpha)
 
 - [x] Python modules compile (`python3 -m py_compile coder/*.py`)
 - [x] Full unittest suite passes (`python3 -m unittest discover -s tests`)
@@ -15,6 +15,9 @@
 - [x] Config-/State-Migration dokumentiert
 - [x] Append-only `Projekt-Plan.md` Rotation aktiv
 - [x] Supervisor / Recovery / Pause / Resume / Retry / Restart in CLI und TUI vorhanden
+- [x] WebUI und Code-Coder Version-Pins synchronisiert
+- [x] WebUI Appearance-/Settings-Hooks funktional
+- [x] WebUI Update-Tab Versionen konsistent
 
 ## Notes
 

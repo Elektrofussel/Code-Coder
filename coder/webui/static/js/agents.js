@@ -112,11 +112,21 @@ class AgentsView {
     }
 
     startAutoRefresh() {
+        this.stopAutoRefresh();
+        let settings = {};
+        try {
+            settings = JSON.parse(window.SafeStorage?.get('cc-settings') || '{}');
+        } catch {}
+        if (settings.autoRefresh === false) {
+            return;
+        }
+        const seconds = Number.parseInt(settings.refreshInterval, 10);
+        const intervalMs = Number.isFinite(seconds) && seconds >= 5 ? seconds * 1000 : 30000;
         this.refreshInterval = setInterval(() => {
             if (AppState.currentView === 'agents') {
                 this.loadAgents();
             }
-        }, 30000);
+        }, intervalMs);
     }
 
     stopAutoRefresh() {
@@ -186,8 +196,8 @@ class AgentsView {
         
         const statusClass = status.ready ? 'ready' : 
                            status.available ? 'available' : 'unavailable';
-        const statusText = status.ready ? 'Ready' : 
-                          status.available ? 'Available' : 'Not Available';
+        const statusText = status.ready ? t('agents.ready', 'Ready') : 
+                          status.available ? t('agents.available', 'Available') : t('agents.notAvailable', 'Not Available');
         
         const supportTier = catalog.support_tier || 'unknown';
         const supportClass = supportTier === 'stable' ? 'success' : 
@@ -204,7 +214,7 @@ class AgentsView {
                         <div class="agent-badges">
                             <span class="badge-status ${statusClass}">${statusText}</span>
                             <span class="badge-tier ${supportClass}">${supportTier}</span>
-                            ${agent.configured ? '<span class="badge-configured">Configured</span>' : ''}
+                            ${agent.configured ? `<span class="badge-configured">${t('agents.configured', 'Configured')}</span>` : ''}
                         </div>
                     </div>
                 </div>
@@ -225,10 +235,10 @@ class AgentsView {
                 </div>
                 <div class="agent-card-footer">
                     <button class="btn btn-secondary btn-details" data-agent-name="${agent.name}">
-                        <i class="fas fa-info-circle"></i> Details
+                        <i class="fas fa-info-circle"></i> ${t('agents.details', 'Details')}
                     </button>
                     <button class="btn btn-primary btn-test" data-agent-name="${agent.name}">
-                        <i class="fas fa-plug"></i> Test
+                        <i class="fas fa-plug"></i> ${t('agents.test', 'Test')}
                     </button>
                     ${agent.configured ? `
                         <button class="btn btn-secondary btn-edit" data-agent-name="${agent.name}">
@@ -239,7 +249,7 @@ class AgentsView {
                         </button>
                     ` : `
                         <button class="btn btn-primary btn-configure" data-agent-name="${agent.name}">
-                            <i class="fas fa-plus"></i> Configure
+                            <i class="fas fa-plus"></i> ${t('agents.configure', 'Configure')}
                         </button>
                     `}
                 </div>
@@ -254,9 +264,9 @@ class AgentsView {
             this.grid.innerHTML = `
                 <div class="empty-state" style="grid-column: 1 / -1;">
                     <i class="fas fa-search"></i>
-                    <p>No agents match "${this.escapeHtml(filterText)}"</p>
+                    <p>${t('agents.noAgentsMatch', 'No agents match your criteria')} "${this.escapeHtml(filterText)}"</p>
                     <button class="btn btn-secondary" onclick="document.getElementById('agents-search').value=''; document.getElementById('agents-search').dispatchEvent(new Event('input'))">
-                        Clear Search
+                        ${t('agents.clearFilter', 'Clear Search')}
                     </button>
                 </div>
             `;
@@ -264,8 +274,8 @@ class AgentsView {
             this.grid.innerHTML = `
                 <div class="empty-state" style="grid-column: 1 / -1;">
                     <i class="fas fa-robot"></i>
-                    <p>No agents found</p>
-                    <p class="subtitle">Check your configuration or install agents</p>
+                    <p>${t('agents.noAgentsFound', 'No agents found')}</p>
+                    <p class="subtitle">${t('agents.noAgentsBody', 'Check your configuration or install agents')}</p>
                 </div>
             `;
         }
@@ -278,7 +288,7 @@ class AgentsView {
                 <i class="fas fa-exclamation-circle"></i>
                 <p>${this.escapeHtml(message)}</p>
                 <button class="btn btn-secondary" onclick="AgentsViewInstance.loadAgents()">
-                    <i class="fas fa-redo"></i> Retry
+                    <i class="fas fa-redo"></i> ${t('agents.retry', 'Retry')}
                 </button>
             </div>
         `;
@@ -339,7 +349,7 @@ class AgentsView {
         this.detailContent.innerHTML = `
             <div class="test-loading">
                 <i class="fas fa-circle-notch fa-spin"></i>
-                <p>Loading agent details...</p>
+                <p>${t('agents.loadingDetails', 'Loading agent details...')}</p>
             </div>
         `;
 
@@ -354,10 +364,10 @@ class AgentsView {
             this.detailContent.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-exclamation-circle"></i>
-                    <p>Failed to load latest agent details.</p>
+                    <p>${t('agents.failedDetails', 'Failed to load latest agent details.')}</p>
                     <small>${this.escapeHtml(error.message || 'Please try again.')}</small>
                     <button class="btn btn-secondary" onclick="AgentsViewInstance.showAgentDetail('${this.escapeHtml(agentName)}')">
-                        <i class="fas fa-redo"></i> Retry
+                        <i class="fas fa-redo"></i> ${t('agents.retry', 'Retry')}
                     </button>
                 </div>
             `;
@@ -380,40 +390,40 @@ class AgentsView {
             </div>
             
             <div class="detail-section">
-                <h3>Status</h3>
+                <h3>${t('agents.status', 'Status')}</h3>
                 <div class="detail-status-grid">
                     <div class="status-item ${status.available ? 'success' : 'error'}">
                         <i class="fas fa-${status.available ? 'check-circle' : 'times-circle'}"></i>
-                        <span>Command Available</span>
+                        <span>${t('agents.commandAvailable', 'Command Available')}</span>
                     </div>
                     <div class="status-item ${status.api_key_configured ? 'success' : status.ready ? 'success' : 'warning'}">
                         <i class="fas fa-${status.api_key_configured || status.ready ? 'check-circle' : 'exclamation-triangle'}"></i>
-                        <span>API Key ${status.api_key_configured ? 'Configured' : 'Not Required'}</span>
+                        <span>${status.api_key_configured ? t('agents.apiKeyConfigured', 'API Key Configured') : t('agents.apiKeyNotRequired', 'API Key Not Required')}</span>
                     </div>
                     <div class="status-item ${status.ready ? 'success' : 'error'}">
                         <i class="fas fa-${status.ready ? 'check-circle' : 'times-circle'}"></i>
-                        <span>Ready to Use</span>
+                        <span>${t('agents.readyToUse', 'Ready to Use')}</span>
                     </div>
                 </div>
             </div>
 
             <div class="detail-section">
-                <h3>Configuration</h3>
+                <h3>${t('agents.configuration', 'Configuration')}</h3>
                 <div class="detail-table">
                     <div class="detail-row">
-                        <span class="detail-label">Command</span>
+                        <span class="detail-label">${t('agents.command', 'Command')}</span>
                         <span class="detail-value"><code>${this.escapeHtml(agent.cmd || catalog.default_cmd || '-')}</code></span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Model</span>
+                        <span class="detail-label">${t('agents.model', 'Model')}</span>
                         <span class="detail-value">${this.escapeHtml(agent.model || catalog.default_model || 'Default')}</span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Execution Mode</span>
+                        <span class="detail-label">${t('agents.executionMode', 'Execution Mode')}</span>
                         <span class="detail-value">${this.escapeHtml(agent.execution_mode || catalog.execution_mode || 'Unknown')}</span>
                     </div>
                     <div class="detail-row">
-                        <span class="detail-label">Support Tier</span>
+                        <span class="detail-label">${t('agents.supportTier', 'Support Tier')}</span>
                         <span class="detail-value">
                             <span class="badge-tier ${catalog.support_tier === 'stable' ? 'success' : catalog.support_tier === 'limited' ? 'warning' : 'info'}">
                                 ${catalog.support_tier || 'unknown'}
@@ -422,7 +432,7 @@ class AgentsView {
                     </div>
                     ${catalog.provider_base_url ? `
                     <div class="detail-row">
-                        <span class="detail-label">Provider URL</span>
+                        <span class="detail-label">${t('agents.providerUrl', 'Provider URL')}</span>
                         <span class="detail-value">${this.escapeHtml(catalog.provider_base_url)}</span>
                     </div>
                     ` : ''}
@@ -430,30 +440,30 @@ class AgentsView {
             </div>
 
             <div class="detail-section">
-                <h3>Capabilities</h3>
+                <h3>${t('agents.capabilities', 'Capabilities')}</h3>
                 <div class="detail-capabilities">
                     <div class="capability-item ${catalog.can_orchestrate ? 'has' : 'missing'}">
                         <i class="fas fa-${catalog.can_orchestrate ? 'check' : 'times'}"></i>
-                        <span>Orchestration</span>
+                        <span>${t('agents.orchestration', 'Orchestration')}</span>
                     </div>
                     <div class="capability-item ${catalog.can_generate_code ? 'has' : 'missing'}">
                         <i class="fas fa-${catalog.can_generate_code ? 'check' : 'times'}"></i>
-                        <span>Code Generation</span>
+                        <span>${t('agents.codeGeneration', 'Code Generation')}</span>
                     </div>
                     <div class="capability-item ${catalog.can_review_code ? 'has' : 'missing'}">
                         <i class="fas fa-${catalog.can_review_code ? 'check' : 'times'}"></i>
-                        <span>Code Review</span>
+                        <span>${t('agents.codeReview', 'Code Review')}</span>
                     </div>
                     <div class="capability-item ${catalog.can_access_workspace ? 'has' : 'missing'}">
                         <i class="fas fa-${catalog.can_access_workspace ? 'check' : 'times'}"></i>
-                        <span>Workspace Access</span>
+                        <span>${t('agents.workspaceAccess', 'Workspace Access')}</span>
                     </div>
                 </div>
             </div>
 
             ${catalog.selectable_models?.length ? `
             <div class="detail-section">
-                <h3>Available Models</h3>
+                <h3>${t('agents.availableModels', 'Available Models')}</h3>
                 <div class="model-list">
                     ${catalog.selectable_models.map(m => `
                         <span class="model-tag ${m === (agent.model || catalog.default_model) ? 'active' : ''}">${this.escapeHtml(m)}</span>
@@ -464,15 +474,15 @@ class AgentsView {
 
             <div class="detail-actions">
                 <button class="btn btn-primary" onclick="AgentsViewInstance.testAgent('${agent.name}')">
-                    <i class="fas fa-plug"></i> Test Connection
+                    <i class="fas fa-plug"></i> ${t('agents.testConnection', 'Test Connection')}
                 </button>
                 ${agent.configured ? `
                     <button class="btn btn-secondary" onclick="AgentsViewInstance.showEditAgentModal('${agent.name}')">
-                        <i class="fas fa-edit"></i> Edit Configuration
+                        <i class="fas fa-edit"></i> ${t('agents.editConfiguration', 'Edit Configuration')}
                     </button>
                 ` : `
                     <button class="btn btn-primary" onclick="AgentsViewInstance.showConfigureAgentModal('${agent.name}')">
-                        <i class="fas fa-plus"></i> Configure
+                        <i class="fas fa-plus"></i> ${t('agents.configure', 'Configure')}
                     </button>
                 `}
             </div>
@@ -494,7 +504,7 @@ class AgentsView {
         this.testContent.innerHTML = `
             <div class="test-loading">
                 <i class="fas fa-circle-notch fa-spin"></i>
-                <p>Testing agent connection...</p>
+                <p>${t('agents.testingConnection', 'Testing agent connection...')}</p>
             </div>
         `;
 
@@ -507,14 +517,14 @@ class AgentsView {
                     <div class="test-result ${result.ready ? 'success' : 'warning'}">
                         <div class="test-header">
                             <i class="fas fa-${result.ready ? 'check-circle' : 'exclamation-triangle'}"></i>
-                            <h3>${result.ready ? 'Agent Ready' : 'Agent Not Ready'}</h3>
+                            <h3>${result.ready ? t('agents.agentReady', 'Agent Ready') : t('agents.agentNotReady', 'Agent Not Ready')}</h3>
                         </div>
                         
                         <div class="test-details">
                             <div class="test-item ${result.tests.command.passed ? 'passed' : 'failed'}">
                                 <div class="test-item-header">
                                     <i class="fas fa-${result.tests.command.passed ? 'check' : 'times'}"></i>
-                                    <span>Command Check</span>
+                                    <span>${t('agents.commandCheck', 'Command Check')}</span>
                                 </div>
                                 <p>${this.escapeHtml(result.tests.command.message)}</p>
                             </div>
@@ -523,7 +533,7 @@ class AgentsView {
                             <div class="test-item ${result.tests.api_key.status === 'configured' ? 'passed' : 'failed'}">
                                 <div class="test-item-header">
                                     <i class="fas fa-${result.tests.api_key.status === 'configured' ? 'check' : 'times'}"></i>
-                                    <span>API Key Check</span>
+                                    <span>${t('agents.apiKeyCheck', 'API Key Check')}</span>
                                 </div>
                                 <p>${this.escapeHtml(result.tests.api_key.message)}</p>
                             </div>
@@ -532,15 +542,15 @@ class AgentsView {
 
                         <div class="test-summary">
                             <div class="test-summary-row">
-                                <span>Model:</span>
+                                <span>${t('agents.model', 'Model')}:</span>
                                 <code>${this.escapeHtml(result.model)}</code>
                             </div>
                             <div class="test-summary-row">
-                                <span>Provider:</span>
+                                <span>${t('agents.providerUrl', 'Provider')}:</span>
                                 <span>${this.escapeHtml(result.provider)}</span>
                             </div>
                             <div class="test-summary-row">
-                                <span>Execution Mode:</span>
+                                <span>${t('agents.executionMode', 'Execution Mode')}:</span>
                                 <span>${this.escapeHtml(result.execution_mode)}</span>
                             </div>
                         </div>
@@ -551,7 +561,7 @@ class AgentsView {
                     <div class="test-result error">
                         <div class="test-header">
                             <i class="fas fa-times-circle"></i>
-                            <h3>Test Failed</h3>
+                            <h3>${t('agents.testFailed', 'Test Failed')}</h3>
                         </div>
                         <p>${this.escapeHtml(data.error || 'Unknown error')}</p>
                     </div>
@@ -562,7 +572,7 @@ class AgentsView {
                 <div class="test-result error">
                     <div class="test-header">
                         <i class="fas fa-times-circle"></i>
-                        <h3>Test Failed</h3>
+                            <h3>${t('agents.testFailed', 'Test Failed')}</h3>
                     </div>
                     <p>${this.escapeHtml(error.message)}</p>
                 </div>
@@ -576,8 +586,8 @@ class AgentsView {
 
         const confirmed = ConfirmDialog
             ? await ConfirmDialog.confirm(`Are you sure you want to remove the configuration for '${agentName}'?`, {
-                title: 'Remove Agent Configuration',
-                confirmText: 'Remove',
+                title: t('agents.configureAgent', 'Configure Agent'),
+                confirmText: t('common.delete', 'Remove'),
                 isDanger: true,
               })
             : confirm(`Are you sure you want to remove the configuration for '${agentName}'?`);
@@ -599,11 +609,11 @@ class AgentsView {
                     this.hideDetailPanel();
                 }
             } else {
-                Notifications.error(data.error || 'Failed to delete agent');
+                Notifications.error(data.error || t('agents.failedDelete', 'Failed to delete agent'));
             }
         } catch (error) {
             console.error('Failed to delete agent:', error);
-            Notifications.error(error.message || 'Failed to delete agent');
+            Notifications.error(error.message || t('agents.failedDelete', 'Failed to delete agent'));
         }
     }
 
@@ -616,29 +626,29 @@ class AgentsView {
         const unconfigured = this.agents.filter(a => !a.configured);
         
         if (unconfigured.length === 0) {
-            Notifications.info('All available agents are already configured');
+            Notifications.info(t('agents.allConfigured', 'All available agents are already configured'));
             return;
         }
 
-        this.modalTitle.innerHTML = '<i class="fas fa-plus"></i> Configure Agent';
+        this.modalTitle.innerHTML = `<i class="fas fa-plus"></i> ${t('agents.configureAgent', 'Configure Agent')}`;
         
         this.modalForm.innerHTML = `
             <div class="form-group">
-                <label for="agent-select">Select Agent</label>
+                <label for="agent-select">${t('agents.selectAgentLabel', 'Select Agent')}</label>
                 <select id="agent-select" class="form-control">
                     ${unconfigured.map(a => `<option value="${a.name}">${a.name}</option>`).join('')}
                 </select>
             </div>
             <div class="form-group">
-                <label for="agent-cmd">Command (optional)</label>
-                <input type="text" id="agent-cmd" placeholder="Leave empty for default">
+                <label for="agent-cmd">${t('agents.commandOptional', 'Command (optional)')}</label>
+                <input type="text" id="agent-cmd" placeholder="${t('agents.leaveDefault', 'Leave empty for default')}">
             </div>
             <div class="form-group">
-                <label for="agent-model">Model (optional)</label>
-                <input type="text" id="agent-model" placeholder="Leave empty for default">
+                <label for="agent-model">${t('agents.modelOptional', 'Model (optional)')}</label>
+                <input type="text" id="agent-model" placeholder="${t('agents.leaveDefault', 'Leave empty for default')}">
             </div>
             <div class="form-group">
-                <label for="agent-roles">Allowed Roles (comma-separated)</label>
+                <label for="agent-roles">${t('agents.allowedRolesCsv', 'Allowed Roles (comma-separated)')}</label>
                 <input type="text" id="agent-roles" placeholder="boss,coder,verifier">
             </div>
         `;
@@ -650,7 +660,7 @@ class AgentsView {
         const agent = this.agents.find(a => a.name === agentName);
         if (!agent) return;
 
-        this.modalTitle.innerHTML = `<i class="fas fa-cog"></i> Configure ${agent.name}`;
+        this.modalTitle.innerHTML = `<i class="fas fa-cog"></i> ${t('agents.configure', 'Configure')} ${agent.name}`;
         
         const catalog = agent.catalog || {};
         const selectableModels = catalog.selectable_models || [];
@@ -658,24 +668,24 @@ class AgentsView {
         this.modalForm.innerHTML = `
             <input type="hidden" id="agent-name" value="${agent.name}">
             <div class="form-group">
-                <label for="agent-cmd">Command</label>
+                <label for="agent-cmd">${t('agents.command', 'Command')}</label>
                 <input type="text" id="agent-cmd" value="${catalog.default_cmd || agent.name}" placeholder="Command to run agent">
             </div>
             ${selectableModels.length ? `
             <div class="form-group">
-                <label for="agent-model">Model</label>
+                <label for="agent-model">${t('agents.model', 'Model')}</label>
                 <select id="agent-model" class="form-control">
                     ${selectableModels.map(m => `<option value="${m}" ${m === catalog.default_model ? 'selected' : ''}>${m}</option>`).join('')}
                 </select>
             </div>
             ` : `
             <div class="form-group">
-                <label for="agent-model">Model</label>
+                <label for="agent-model">${t('agents.model', 'Model')}</label>
                 <input type="text" id="agent-model" value="${catalog.default_model || ''}" placeholder="Model name">
             </div>
             `}
             <div class="form-group">
-                <label for="agent-roles">Allowed Roles</label>
+                <label for="agent-roles">${t('agents.allowedRolesCsv', 'Allowed Roles')}</label>
                 <div class="checkbox-group">
                     ${['boss', 'coder', 'verifier', 'fallback'].map(role => `
                         <label class="checkbox-label">
@@ -687,7 +697,7 @@ class AgentsView {
             </div>
             ${catalog.provider_base_url ? `
             <div class="form-group">
-                <label for="agent-base-url">Provider Base URL (optional)</label>
+                <label for="agent-base-url">${t('agents.providerUrl', 'Provider Base URL')} (${t('common.none', 'optional')})</label>
                 <input type="text" id="agent-base-url" placeholder="${catalog.provider_base_url}">
             </div>
             ` : ''}
@@ -700,7 +710,7 @@ class AgentsView {
         const agent = this.agents.find(a => a.name === agentName);
         if (!agent || !agent.configured) return;
 
-        this.modalTitle.innerHTML = `<i class="fas fa-edit"></i> Edit ${agent.name}`;
+        this.modalTitle.innerHTML = `<i class="fas fa-edit"></i> ${t('agents.editConfiguration', 'Edit Configuration')} ${agent.name}`;
         
         const catalog = agent.catalog || {};
         const selectableModels = catalog.selectable_models || [];
@@ -710,24 +720,24 @@ class AgentsView {
         this.modalForm.innerHTML = `
             <input type="hidden" id="agent-name" value="${agent.name}">
             <div class="form-group">
-                <label for="agent-cmd">Command</label>
+                <label for="agent-cmd">${t('agents.command', 'Command')}</label>
                 <input type="text" id="agent-cmd" value="${agent.cmd || ''}" placeholder="Command to run agent">
             </div>
             ${selectableModels.length ? `
             <div class="form-group">
-                <label for="agent-model">Model</label>
+                <label for="agent-model">${t('agents.model', 'Model')}</label>
                 <select id="agent-model" class="form-control">
                     ${selectableModels.map(m => `<option value="${m}" ${m === agent.model ? 'selected' : ''}>${m}</option>`).join('')}
                 </select>
             </div>
             ` : `
             <div class="form-group">
-                <label for="agent-model">Model</label>
+                <label for="agent-model">${t('agents.model', 'Model')}</label>
                 <input type="text" id="agent-model" value="${agent.model || ''}" placeholder="Model name">
             </div>
             `}
             <div class="form-group">
-                <label for="agent-roles">Allowed Roles</label>
+                <label for="agent-roles">${t('agents.allowedRolesCsv', 'Allowed Roles')}</label>
                 <div class="checkbox-group">
                     ${['boss', 'coder', 'verifier', 'fallback'].map(role => `
                         <label class="checkbox-label">
@@ -739,7 +749,7 @@ class AgentsView {
             </div>
             ${catalog.provider_base_url || agent.provider_base_url ? `
             <div class="form-group">
-                <label for="agent-base-url">Provider Base URL</label>
+                <label for="agent-base-url">${t('agents.providerUrl', 'Provider Base URL')}</label>
                 <input type="text" id="agent-base-url" value="${agent.provider_base_url || ''}" placeholder="${catalog.provider_base_url || 'https://api.example.com'}">
             </div>
             ` : ''}
@@ -772,7 +782,7 @@ class AgentsView {
         
         const name = agentNameInput?.value || agentSelect?.value;
         if (!name) {
-            Notifications.warning('Please select an agent');
+            Notifications.warning(t('agents.pleaseSelectAgent', 'Please select an agent'));
             return;
         }
 
@@ -795,7 +805,7 @@ class AgentsView {
         // Disable button during submission
         if (this.modalConfirm) {
             this.modalConfirm.disabled = true;
-            this.modalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Saving...';
+            this.modalConfirm.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('agents.saving', 'Saving...')}`;
         }
 
         try {
@@ -806,16 +816,16 @@ class AgentsView {
                 this.hideModal();
                 await this.loadAgents();
             } else {
-                Notifications.error(data.error || 'Failed to save agent');
+                Notifications.error(data.error || t('agents.failedSave', 'Failed to save agent'));
             }
         } catch (error) {
             console.error('Failed to save agent:', error);
-            Notifications.error(error.message || 'Failed to save agent');
+            Notifications.error(error.message || t('agents.failedSave', 'Failed to save agent'));
         } finally {
             // Re-enable button
             if (this.modalConfirm) {
                 this.modalConfirm.disabled = false;
-                this.modalConfirm.innerHTML = '<i class="fas fa-save"></i> Save';
+                this.modalConfirm.innerHTML = `<i class="fas fa-save"></i> ${t('agents.save', 'Save')}`;
             }
         }
     }

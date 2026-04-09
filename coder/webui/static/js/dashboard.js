@@ -76,7 +76,7 @@ class DashboardView {
             this.loadMetrics(),
             this.loadSystemInfo(),
         ]);
-        Notifications.success('Dashboard refreshed');
+        Notifications.success(window.I18n ? I18n.t('common.refresh') : 'Refresh');
     }
 
     /**
@@ -89,7 +89,7 @@ class DashboardView {
             this.renderDashboard(data);
         } catch (error) {
             console.error('Failed to load dashboard:', error);
-            Notifications.error('Failed to load dashboard data');
+            Notifications.error(t('dashboardDynamic.failedLoadDashboard', 'Failed to load dashboard data'));
         }
     }
 
@@ -142,8 +142,8 @@ class DashboardView {
             container.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-folder-open"></i>
-                    <p>No active project</p>
-                    <small>Select a project to activate it</small>
+                    <p>${t('dashboardDynamic.noActiveProject', 'No active project')}</p>
+                    <small>${t('dashboardDynamic.selectProject', 'Select a project to activate it')}</small>
                 </div>
             `;
             return;
@@ -158,14 +158,14 @@ class DashboardView {
                 <span>${this.formatBytes(diskUsage.used)} used</span>
                 <span>${diskUsage.percent_used}%</span>
             </div>
-        ` : '<small>Disk usage unavailable</small>';
+        ` : `<small>${t('dashboardDynamic.diskUnavailable', 'Disk usage unavailable')}</small>`;
 
         container.innerHTML = `
             <div class="active-project-details">
                 <div class="project-header">
                     <i class="fas fa-folder-open"></i>
                     <h3>${this.escapeHtml(project.name)}</h3>
-                    <span class="badge success">Active</span>
+                    <span class="badge success">${t('dashboardDynamic.active', 'Active')}</span>
                 </div>
                 <div class="project-path">
                     <i class="fas fa-map-marker-alt"></i>
@@ -173,11 +173,11 @@ class DashboardView {
                 </div>
                 <div class="project-stats">
                     <div class="stat-item">
-                        <span class="stat-label">Files</span>
+                        <span class="stat-label">${t('dashboardDynamic.files', 'Files')}</span>
                         <span class="stat-value">${project.file_count || '?'}</span>
                     </div>
                     <div class="stat-item">
-                        <span class="stat-label">Disk Usage</span>
+                        <span class="stat-label">${t('dashboardDynamic.diskUsage', 'Disk Usage')}</span>
                         ${diskBar}
                     </div>
                 </div>
@@ -239,7 +239,7 @@ class DashboardView {
             container.innerHTML = `
                 <div class="activity-item empty">
                     <i class="fas fa-info-circle"></i>
-                    <span>No recent activity</span>
+                    <span>${t('dashboardDynamic.noRecentActivity', 'No recent activity')}</span>
                 </div>
             `;
             return;
@@ -281,21 +281,21 @@ class DashboardView {
 
         const memoryHtml = stats.memory ? `
             <div class="stat-row">
-                <span class="stat-label">Memory</span>
+                <span class="stat-label">${t('dashboardDynamic.memory', 'Memory')}</span>
                 <div class="progress-bar">
                     <div class="progress-fill" style="width: ${stats.memory.percent_used}%"></div>
                 </div>
                 <span class="stat-value">${this.formatBytes(stats.memory.used)} / ${this.formatBytes(stats.memory.total)}</span>
             </div>
-        ` : '<div class="stat-row"><span class="stat-label">Memory</span><span>Unavailable</span></div>';
+        ` : `<div class="stat-row"><span class="stat-label">${t('dashboardDynamic.memory', 'Memory')}</span><span>${t('dashboardDynamic.unavailable', 'Unavailable')}</span></div>`;
 
         const diskHtml = stats.disk_usage ? `
             <div class="stat-row">
-                <span class="stat-label">Home Disk</span>
+                <span class="stat-label">${t('dashboardDynamic.homeDisk', 'Home Disk')}</span>
                 <div class="progress-bar">
                     <div class="progress-fill" style="width: ${stats.disk_usage.percent_used}%"></div>
                 </div>
-                <span class="stat-value">${stats.disk_usage.percent_used}% used</span>
+                <span class="stat-value">${stats.disk_usage.percent_used}% ${t('dashboardDynamic.used', 'used')}</span>
             </div>
         ` : '';
 
@@ -340,10 +340,10 @@ class DashboardView {
 
         // Build KPI row
         const kpis = [
-            { label: 'Status', value: runtime.status || 'idle', icon: 'circle', color: statusColor[runtime.status] || '#64748b' },
-            { label: 'Loop', value: runtime.loop ?? 0, icon: 'sync-alt', color: '#3b82f6' },
-            { label: 'Boss Agent', value: config.boss || 'none', icon: 'user-cog', color: '#8b5cf6' },
-            { label: 'Workers', value: config.parallel_workers ?? 0, icon: 'layer-group', color: '#f59e0b' },
+            { label: t('dashboardDynamic.status', 'Status'), value: runtime.status || 'idle', icon: 'circle', color: statusColor[runtime.status] || '#64748b' },
+            { label: t('dashboardDynamic.loop', 'Loop'), value: runtime.loop ?? 0, icon: 'sync-alt', color: '#3b82f6' },
+            { label: t('dashboardDynamic.bossAgent', 'Boss Agent'), value: config.boss || 'none', icon: 'user-cog', color: '#8b5cf6' },
+            { label: t('dashboardDynamic.workers', 'Workers'), value: config.parallel_workers ?? 0, icon: 'layer-group', color: '#f59e0b' },
         ];
 
         container.innerHTML = `
@@ -358,15 +358,15 @@ class DashboardView {
             </div>
             <div class="metrics-charts-row">
                 <div class="chart-card">
-                    <h4><i class="fas fa-tasks"></i> Task Queue</h4>
+                    <h4><i class="fas fa-tasks"></i> ${t('dashboardDynamic.taskQueue', 'Task Queue')}</h4>
                     <div class="chart-container"><canvas id="chart-tasks"></canvas></div>
                 </div>
                 <div class="chart-card">
-                    <h4><i class="fas fa-memory"></i> System Resources</h4>
+                    <h4><i class="fas fa-memory"></i> ${t('dashboardDynamic.systemResources', 'System Resources')}</h4>
                     <div class="chart-container"><canvas id="chart-resources"></canvas></div>
                 </div>
                 <div class="chart-card">
-                    <h4><i class="fas fa-robot"></i> Agent Activity</h4>
+                    <h4><i class="fas fa-robot"></i> ${t('dashboardDynamic.agentActivity', 'Agent Activity')}</h4>
                     <div class="chart-container"><canvas id="chart-agents"></canvas></div>
                 </div>
             </div>
@@ -388,7 +388,7 @@ class DashboardView {
             this._charts.tasks = new Chart(taskCtx, {
                 type: 'doughnut',
                 data: {
-                    labels: ['Pending', 'Running', 'Completed', 'Idle'],
+                    labels: [t('dashboardDynamic.pending', 'Pending'), t('dashboardDynamic.running', 'Running'), t('dashboardDynamic.completed', 'Completed'), t('dashboardDynamic.idle', 'Idle')],
                     datasets: [{
                         data: [pending, running, completed, Math.max(total - pending - running - completed, 0)],
                         backgroundColor: ['#f59e0b', '#3b82f6', '#22c55e', '#e2e8f0'],
@@ -412,9 +412,9 @@ class DashboardView {
             this._charts.resources = new Chart(resCtx, {
                 type: 'bar',
                 data: {
-                    labels: ['Memory', 'CPU', 'Disk'],
+                    labels: [t('dashboardDynamic.memory', 'Memory'), 'CPU', 'Disk'],
                     datasets: [{
-                        label: 'Usage %',
+                        label: t('dashboardDynamic.usagePercent', 'Usage %'),
                         data: [mem, cpu, disk],
                         backgroundColor: [
                             mem > 80 ? '#ef4444' : mem > 60 ? '#f59e0b' : '#3b82f6',
@@ -454,7 +454,7 @@ class DashboardView {
                 data: {
                     labels: names,
                     datasets: [{
-                        label: 'Count',
+                        label: t('dashboardDynamic.count', 'Count'),
                         data: values,
                         backgroundColor: '#8b5cf6',
                         borderRadius: 4,
@@ -500,15 +500,15 @@ class DashboardView {
 
         container.innerHTML = `
             <div class="info-section">
-                <h4>Version Information</h4>
+                <h4>${t('dashboardDynamic.versionInformation', 'Version Information')}</h4>
                 <table class="info-table">
-                    <tr><td>Code-Coder Version</td><td>${info.version}</td></tr>
-                    <tr><td>Python Version</td><td>${this.escapeHtml(info.python_version.split(' ')[0])}</td></tr>
-                    <tr><td>Platform</td><td>${info.platform.system} ${info.platform.release}</td></tr>
+                    <tr><td>${t('dashboardDynamic.codeCoderVersion', 'Code-Coder Version')}</td><td>${info.version}</td></tr>
+                    <tr><td>${t('dashboardDynamic.pythonVersion', 'Python Version')}</td><td>${this.escapeHtml(info.python_version.split(' ')[0])}</td></tr>
+                    <tr><td>${t('dashboardDynamic.platform', 'Platform')}</td><td>${info.platform.system} ${info.platform.release}</td></tr>
                 </table>
             </div>
             <div class="info-section">
-                <h4>Installed Agents (${info.installed_agents.length})</h4>
+                <h4>${t('dashboardDynamic.installedAgents', 'Installed Agents')} (${info.installed_agents.length})</h4>
                 <div class="agents-table">
                     ${info.installed_agents.map(agent => `
                         <div class="agent-row">
@@ -519,11 +519,11 @@ class DashboardView {
                 </div>
             </div>
             <div class="info-section">
-                <h4>Paths</h4>
+                <h4>${t('dashboardDynamic.paths', 'Paths')}</h4>
                 <table class="info-table">
-                    <tr><td>Coder Home</td><td><code>${this.escapeHtml(info.coder_home)}</code></td></tr>
-                    <tr><td>Config File</td><td><code>${this.escapeHtml(info.config_file)}</code></td></tr>
-                    <tr><td>Log File</td><td><code>${this.escapeHtml(info.log_file)}</code></td></tr>
+                    <tr><td>${t('dashboardDynamic.coderHome', 'Coder Home')}</td><td><code>${this.escapeHtml(info.coder_home)}</code></td></tr>
+                    <tr><td>${t('dashboardDynamic.configFile', 'Config File')}</td><td><code>${this.escapeHtml(info.config_file)}</code></td></tr>
+                    <tr><td>${t('dashboardDynamic.logFile', 'Log File')}</td><td><code>${this.escapeHtml(info.log_file)}</code></td></tr>
                 </table>
             </div>
         `;
@@ -538,7 +538,7 @@ class DashboardView {
 
         container.innerHTML = `
             <div class="config-section">
-                <h4>Configuration</h4>
+                <h4>${t('dashboard.cards.configuration', 'Configuration')}</h4>
                 <pre><code id="system-config-json"></code></pre>
             </div>
         `;
@@ -571,7 +571,7 @@ class DashboardView {
         try {
             const result = await AppState.api.getSystemLogs(500);
             if (!result.success) {
-                throw new Error(result.error || 'Failed to load logs');
+                throw new Error(result.error || t('dashboard.loading.logs', 'Failed to load logs'));
             }
 
             const entries = result.data.entries || [];
@@ -592,7 +592,7 @@ class DashboardView {
             URL.revokeObjectURL(url);
         } catch (error) {
             console.error('Failed to download logs:', error);
-            Notifications.error(error.message || 'Failed to download logs');
+            Notifications.error(error.message || t('dashboardDynamic.failedDownloadLogs', 'Failed to download logs'));
         }
     }
 
@@ -607,8 +607,8 @@ class DashboardView {
             container.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-terminal"></i>
-                    <p>No logs yet</p>
-                    <small>The live stream will appear here once Code-Coder writes new log entries.</small>
+                    <p>${t('dashboardDynamic.noLogsYet', 'No logs yet')}</p>
+                    <small>${t('dashboardDynamic.liveStreamHint', 'The live stream will appear here once Code-Coder writes new log entries.')}</small>
                 </div>
             `;
             return;
@@ -653,7 +653,7 @@ class DashboardView {
                     this.logsSSE?.close();
                     this.logsSSE = null;
                 } else if (data.type === 'error') {
-                    Notifications.error(data.message || 'Failed to stream logs');
+                    Notifications.error(data.message || t('dashboardDynamic.failedStreamLogs', 'Failed to stream logs'));
                     this.logsSSE?.close();
                     this.logsSSE = null;
                 }
@@ -710,10 +710,20 @@ class DashboardView {
      * Start auto-refresh
      */
     startAutoRefresh() {
+        this.stopAutoRefresh();
         this.refreshDashboard();
+        let settings = {};
+        try {
+            settings = JSON.parse(window.SafeStorage?.get('cc-settings') || '{}');
+        } catch {}
+        if (settings.autoRefresh === false) {
+            return;
+        }
+        const seconds = Number.parseInt(settings.refreshInterval, 10);
+        const intervalMs = Number.isFinite(seconds) && seconds >= 5 ? seconds * 1000 : 30000;
         this.refreshInterval = setInterval(() => {
             this.loadDashboardData();
-        }, 30000); // Refresh every 30 seconds
+        }, intervalMs);
     }
 
     /**
@@ -764,16 +774,19 @@ class DashboardView {
     }
 }
 
-// Initialize dashboard when DOM is ready
 let dashboardView = null;
 
-document.addEventListener('DOMContentLoaded', () => {
-    dashboardView = new DashboardView();
-});
+function initDashboardView() {
+    if (!dashboardView) {
+        dashboardView = new DashboardView();
+        window.dashboardView = dashboardView;
+    }
+    return dashboardView;
+}
+
+document.addEventListener('app:ready', initDashboardView, { once: true });
 
 // Cleanup on page unload
 window.addEventListener('beforeunload', () => {
-    if (dashboardView) {
-        dashboardView.stopAutoRefresh();
-    }
+    dashboardView?.stopAutoRefresh();
 });

@@ -97,9 +97,9 @@ class OrchestratorManager {
         if (projectDisplay) {
             if (projectId) {
                 const project = window.AppState?.projects?.find(p => p.id === projectId);
-                projectDisplay.textContent = project ? project.name : 'Unknown project';
+                projectDisplay.textContent = project ? project.name : t('orchestrator.unknownProject', 'Unknown project');
             } else {
-                projectDisplay.textContent = 'No project selected';
+                projectDisplay.textContent = t('orchestrator.noProjectSelected', 'No project selected');
             }
         }
 
@@ -205,13 +205,13 @@ class OrchestratorManager {
         // Show notification on status change
         if (prevStatus !== data.status && prevStatus !== 'unknown') {
             if (data.status === 'error') {
-                Notifications?.error(`Orchestrator error: ${data.errorMessage || 'Unknown error'}`);
+                Notifications?.error(t('orchestrator.errorToast', 'Orchestrator error: {error}', { error: data.errorMessage || t('common.unknown', 'Unknown') }));
             } else if (data.status === 'stopping') {
-                Notifications?.info('Orchestrator stopping...');
+                Notifications?.info(t('orchestrator.stoppingToast', 'Orchestrator stopping...'));
             } else if (data.status === 'idle' && prevStatus === 'running') {
-                Notifications?.success('Orchestrator run completed');
+                Notifications?.success(t('orchestrator.completedToast', 'Orchestrator run completed'));
             } else if (data.status === 'idle' && prevStatus === 'stopping') {
-                Notifications?.success('Orchestrator stopped');
+                Notifications?.success(t('orchestrator.stoppedToast', 'Orchestrator stopped'));
             }
         }
     }
@@ -264,7 +264,7 @@ class OrchestratorManager {
      */
     async startRun() {
         if (!this.currentProject) {
-            Notifications?.error('Please select a project first');
+            Notifications?.error(t('orchestrator.selectProjectFirst', 'Please select a project first'));
             return;
         }
 
@@ -272,15 +272,15 @@ class OrchestratorManager {
             const result = await AppState.api.startOrchestrator(this.currentProject, []);
 
             if (result.success) {
-                Notifications?.success('Orchestrator started');
+                Notifications?.success(t('orchestrator.startedToast', 'Orchestrator started'));
                 this.updateStatus(result.data);
                 this.startLogStreaming();
             } else {
-                Notifications?.error(result.error || 'Failed to start orchestrator');
+                Notifications?.error(result.error || t('orchestrator.failedStart', 'Failed to start orchestrator'));
             }
         } catch (error) {
             console.error('Failed to start orchestrator:', error);
-            Notifications?.error(error.message || 'Failed to start orchestrator');
+            Notifications?.error(error.message || t('orchestrator.failedStart', 'Failed to start orchestrator'));
         }
     }
 
@@ -294,14 +294,14 @@ class OrchestratorManager {
             const result = await AppState.api.pauseOrchestrator(this.currentProject);
 
             if (result.success) {
-                Notifications?.info('Pause requested');
+                Notifications?.info(t('orchestrator.pauseRequested', 'Pause requested'));
                 await this.checkStatus();
             } else {
-                Notifications?.error(result.error || 'Failed to pause orchestrator');
+                Notifications?.error(result.error || t('orchestrator.failedPause', 'Failed to pause orchestrator'));
             }
         } catch (error) {
             console.error('Failed to pause orchestrator:', error);
-            Notifications?.error(error.message || 'Failed to pause orchestrator');
+            Notifications?.error(error.message || t('orchestrator.failedPause', 'Failed to pause orchestrator'));
         }
     }
 
@@ -315,14 +315,14 @@ class OrchestratorManager {
             const result = await AppState.api.resumeOrchestrator(this.currentProject);
 
             if (result.success) {
-                Notifications?.success(result.message || 'Orchestrator resumed');
+                Notifications?.success(result.message || t('orchestrator.resumedToast', 'Orchestrator resumed'));
                 this.updateStatus(result.data);
             } else {
-                Notifications?.error(result.error || 'Failed to resume orchestrator');
+                Notifications?.error(result.error || t('orchestrator.failedResume', 'Failed to resume orchestrator'));
             }
         } catch (error) {
             console.error('Failed to resume orchestrator:', error);
-            Notifications?.error(error.message || 'Failed to resume orchestrator');
+            Notifications?.error(error.message || t('orchestrator.failedResume', 'Failed to resume orchestrator'));
         }
     }
 
@@ -336,14 +336,14 @@ class OrchestratorManager {
             const result = await AppState.api.stopOrchestrator(this.currentProject, force);
 
             if (result.success) {
-                Notifications?.info('Stop requested');
+                Notifications?.info(t('orchestrator.stopRequested', 'Stop requested'));
                 this.updateStatus(result.data);
             } else {
-                Notifications?.error(result.error || 'Failed to stop orchestrator');
+                Notifications?.error(result.error || t('orchestrator.failedStop', 'Failed to stop orchestrator'));
             }
         } catch (error) {
             console.error('Failed to stop orchestrator:', error);
-            Notifications?.error(error.message || 'Failed to stop orchestrator');
+            Notifications?.error(error.message || t('orchestrator.failedStop', 'Failed to stop orchestrator'));
         }
     }
 

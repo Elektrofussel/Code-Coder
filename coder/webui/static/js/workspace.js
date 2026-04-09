@@ -21,6 +21,7 @@ class WorkspaceView {
         this.currentProject = null;
         this.fileTreeData = null;
         this.dragOverElement = null;
+        this.autoSaveTimer = null;
         
         // Editor instance (CodeMirror will be integrated later)
         this.editor = null;
@@ -69,22 +70,22 @@ class WorkspaceView {
             <div class="modal-overlay"></div>
             <div class="modal-content modal-small">
                 <div class="modal-header">
-                    <h3><i class="fas fa-plus"></i> <span id="create-modal-title">Create File</span></h3>
+                    <h3><i class="fas fa-plus"></i> <span id="create-modal-title">${t('workspace.createFile', 'Create File')}</span></h3>
                     <button class="modal-close" id="create-modal-close">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
                 <div class="modal-body">
                     <div class="form-group">
-                        <label for="create-item-name">Name</label>
-                        <input type="text" id="create-item-name" placeholder="Enter name...">
+                        <label for="create-item-name">${t('projects.clone.projectName', 'Name')}</label>
+                        <input type="text" id="create-item-name" placeholder="${t('workspace.enterName', 'Enter name...')}">
                     </div>
-                    <p class="modal-hint" id="create-modal-hint">Enter the name for the new file</p>
+                    <p class="modal-hint" id="create-modal-hint">${t('workspace.createFile', 'Create File')}</p>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" id="create-modal-cancel">Cancel</button>
+                    <button class="btn btn-secondary" id="create-modal-cancel">${t('common.cancel', 'Cancel')}</button>
                     <button class="btn btn-primary" id="create-modal-confirm">
-                        <i class="fas fa-plus"></i> Create
+                        <i class="fas fa-plus"></i> ${t('workspace.create', 'Create')}
                     </button>
                 </div>
             </div>
@@ -108,7 +109,7 @@ class WorkspaceView {
             <div class="modal-overlay"></div>
             <div class="modal-content modal-small">
                 <div class="modal-header">
-                    <h3><i class="fas fa-exclamation-triangle"></i> Delete Item</h3>
+                    <h3><i class="fas fa-exclamation-triangle"></i> ${t('workspace.deleteItem', 'Delete Item')}</h3>
                     <button class="modal-close" id="delete-file-modal-close">
                         <i class="fas fa-times"></i>
                     </button>
@@ -118,9 +119,9 @@ class WorkspaceView {
                     <p class="modal-warning" id="delete-file-warning"></p>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" id="delete-file-modal-cancel">Cancel</button>
+                    <button class="btn btn-secondary" id="delete-file-modal-cancel">${t('common.cancel', 'Cancel')}</button>
                     <button class="btn btn-danger" id="delete-file-modal-confirm">
-                        <i class="fas fa-trash"></i> Delete
+                        <i class="fas fa-trash"></i> ${t('common.delete', 'Delete')}
                     </button>
                 </div>
             </div>
@@ -141,21 +142,21 @@ class WorkspaceView {
             <div class="modal-overlay"></div>
             <div class="modal-content modal-small">
                 <div class="modal-header">
-                    <h3><i class="fas fa-edit"></i> Rename</h3>
+                    <h3><i class="fas fa-edit"></i> ${t('workspace.rename', 'Rename')}</h3>
                     <button class="modal-close" id="rename-modal-close">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
                 <div class="modal-body">
                     <div class="form-group">
-                        <label for="rename-item-name">New Name</label>
-                        <input type="text" id="rename-item-name" placeholder="Enter new name...">
+                        <label for="rename-item-name">${t('workspace.newName', 'New Name')}</label>
+                        <input type="text" id="rename-item-name" placeholder="${t('workspace.enterNewName', 'Enter new name...')}">
                     </div>
                 </div>
                 <div class="modal-footer">
-                    <button class="btn btn-secondary" id="rename-modal-cancel">Cancel</button>
+                    <button class="btn btn-secondary" id="rename-modal-cancel">${t('common.cancel', 'Cancel')}</button>
                     <button class="btn btn-primary" id="rename-modal-confirm">
-                        <i class="fas fa-check"></i> Rename
+                        <i class="fas fa-check"></i> ${t('workspace.rename', 'Rename')}
                     </button>
                 </div>
             </div>
@@ -199,7 +200,7 @@ class WorkspaceView {
             this.renderFileTree();
         } catch (error) {
             console.error('Failed to load workspace:', error);
-            this.showError('Failed to load workspace: ' + error.message);
+            this.showError(`${t('workspace.failedLoad', 'Failed to load')}: ${error.message}`);
         }
     }
     
@@ -210,7 +211,7 @@ class WorkspaceView {
             this.renderItems(data.items || data, container, level);
         } catch (error) {
             console.error('Failed to load directory:', error);
-            container.innerHTML = '<div class="file-tree-error">Failed to load</div>';
+            container.innerHTML = `<div class="file-tree-error">${t('workspace.failedLoad', 'Failed to load')}</div>`;
         }
     }
     
@@ -222,8 +223,8 @@ class WorkspaceView {
         this.rootElement.innerHTML = `
             <div class="empty-state">
                 <i class="fas fa-folder-open"></i>
-                <p>No active project</p>
-                <small>Please select a project from the Projects view</small>
+                <p>${t('workspace.noActiveProject', 'No active project')}</p>
+                <small>${t('workspace.selectProjectFirst', 'Please select a project from the Projects view')}</small>
             </div>
         `;
     }
@@ -234,7 +235,7 @@ class WorkspaceView {
                 <i class="fas fa-exclamation-circle"></i>
                 <p>${this.escapeHtml(message)}</p>
                 <button class="btn btn-secondary" onclick="WorkspaceViewInstance.refresh()">
-                    <i class="fas fa-redo"></i> Retry
+                    <i class="fas fa-redo"></i> ${t('projects.retry', 'Retry')}
                 </button>
             </div>
         `;
@@ -251,7 +252,7 @@ class WorkspaceView {
             this.rootElement.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-folder"></i>
-                    <p>Empty folder</p>
+                    <p>${t('workspace.emptyFolder', 'Empty folder')}</p>
                 </div>
             `;
             return;
@@ -414,10 +415,10 @@ class WorkspaceView {
         menu.style.top = `${e.pageY}px`;
         
         const actions = [
-            { label: 'Open', icon: 'fa-eye', action: () => this.openFile(item.path), show: item.type === 'file' },
-            { label: 'Download', icon: 'fa-download', action: () => this.downloadFile(item.path), show: item.type === 'file' },
-            { label: 'Rename', icon: 'fa-edit', action: () => this.showRenameModal(item) },
-            { label: 'Delete', icon: 'fa-trash', action: () => this.showDeleteModal(item), danger: true },
+            { label: t('workspace.open', 'Open'), icon: 'fa-eye', action: () => this.openFile(item.path), show: item.type === 'file' },
+            { label: t('workspace.download', 'Download'), icon: 'fa-download', action: () => this.downloadFile(item.path), show: item.type === 'file' },
+            { label: t('workspace.rename', 'Rename'), icon: 'fa-edit', action: () => this.showRenameModal(item) },
+            { label: t('common.delete', 'Delete'), icon: 'fa-trash', action: () => this.showDeleteModal(item), danger: true },
         ];
         
         menu.innerHTML = actions
@@ -467,9 +468,9 @@ class WorkspaceView {
             this.addFileTab(path, data.content);
         } catch (error) {
             if (error.data?.is_binary) {
-                Notifications.warning('Cannot open binary file for editing');
+                Notifications.warning(t('workspace.binaryNotEditable', 'Cannot open binary file for editing'));
             } else {
-                Notifications.error('Failed to open file: ' + error.message);
+                Notifications.error(t('workspace.failedOpen', 'Failed to open file: {error}', { error: error.message }));
             }
         }
     }
@@ -495,7 +496,7 @@ class WorkspaceView {
             this.editorTabs.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-file-code"></i>
-                    <p>Select a file to view or edit</p>
+                    <p>${t('workspace.selectFile', 'Select a file to view or edit')}</p>
                 </div>
             `;
             this.editorContent.innerHTML = '';
@@ -572,6 +573,7 @@ class WorkspaceView {
                 file.content = textarea.value;
                 file.modified = true;
                 this.renderTabs();
+                this.scheduleAutoSave();
             });
             
             // Auto-focus
@@ -589,10 +591,28 @@ class WorkspaceView {
             await AppState.api.saveFile(file.path, file.content, this.currentProject);
             file.modified = false;
             this.renderTabs();
-            Notifications.success(`Saved: ${file.name}`);
+            Notifications.success(t('workspace.saved', 'Saved: {name}', { name: file.name }));
         } catch (error) {
-            Notifications.error('Failed to save file: ' + error.message);
+            Notifications.error(t('workspace.failedSave', 'Failed to save file: {error}', { error: error.message }));
         }
+    }
+
+    scheduleAutoSave() {
+        let settings = {};
+        try {
+            settings = JSON.parse(window.SafeStorage?.get('cc-settings') || '{}');
+        } catch {}
+        if (settings.autoSave === false) {
+            return;
+        }
+
+        if (this.autoSaveTimer) {
+            clearTimeout(this.autoSaveTimer);
+        }
+        this.autoSaveTimer = setTimeout(() => {
+            this.saveActiveFile();
+            this.autoSaveTimer = null;
+        }, 800);
     }
     
     async downloadFile(path) {
@@ -608,7 +628,7 @@ class WorkspaceView {
             link.click();
             document.body.removeChild(link);
         } catch (error) {
-            Notifications.error('Failed to download file: ' + error.message);
+            Notifications.error(t('workspace.failedDownload', 'Failed to download file: {error}', { error: error.message }));
         }
     }
     
@@ -655,10 +675,10 @@ class WorkspaceView {
     async uploadFile(file, targetPath) {
         try {
             await AppState.api.uploadFile(targetPath, file, this.currentProject);
-            Notifications.success(`Uploaded: ${file.name}`);
+            Notifications.success(t('workspace.uploaded', 'Uploaded: {name}', { name: file.name }));
             return true;
         } catch (error) {
-            Notifications.error(`Failed to upload ${file.name}: ${error.message}`);
+            Notifications.error(t('workspace.uploadFailed', 'Failed to upload {name}: {error}', { name: file.name, error: error.message }));
             return false;
         }
     }
@@ -695,8 +715,8 @@ class WorkspaceView {
         this.createType = type;
         this.createPath = this.currentPath;
         
-        const title = type === 'directory' ? 'Create Folder' : 'Create File';
-        const hint = type === 'directory' ? 'Enter the name for the new folder' : 'Enter the name for the new file';
+        const title = type === 'directory' ? t('workspace.createFolder', 'Create Folder') : t('workspace.createFile', 'Create File');
+        const hint = type === 'directory' ? t('workspace.createFolder', 'Create Folder') : t('workspace.createFile', 'Create File');
         
         document.getElementById('create-modal-title').textContent = title;
         document.getElementById('create-modal-hint').textContent = hint;
@@ -714,7 +734,7 @@ class WorkspaceView {
     async handleCreate() {
         const name = document.getElementById('create-item-name')?.value.trim();
         if (!name) {
-            Notifications.warning('Please enter a name');
+            Notifications.warning(t('workspace.enterName', 'Please enter a name'));
             return;
         }
         
@@ -722,11 +742,11 @@ class WorkspaceView {
         
         try {
             await AppState.api.createFileOrDirectory(path, this.createType, this.currentProject);
-            Notifications.success(`Created ${this.createType}: ${name}`);
+            Notifications.success(t('workspace.created', 'Created {type}: {name}', { type: this.createType, name }));
             this.hideCreateModal();
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to create ${this.createType}: ${error.message}`);
+            Notifications.error(t('workspace.createFailed', 'Failed to create {type}: {error}', { type: this.createType, error: error.message }));
         }
     }
     
@@ -757,7 +777,7 @@ class WorkspaceView {
             const recursive = item.type === 'directory';
             await AppState.api.deleteItem(itemPath, recursive, this.currentProject);
             
-            Notifications.success(`Deleted: ${itemName}`);
+            Notifications.success(t('workspace.deleted', 'Deleted: {name}', { name: itemName }));
             this.hideDeleteModal();
             
             // Close tab if open
@@ -766,7 +786,7 @@ class WorkspaceView {
             }
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to delete: ${error.message}`);
+            Notifications.error(t('workspace.deleteFailed', 'Failed to delete: {error}', { error: error.message }));
         }
     }
     
@@ -788,7 +808,7 @@ class WorkspaceView {
         
         const newName = document.getElementById('rename-item-name')?.value.trim();
         if (!newName) {
-            Notifications.warning('Please enter a name');
+            Notifications.warning(t('workspace.enterName', 'Please enter a name'));
             return;
         }
         
@@ -798,7 +818,7 @@ class WorkspaceView {
         
         try {
             await AppState.api.renameItem(oldPath, newPath, this.currentProject);
-            Notifications.success(`Renamed to: ${newName}`);
+            Notifications.success(t('workspace.renamedTo', 'Renamed to: {name}', { name: newName }));
             this.hideRenameModal();
             this.refresh();
             
@@ -816,7 +836,7 @@ class WorkspaceView {
                 this.renderTabs();
             }
         } catch (error) {
-            Notifications.error(`Failed to rename: ${error.message}`);
+            Notifications.error(t('workspace.renameFailed', 'Failed to rename: {error}', { error: error.message }));
         }
     }
     

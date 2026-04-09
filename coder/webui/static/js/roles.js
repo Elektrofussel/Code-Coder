@@ -80,11 +80,21 @@ class RolesView {
     }
 
     startAutoRefresh() {
+        this.stopAutoRefresh();
+        let settings = {};
+        try {
+            settings = JSON.parse(window.SafeStorage?.get('cc-settings') || '{}');
+        } catch {}
+        if (settings.autoRefresh === false) {
+            return;
+        }
+        const seconds = Number.parseInt(settings.refreshInterval, 10);
+        const intervalMs = Number.isFinite(seconds) && seconds >= 5 ? seconds * 1000 : 30000;
         this.refreshInterval = setInterval(() => {
             if (AppState.currentView === 'roles') {
                 this.loadRoles();
             }
-        }, 30000);
+        }, intervalMs);
     }
 
     stopAutoRefresh() {
@@ -128,7 +138,7 @@ class RolesView {
                     <div class="role-info">
                         <h3 class="role-name">${role.label}</h3>
                         <span class="role-status ${isReady ? 'ready' : hasAssignment ? 'warning' : 'unassigned'}">
-                            ${isReady ? 'Ready' : hasAssignment ? 'Not Ready' : 'Unassigned'}
+                            ${isReady ? t('roles.ready', 'Ready') : hasAssignment ? t('roles.notReady', 'Not Ready') : t('roles.unassigned', 'Unassigned')}
                         </span>
                     </div>
                 </div>
@@ -136,7 +146,7 @@ class RolesView {
                     <p class="role-description">${this.escapeHtml(role.description)}</p>
                     
                     <div class="role-assignment">
-                        <label>Assigned Agent</label>
+                        <label>${t('roles.assignedAgent', 'Assigned Agent')}</label>
                         <div class="assignment-display">
                             ${hasAssignment ? `
                                 <div class="assigned-agent">
@@ -144,26 +154,26 @@ class RolesView {
                                     <span>${this.escapeHtml(role.assigned_agent)}</span>
                                     ${assignedAgent ? `
                                         <span class="agent-status-badge ${status.ready ? 'ready' : 'not-ready'}">
-                                            ${status.ready ? 'Ready' : 'Not Ready'}
+                                            ${status.ready ? t('roles.ready', 'Ready') : t('roles.notReady', 'Not Ready')}
                                         </span>
                                     ` : ''}
                                 </div>
                             ` : `
                                 <div class="no-assignment">
                                     <i class="fas fa-minus-circle"></i>
-                                    <span>No agent assigned</span>
+                                    <span>${t('roles.noAgentAssigned', 'No agent assigned')}</span>
                                 </div>
                             `}
                         </div>
                     </div>
 
                     <div class="role-requirements">
-                        <label>Required Capability</label>
+                        <label>${t('roles.requiredCapability', 'Required Capability')}</label>
                         <span class="capability-tag">${this.formatCapability(role.required_capability)}</span>
                     </div>
 
                     <div class="role-available-agents">
-                        <label>Available Agents (${role.available_agents.length})</label>
+                        <label>${t('roles.availableAgents', 'Available Agents')} (${role.available_agents.length})</label>
                         <div class="agent-chips">
                             ${role.available_agents.slice(0, 5).map(agent => `
                                 <span class="agent-chip ${agent.name === role.assigned_agent ? 'active' : ''} ${!agent.configured ? 'not-configured' : ''}">
@@ -171,14 +181,14 @@ class RolesView {
                                 </span>
                             `).join('')}
                             ${role.available_agents.length > 5 ? `
-                                <span class="agent-chip more">+${role.available_agents.length - 5} more</span>
+                                <span class="agent-chip more">+${t('roles.more', '{n} more', { n: role.available_agents.length - 5 })}</span>
                             ` : ''}
                         </div>
                     </div>
                 </div>
                 <div class="role-card-footer">
                     <button class="btn btn-primary btn-assign" data-role-name="${role.name}">
-                        <i class="fas fa-user-plus"></i> ${hasAssignment ? 'Change' : 'Assign'} Agent
+                        <i class="fas fa-user-plus"></i> ${hasAssignment ? t('roles.changeAgent', 'Change Agent') : t('roles.assignAgent', 'Assign Agent')}
                     </button>
                     ${hasAssignment ? `
                         <button class="btn btn-secondary btn-unassign" data-role-name="${role.name}">
@@ -196,8 +206,8 @@ class RolesView {
         this.grid.innerHTML = `
             <div class="empty-state" style="grid-column: 1 / -1;">
                 <i class="fas fa-user-slash"></i>
-                <p>No roles found</p>
-                <p class="subtitle">Role configuration may be corrupted</p>
+                <p>${t('roles.noRolesFound', 'No roles found')}</p>
+                <p class="subtitle">${t('roles.corrupted', 'Role configuration may be corrupted')}</p>
             </div>
         `;
     }
@@ -209,7 +219,7 @@ class RolesView {
                 <i class="fas fa-exclamation-circle"></i>
                 <p>${this.escapeHtml(message)}</p>
                 <button class="btn btn-secondary" onclick="RolesViewInstance.loadRoles()">
-                    <i class="fas fa-redo"></i> Retry
+                    <i class="fas fa-redo"></i> ${t('roles.retry', 'Retry')}
                 </button>
             </div>
         `;
@@ -242,19 +252,19 @@ class RolesView {
         if (!role) return;
 
         this.currentRole = role;
-        this.modalTitle.innerHTML = `<i class="fas fa-user-plus"></i> Assign Agent to ${role.label}`;
+        this.modalTitle.innerHTML = `<i class="fas fa-user-plus"></i> ${t('roles.assignTo', 'Assign Agent to {role}', { role: role.label })}`;
 
         this.modalContent.innerHTML = `
             <div class="role-assign-info">
-                <p><strong>Role:</strong> ${role.label}</p>
-                <p><strong>Description:</strong> ${this.escapeHtml(role.description)}</p>
-                <p><strong>Required Capability:</strong> ${this.formatCapability(role.required_capability)}</p>
+                <p><strong>${t('roles.roleLabel', 'Role')}:</strong> ${role.label}</p>
+                <p><strong>${t('roles.description', 'Description')}:</strong> ${this.escapeHtml(role.description)}</p>
+                <p><strong>${t('roles.requiredCapability', 'Required Capability')}:</strong> ${this.formatCapability(role.required_capability)}</p>
             </div>
 
             <div class="form-group">
-                <label for="agent-select">Select Agent</label>
+                <label for="agent-select">${t('roles.selectAgent', 'Select Agent')}</label>
                 <select id="agent-select" class="form-control" size="8">
-                    <option value="">-- Unassigned --</option>
+                    <option value="">${t('roles.unassignedOption', '-- Unassigned --')}</option>
                     ${role.available_agents.map(agent => {
                         const isCurrent = agent.name === role.assigned_agent;
                         const status = agent.configured ? 
@@ -270,14 +280,14 @@ class RolesView {
             ${role.available_agents.length === 0 ? `
                 <div class="alert alert-warning">
                     <i class="fas fa-exclamation-triangle"></i>
-                    <span>No agents available for this role. Configure agents first.</span>
+                    <span>${t('roles.noAgentsForRole', 'No agents available for this role. Configure agents first.')}</span>
                 </div>
             ` : ''}
 
             <div class="agent-capabilities-hint">
                 <small>
                     <i class="fas fa-info-circle"></i>
-                    Only agents with the required capability can be assigned.
+                    ${t('roles.capabilityHint', 'Only agents with the required capability can be assigned.')}
                 </small>
             </div>
         `;
@@ -295,12 +305,12 @@ class RolesView {
             <div class="validation-result">
                 <div class="validation-header">
                     <i class="fas fa-exclamation-triangle"></i>
-                    <h3>Configuration Warning</h3>
+                    <h3>${t('roles.configurationWarning', 'Configuration Warning')}</h3>
                 </div>
                 <p>${this.escapeHtml(validationResult.message)}</p>
                 
                 <div class="validation-suggestions">
-                    <h4>Suggestions:</h4>
+                    <h4>${t('roles.suggestions', 'Suggestions:')}</h4>
                     <ul>
                         ${validationResult.suggestions.map(s => `<li>${this.escapeHtml(s)}</li>`).join('')}
                     </ul>
@@ -323,7 +333,7 @@ class RolesView {
         // Disable button during submission
         if (this.modalConfirm) {
             this.modalConfirm.disabled = true;
-            this.modalConfirm.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Saving...';
+            this.modalConfirm.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('roles.saving', 'Saving...')}`;
         }
 
         try {
@@ -334,16 +344,16 @@ class RolesView {
                 this.hideModal();
                 await this.loadRoles();
             } else {
-                Notifications.error(data.error || 'Failed to assign agent');
+                Notifications.error(data.error || t('roles.failedAssign', 'Failed to assign agent'));
             }
         } catch (error) {
             console.error('Failed to save assignment:', error);
-            Notifications.error(error.message || 'Failed to save assignment');
+            Notifications.error(error.message || t('roles.failedSave', 'Failed to save assignment'));
         } finally {
             // Re-enable button
             if (this.modalConfirm) {
                 this.modalConfirm.disabled = false;
-                this.modalConfirm.innerHTML = '<i class="fas fa-save"></i> Save Assignment';
+                this.modalConfirm.innerHTML = `<i class="fas fa-save"></i> ${t('roles.saveAssignment', 'Save Assignment')}`;
             }
         }
     }
@@ -354,8 +364,8 @@ class RolesView {
 
         const confirmed = ConfirmDialog
             ? await ConfirmDialog.confirm(`Are you sure you want to unassign '${role.assigned_agent}' from the ${role.label} role?`, {
-                title: 'Unassign Agent',
-                confirmText: 'Unassign',
+                title: t('roles.unassignAgent', 'Unassign Agent'),
+                confirmText: t('roles.unassigned', 'Unassign'),
                 isDanger: false,
               })
             : confirm(`Are you sure you want to unassign '${role.assigned_agent}' from the ${role.label} role?`);
@@ -365,14 +375,14 @@ class RolesView {
             const data = await AppState.api.assignRole(roleName, '');
 
             if (data.success) {
-                Notifications.success(`Agent unassigned from ${role.label} role`);
+                Notifications.success(t('roles.unassignedSuccess', 'Agent unassigned from {role} role', { role: role.label }));
                 await this.loadRoles();
             } else {
-                Notifications.error(data.error || 'Failed to unassign agent');
+                Notifications.error(data.error || t('roles.failedUnassign', 'Failed to unassign agent'));
             }
         } catch (error) {
             console.error('Failed to unassign agent:', error);
-            Notifications.error(error.message || 'Failed to unassign agent');
+            Notifications.error(error.message || t('roles.failedUnassign', 'Failed to unassign agent'));
         }
     }
 
@@ -389,8 +399,8 @@ class RolesView {
         if (unassignedRoles.length > 0) {
             issues.push({
                 type: 'warning',
-                message: `Unassigned roles: ${unassignedRoles.map(r => r.label).join(', ')}`,
-                suggestion: 'Assign agents to all roles for optimal performance.'
+                message: t('roles.unassignedRoles', 'Unassigned roles: {roles}', { roles: unassignedRoles.map(r => r.label).join(', ') }),
+                suggestion: t('roles.assignAllHint', 'Assign agents to all roles for optimal performance.')
             });
         }
 
@@ -401,14 +411,14 @@ class RolesView {
                 if (!agent) {
                     issues.push({
                         type: 'error',
-                        message: `Agent '${role.assigned_agent}' assigned to ${role.label} is not configured`,
-                        suggestion: 'Configure the agent or assign a different one.'
+                        message: t('roles.agentNotConfigured', "Agent '{agent}' assigned to {role} is not configured", { agent: role.assigned_agent, role: role.label }),
+                        suggestion: t('roles.configureAgentHint', 'Configure the agent or assign a different one.')
                     });
                 } else if (!agent.status?.ready) {
                     warnings.push({
                         type: 'warning',
-                        message: `Agent '${role.assigned_agent}' for ${role.label} is not ready`,
-                        suggestion: 'Check agent configuration and test the connection.'
+                        message: t('roles.agentNotReady', "Agent '{agent}' for {role} is not ready", { agent: role.assigned_agent, role: role.label }),
+                        suggestion: t('roles.checkAgentHint', 'Check agent configuration and test the connection.')
                     });
                 }
             }
@@ -421,7 +431,7 @@ class RolesView {
         const { issues, warnings } = this.validateConfiguration();
         
         if (issues.length === 0 && warnings.length === 0) {
-            Notifications.success('Role configuration looks good!');
+            Notifications.success(t('roles.configLooksGood', 'Role configuration looks good!'));
             return;
         }
 
@@ -433,7 +443,7 @@ class RolesView {
         this.validationContent.innerHTML = `
             <div class="validation-summary">
                 <div class="validation-header">
-                    <h3>Configuration Check</h3>
+                    <h3>${t('roles.configurationCheck', 'Configuration Check')}</h3>
                 </div>
                 ${content}
             </div>

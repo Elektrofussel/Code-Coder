@@ -153,7 +153,7 @@ class UpdatesManager {
     async checkAgentUpdates() {
         const container = document.getElementById('agents-update-list');
         if (container) {
-            container.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i> Checking agents...</div>';
+            container.innerHTML = `<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i> ${t('updates.agents.checking', 'Checking agents...')}</div>`;
         }
 
         try {
@@ -163,11 +163,11 @@ class UpdatesManager {
                 this.agentStatus = result.data;
                 this.renderAgentStatus();
             } else {
-                this.renderAgentError('Failed to check agents: ' + (result.error || 'Unknown error'));
+                this.renderAgentError(t('updates.agents.failedCheck', 'Failed to check agents: {error}', { error: result.error || 'Unknown error' }));
             }
         } catch (error) {
             console.error('Failed to check agents:', error);
-            this.renderAgentError('Failed to check agents: ' + error.message);
+            this.renderAgentError(t('updates.agents.failedCheck', 'Failed to check agents: {error}', { error: error.message }));
         }
     }
 
@@ -194,7 +194,7 @@ class UpdatesManager {
         return `
             <div class="loading-state">
                 <i class="fas fa-circle-notch fa-spin"></i>
-                <span>Checking for updates...</span>
+                <span>${t('updates.codeCoder.checkingForUpdates', 'Checking for updates...')}</span>
             </div>
         `;
     }
@@ -222,7 +222,7 @@ class UpdatesManager {
         const lastUpdateSummary = last_update?.status
             ? `
                 <div class="status-detail">
-                    Last update: ${this.escapeHtml(last_update.status)}
+                    ${t('updates.codeCoder.lastUpdate', 'Last update')}: ${this.escapeHtml(last_update.status)}
                     ${last_update.post_update_commit ? `· ${this.escapeHtml(last_update.post_update_commit.slice(0, 7))}` : ''}
                     ${last_update.stash_ref ? `· stash ${this.escapeHtml(last_update.stash_ref)}` : ''}
                 </div>
@@ -230,8 +230,8 @@ class UpdatesManager {
             : '';
         const maintenanceSummary = `
             <div class="status-detail">
-                Branch ${this.escapeHtml(branch || 'main')}
-                ${stashCount > 0 ? `· ${stashCount} recent stashes` : '· no recent stashes'}
+                ${t('updates.codeCoder.branch', 'Branch')} ${this.escapeHtml(branch || 'main')}
+                ${stashCount > 0 ? `· ${t('updates.codeCoder.recentStashes', '{n} recent stashes', { n: stashCount })}` : `· ${t('updates.codeCoder.noRecentStashes', 'no recent stashes')}`}
                 ${maintenance?.projects_file?.project_count >= 0 ? `· ${maintenance.projects_file.project_count} persisted projects` : ''}
             </div>
         `;
@@ -246,10 +246,10 @@ class UpdatesManager {
                         </div>
                         <div class="update-stash-actions">
                             <button class="btn btn-sm btn-secondary" data-action="apply-stash" data-ref="${this.escapeHtml(stash.ref)}">
-                                Apply
+                                ${t('updates.codeCoder.apply', 'Apply')}
                             </button>
                             <button class="btn btn-sm btn-danger" data-action="drop-stash" data-ref="${this.escapeHtml(stash.ref)}">
-                                Drop
+                                ${t('updates.codeCoder.drop', 'Drop')}
                             </button>
                         </div>
                     </div>
@@ -265,7 +265,7 @@ class UpdatesManager {
                 <div class="update-status error">
                     <i class="fas fa-exclamation-circle"></i>
                     <div class="status-info">
-                        <span class="status-title">Error checking updates</span>
+                        <span class="status-title">${t('updates.codeCoder.errorChecking', 'Error checking updates')}</span>
                         <span class="status-detail">${this.escapeHtml(error)}</span>
                         ${maintenanceSummary}
                         ${lastUpdateSummary}
@@ -277,12 +277,11 @@ class UpdatesManager {
                 <div class="update-status available">
                     <i class="fas fa-download"></i>
                     <div class="status-info">
-                        <span class="status-title">Update available!</span>
+                        <span class="status-title">${t('updates.codeCoder.updateAvailable', 'Update available!')}</span>
                         <span class="status-detail">
-                            Version ${this.escapeHtml(remote_version)} is available 
-                            (current: ${this.escapeHtml(current_version)})
-                            ${commits_behind > 0 ? `· ${commits_behind} commits behind` : ''}
-                            ${has_local_changes ? '· Local changes detected' : ''}
+                            ${t('updates.codeCoder.versionAvailable', 'Version {remote} is available (current: {current})', { remote: this.escapeHtml(remote_version), current: this.escapeHtml(current_version) })}
+                            ${commits_behind > 0 ? `· ${t('updates.codeCoder.commitsBehind', '{n} commits behind', { n: commits_behind })}` : ''}
+                            ${has_local_changes ? `· ${t('updates.codeCoder.localChanges', 'Local changes detected')}` : ''}
                         </span>
                         ${maintenanceSummary}
                         ${lastUpdateSummary}
@@ -292,20 +291,20 @@ class UpdatesManager {
             actionsHtml = `
                 <button class="btn btn-primary" id="btn-install-update">
                     <i class="fas fa-download"></i>
-                    Install Update
+                    ${t('updates.codeCoder.installUpdate', 'Install Update')}
                 </button>
                 <button class="btn btn-secondary" id="btn-cleanup-update-stashes">
                     <i class="fas fa-broom"></i>
-                    Cleanup Update Stashes
+                    ${t('updates.codeCoder.cleanupStashes', 'Cleanup Update Stashes')}
                 </button>
                 <button class="btn btn-secondary" id="btn-cleanup-project-registry">
                     <i class="fas fa-database"></i>
-                    Cleanup Project Registry
+                    ${t('updates.codeCoder.cleanupRegistry', 'Cleanup Project Registry')}
                 </button>
                 ${showRollback ? `
                     <button class="btn btn-danger" id="btn-rollback-last-update">
                         <i class="fas fa-rotate-left"></i>
-                        Rollback Last Update
+                        ${t('updates.codeCoder.rollbackLast', 'Rollback Last Update')}
                     </button>
                 ` : ''}
             `;
@@ -314,10 +313,10 @@ class UpdatesManager {
                 <div class="update-status up-to-date">
                     <i class="fas fa-check-circle"></i>
                     <div class="status-info">
-                        <span class="status-title">Up to date</span>
+                        <span class="status-title">${t('updates.codeCoder.upToDate', 'Up to date')}</span>
                         <span class="status-detail">
-                            Running version ${this.escapeHtml(current_version)}
-                            ${commits_behind > 0 ? `· ${commits_behind} commits behind (same version)` : ''}
+                            ${t('updates.codeCoder.runningVersion', 'Running version {version}', { version: this.escapeHtml(current_version) })}
+                            ${commits_behind > 0 ? `· ${t('updates.codeCoder.commitsBehindSame', '{n} commits behind (same version)', { n: commits_behind })}` : ''}
                         </span>
                         ${maintenanceSummary}
                         ${lastUpdateSummary}
@@ -327,16 +326,16 @@ class UpdatesManager {
             actionsHtml = `
                 <button class="btn btn-secondary" id="btn-cleanup-update-stashes">
                     <i class="fas fa-broom"></i>
-                    Cleanup Update Stashes
+                    ${t('updates.codeCoder.cleanupStashes', 'Cleanup Update Stashes')}
                 </button>
                 <button class="btn btn-secondary" id="btn-cleanup-project-registry">
                     <i class="fas fa-database"></i>
-                    Cleanup Project Registry
+                    ${t('updates.codeCoder.cleanupRegistry', 'Cleanup Project Registry')}
                 </button>
                 ${showRollback ? `
                     <button class="btn btn-danger" id="btn-rollback-last-update">
                         <i class="fas fa-rotate-left"></i>
-                        Rollback Last Update
+                        ${t('updates.codeCoder.rollbackLast', 'Rollback Last Update')}
                     </button>
                 ` : ''}
             `;
@@ -350,7 +349,7 @@ class UpdatesManager {
                     ${actionsHtml}
                     <button class="btn btn-secondary" id="btn-check-updates">
                         <i class="fas fa-sync-alt"></i>
-                        Check Again
+                        ${t('updates.codeCoder.checkAgain', 'Check Again')}
                     </button>
                 </div>
             </div>
@@ -390,7 +389,7 @@ class UpdatesManager {
         const { agents, installed, configured, total } = this.agentStatus;
 
         if (agents.length === 0) {
-            container.innerHTML = '<div class="empty-state">No agents available</div>';
+            container.innerHTML = `<div class="empty-state">${t('updates.agents.noAgentsAvailable', 'No agents available')}</div>`;
             return;
         }
 
@@ -398,8 +397,8 @@ class UpdatesManager {
             const statusClass = agent.installed ? 'installed' : 'not-installed';
             const statusIcon = agent.installed ? 'check-circle' : 'circle';
             const statusText = agent.installed 
-                ? `Installed (${agent.version || 'unknown version'})` 
-                : 'Not installed';
+                ? `${t('updates.agents.installed', 'Installed')} (${agent.version || 'unknown version'})` 
+                : t('updates.agents.notInstalled', 'Not installed');
 
             return `
                 <div class="agent-update-item ${statusClass}">
@@ -408,7 +407,7 @@ class UpdatesManager {
                         <span class="agent-status">
                             <i class="fas fa-${statusIcon}"></i>
                             ${statusText}
-                            ${agent.configured ? '· <span class="configured-badge">Configured</span>' : ''}
+                            ${agent.configured ? `· <span class="configured-badge">${t('agents.configured', 'Configured')}</span>` : ''}
                         </span>
                     </div>
                     <div class="agent-update-actions">
@@ -416,13 +415,13 @@ class UpdatesManager {
                             <button class="btn btn-sm btn-primary" 
                                     onclick="UpdatesManager.installAgent('${agent.name}')">
                                 <i class="fas fa-download"></i>
-                                Install
+                                ${t('updates.agents.install', 'Install')}
                             </button>
                         ` : `
                             <button class="btn btn-sm btn-secondary" 
                                     onclick="UpdatesManager.installAgent('${agent.name}')">
                                 <i class="fas fa-sync-alt"></i>
-                                Update
+                                ${t('updates.agents.update', 'Update')}
                             </button>
                         `}
                     </div>
@@ -437,7 +436,7 @@ class UpdatesManager {
                 </span>
                 <button class="btn btn-sm btn-secondary" id="btn-refresh-agents">
                     <i class="fas fa-sync-alt"></i>
-                    Refresh
+                    ${t('updates.agents.refresh', 'Refresh')}
                 </button>
             </div>
             <div class="agents-update-list">
@@ -465,8 +464,8 @@ class UpdatesManager {
                 <div class="update-status not-installed">
                     <i class="fas fa-times-circle"></i>
                     <div class="status-info">
-                        <span class="status-title">WebUI not installed</span>
-                        <span class="status-detail">Run install-coder.sh --with-webui to install</span>
+                        <span class="status-title">${t('updates.webui.notInstalled', 'WebUI not installed')}</span>
+                        <span class="status-detail">${t('updates.webui.installHint', 'Run install-coder.sh --with-webui to install')}</span>
                     </div>
                 </div>
             `;
@@ -483,13 +482,13 @@ class UpdatesManager {
             <div class="update-status ${running ? 'running' : 'stopped'}">
                 <i class="fas fa-${running ? 'play-circle' : 'stop-circle'}"></i>
                 <div class="status-info">
-                    <span class="status-title">WebUI ${running ? 'running' : 'stopped'}</span>
+                    <span class="status-title">${running ? t('updates.webui.running', 'WebUI running') : t('updates.webui.stopped', 'WebUI stopped')}</span>
                     <span class="status-detail">
                         Version ${version || 'unknown'}
                         ${process?.pid ? `· PID: ${process.pid}` : ''}
                     </span>
                     <div class="dependencies-status">
-                        Dependencies: ${depsStatus}
+                        ${t('updates.webui.dependencies', 'Dependencies')}: ${depsStatus}
                     </div>
                 </div>
             </div>
@@ -506,7 +505,7 @@ class UpdatesManager {
                 <div class="update-status error">
                     <i class="fas fa-exclamation-circle"></i>
                     <div class="status-info">
-                        <span class="status-title">Error</span>
+                        <span class="status-title">${t('common.error', 'Error')}</span>
                         <span class="status-detail">${this.escapeHtml(message)}</span>
                     </div>
                 </div>
@@ -544,26 +543,26 @@ class UpdatesManager {
         
         content.innerHTML = `
             <div class="install-confirm-content">
-                <p>Are you sure you want to install the update?</p>
+                <p>${t('updates.codeCoder.installConfirm', 'Are you sure you want to install the update?')}</p>
                 ${hasLocalChanges ? `
                     <div class="warning-box">
                         <i class="fas fa-exclamation-triangle"></i>
-                        <span>Local changes detected. They will be stashed during update.</span>
+                        <span>${t('updates.codeCoder.localChangesStashed', 'Local changes detected. They will be stashed during update.')}</span>
                     </div>
                 ` : ''}
                 ${stashCount > 0 ? `
                     <div class="warning-box">
                         <i class="fas fa-layer-group"></i>
-                        <span>${stashCount} recent stash entries already exist${lastStashRef ? ` · latest tracked stash ${this.escapeHtml(lastStashRef)}` : ''}.</span>
+                        <span>${t('updates.codeCoder.existingStashes', '{n} recent stash entries already exist', { n: stashCount })}${lastStashRef ? ` · ${t('updates.codeCoder.latestTrackedStash', 'latest tracked stash {ref}', { ref: this.escapeHtml(lastStashRef) })}` : ''}.</span>
                     </div>
                 ` : ''}
                 <div class="version-info">
                     <div class="version-row">
-                        <span class="version-label">Current:</span>
+                        <span class="version-label">${t('updates.codeCoder.current', 'Current')}:</span>
                         <span class="version-value">${this.escapeHtml(this.updateStatus?.current_version || 'unknown')}</span>
                     </div>
                     <div class="version-row">
-                        <span class="version-label">New:</span>
+                        <span class="version-label">${t('updates.codeCoder.new', 'New')}:</span>
                         <span class="version-value">${this.escapeHtml(this.updateStatus?.remote_version || 'unknown')}</span>
                     </div>
                 </div>
@@ -599,7 +598,7 @@ class UpdatesManager {
         const confirmBtn = document.getElementById('install-modal-confirm');
         if (confirmBtn) {
             confirmBtn.disabled = true;
-            confirmBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Installing...';
+            confirmBtn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('updates.codeCoder.installing', 'Installing...')}`;
         }
 
         const content = document.getElementById('install-modal-content');
@@ -608,7 +607,7 @@ class UpdatesManager {
                 <div class="install-progress">
                     <div class="progress-header">
                         <i class="fas fa-circle-notch fa-spin"></i>
-                        <span>Installing update...</span>
+                        <span>${t('updates.codeCoder.installing', 'Installing update...')}</span>
                     </div>
                     <div class="progress-bar">
                         <div class="progress-fill" style="width: 0%"></div>
@@ -625,12 +624,16 @@ class UpdatesManager {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ method: 'auto', force }),
             });
-            await this.processInstallStreamResponse(response, 'Installation failed');
+            await this.processInstallStreamResponse(response, t('updates.codeCoder.installationFailed', 'Installation failed'));
         } catch (error) {
             console.error('Install failed:', error);
-            this.showInstallError('Installation failed: ' + error.message);
+            this.showInstallError(t('updates.codeCoder.installationFailedWithError', 'Installation failed: {error}', { error: error.message }));
         } finally {
             this.isInstalling = false;
+            if (confirmBtn && !document.querySelector('.restart-notice')) {
+                confirmBtn.disabled = false;
+                confirmBtn.innerHTML = `<i class="fas fa-download"></i> ${t('updates.codeCoder.installUpdate', 'Install Update')}`;
+            }
         }
     }
 
@@ -653,13 +656,15 @@ class UpdatesManager {
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
+        let buffer = '';
 
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
 
-            const chunk = decoder.decode(value);
-            const lines = chunk.split('\n');
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
 
             for (const line of lines) {
                 if (!line.startsWith('data: ')) {
@@ -680,6 +685,19 @@ class UpdatesManager {
                     }
                 } catch {
                     // Ignore non-JSON SSE payloads.
+                }
+            }
+        }
+
+        const finalLine = buffer.trim();
+        if (finalLine.startsWith('data: ')) {
+            const data = finalLine.slice(6).trim();
+            if (data && data !== '[DONE]') {
+                const event = JSON.parse(data);
+                if (onEvent) {
+                    onEvent(event);
+                } else {
+                    this.handleInstallEvent(event);
                 }
             }
         }
@@ -709,7 +727,7 @@ class UpdatesManager {
         if (event.type === 'success') {
             const progressHeader = document.querySelector('.progress-header');
             if (progressHeader) {
-                progressHeader.innerHTML = '<i class="fas fa-check-circle"></i><span>Installation complete!</span>';
+                progressHeader.innerHTML = `<i class="fas fa-check-circle"></i><span>${t('updates.codeCoder.installComplete', 'Installation complete!')}</span>`;
             }
             
             if (event.needs_restart) {
@@ -734,10 +752,10 @@ class UpdatesManager {
             notice.className = 'restart-notice';
             notice.innerHTML = `
                 <i class="fas fa-info-circle"></i>
-                <span>Please restart the WebUI server for changes to take effect.</span>
+                <span>${t('updates.webui.restartHint', 'Please restart the WebUI server for changes to take effect.')}</span>
                 <button class="btn btn-primary" id="btn-restart-webui">
                     <i class="fas fa-rotate-right"></i>
-                    Restart WebUI
+                    ${t('updates.webui.restart', 'Restart WebUI')}
                 </button>
             `;
             content.appendChild(notice);
@@ -745,17 +763,17 @@ class UpdatesManager {
                 const btn = document.getElementById('btn-restart-webui');
                 if (btn) {
                     btn.disabled = true;
-                    btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> Restarting...';
+                    btn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${t('updates.webui.restarting', 'Restarting...')}`;
                 }
                 try {
                     const result = await AppState.api.restartWebUI();
                     if (!result.success) throw new Error(result.error || 'Restart failed');
-                    Notifications.success('WebUI restart triggered successfully');
+                    Notifications.success(t('updates.webui.restartSuccess', 'WebUI restart triggered successfully'));
                 } catch (error) {
-                    Notifications.error('Failed to restart WebUI: ' + error.message);
+                    Notifications.error(t('updates.webui.failedRestart', 'Failed to restart WebUI: {error}', { error: error.message }));
                     if (btn) {
                         btn.disabled = false;
-                        btn.innerHTML = '<i class="fas fa-rotate-right"></i> Restart WebUI';
+                        btn.innerHTML = `<i class="fas fa-rotate-right"></i> ${t('updates.webui.restart', 'Restart WebUI')}`;
                     }
                 }
             });
@@ -773,10 +791,10 @@ class UpdatesManager {
             actions.innerHTML = `
                 <button class="btn btn-danger" id="btn-force-install">
                     <i class="fas fa-exclamation-triangle"></i>
-                    Force Install (overwrite local changes)
+                    ${t('updates.codeCoder.forceInstall', 'Force Install (overwrite local changes)')}
                 </button>
                 <button class="btn btn-secondary" id="install-modal-cancel">
-                    Cancel
+                    ${t('common.cancel', 'Cancel')}
                 </button>
             `;
             content.appendChild(actions);
@@ -810,11 +828,11 @@ class UpdatesManager {
         try {
             // Use applyUpdateStash for update stashes (works on code-coder repo)
             const result = await AppState.api.applyUpdateStash(ref, false);
-            if (!result.success) throw new Error(result.error || 'Apply failed');
-            Notifications.success(`Applied ${ref}`);
+            if (!result.success) throw new Error(result.error || t('updates.codeCoder.applyFailed', 'Apply failed'));
+            Notifications.success(`${t('updates.codeCoder.apply', 'Apply')}: ${ref}`);
             await this.checkCodeCoderUpdates();
         } catch (error) {
-            Notifications.error(`Failed to apply ${ref}: ${error.message}`);
+            Notifications.error(t('updates.codeCoder.failedApplyRef', 'Failed to apply {ref}: {error}', { ref, error: error.message }));
         }
     }
 
@@ -822,11 +840,11 @@ class UpdatesManager {
         try {
             // Use deleteUpdateStash for update stashes (works on code-coder repo)
             const result = await AppState.api.deleteUpdateStash(ref);
-            if (!result.success) throw new Error(result.error || 'Drop failed');
-            Notifications.success(`Dropped ${ref}`);
+            if (!result.success) throw new Error(result.error || t('updates.codeCoder.dropFailed', 'Drop failed'));
+            Notifications.success(`${t('updates.codeCoder.drop', 'Drop')}: ${ref}`);
             await this.checkCodeCoderUpdates();
         } catch (error) {
-            Notifications.error(`Failed to drop ${ref}: ${error.message}`);
+            Notifications.error(t('updates.codeCoder.failedDropRef', 'Failed to drop {ref}: {error}', { ref, error: error.message }));
         }
     }
 
@@ -837,10 +855,10 @@ class UpdatesManager {
                 keep_update_stashes: 3,
             });
             const dropped = result.data?.stash_cleanup?.dropped?.length || 0;
-            Notifications.success(`Cleanup complete. Dropped ${dropped} old update stashes.`);
+            Notifications.success(t('updates.codeCoder.cleanupComplete', 'Cleanup complete. Dropped {n} old update stashes.', { n: dropped }));
             await this.checkCodeCoderUpdates();
         } catch (error) {
-            Notifications.error(`Failed to cleanup update stashes: ${error.message}`);
+            Notifications.error(t('updates.codeCoder.failedCleanupStashes', 'Failed to cleanup update stashes: {error}', { error: error.message }));
         }
     }
 
@@ -850,21 +868,21 @@ class UpdatesManager {
                 cleanup_projects: true,
             });
             const removed = result.data?.project_cleanup?.removed_count || 0;
-            Notifications.success(`Project registry cleanup complete. Removed ${removed} stale entries.`);
+            Notifications.success(t('updates.codeCoder.registryCleanupComplete', 'Project registry cleanup complete. Removed {n} stale entries.', { n: removed }));
             await this.checkCodeCoderUpdates();
         } catch (error) {
-            Notifications.error(`Failed to cleanup project registry: ${error.message}`);
+            Notifications.error(t('updates.codeCoder.failedCleanupRegistry', 'Failed to cleanup project registry: {error}', { error: error.message }));
         }
     }
 
     async rollbackLastUpdate() {
         try {
             const result = await AppState.api.rollbackLastUpdate();
-            if (!result.success) throw new Error(result.error || 'Rollback failed');
-            Notifications.success('Rollback attempted. Review the reported state before restarting services.');
+            if (!result.success) throw new Error(result.error || t('updates.codeCoder.rollbackFailed', 'Rollback failed'));
+            Notifications.success(t('updates.codeCoder.rollbackAttempted', 'Rollback attempted. Review the reported state before restarting services.'));
             await this.checkCodeCoderUpdates();
         } catch (error) {
-            Notifications.error(`Failed to rollback last update: ${error.message}`);
+            Notifications.error(t('updates.codeCoder.failedRollback', 'Failed to rollback last update: {error}', { error: error.message }));
         }
     }
 
@@ -918,7 +936,7 @@ class UpdatesManager {
 
         const notInstalled = this.agentStatus.agents.filter(a => !a.installed);
         if (notInstalled.length === 0) {
-            Notifications.info('All agents are already installed');
+            Notifications.info(t('updates.agents.allInstalled', 'All agents are already installed'));
             return;
         }
 
@@ -940,8 +958,12 @@ class UpdatesManager {
     }
 }
 
-// Initialize updates manager when DOM is ready
-document.addEventListener('DOMContentLoaded', () => {
-    window.updatesManager = new UpdatesManager();
-    window.updatesManager.init();
-});
+function initUpdatesManager() {
+    if (!window.updatesManager) {
+        window.updatesManager = new UpdatesManager();
+        window.updatesManager.init();
+    }
+    return window.updatesManager;
+}
+
+document.addEventListener('app:ready', initUpdatesManager, { once: true });

@@ -121,9 +121,9 @@ class BossChatManager {
         if (this.projectLabel) {
             if (projectId) {
                 const project = window.AppState?.projects?.find(p => p.id === projectId);
-                this.projectLabel.textContent = project ? `Chat: ${project.name}` : 'No project selected';
+                this.projectLabel.textContent = project ? `${t('bossChat.chatPrefix', 'Chat')}: ${project.name}` : t('bossChat.noProjectSelected', 'No project selected');
             } else {
-                this.projectLabel.textContent = 'No project selected';
+                this.projectLabel.textContent = t('bossChat.noProjectSelected', 'No project selected');
             }
         }
 
@@ -150,7 +150,7 @@ class BossChatManager {
             }
         } catch (error) {
             console.error('Failed to load chat history:', error);
-            Notifications?.error(error.message || 'Failed to load chat history');
+            Notifications?.error(error.message || t('bossChat.failedSend', 'Failed to send message'));
         }
     }
 
@@ -178,7 +178,7 @@ class BossChatManager {
     updateProjectLabel() {
         if (!this.projectLabel) return;
         if (!this.currentProject) {
-            this.projectLabel.textContent = 'No project selected';
+            this.projectLabel.textContent = t('bossChat.noProjectSelected', 'No project selected');
             return;
         }
 
@@ -190,16 +190,16 @@ class BossChatManager {
         let statusText;
         if (this.isStreaming) {
             if (this.currentJobId) {
-                statusText = `Processing via ${bossAgent} (async)...`;
+                statusText = t('bossChat.processingVia', 'Processing via {agent} (async)...', { agent: bossAgent });
             } else if (elapsedMs > 0) {
-                statusText = `Responding ${this.formatDurationMs(elapsedMs)} via ${bossAgent}...`;
+                statusText = t('bossChat.respondingTimed', 'Responding {duration} via {agent}...', { duration: this.formatDurationMs(elapsedMs), agent: bossAgent });
             } else {
-                statusText = `Responding with ${bossAgent}...`;
+                statusText = t('bossChat.respondingVia', 'Responding with {agent}...', { agent: bossAgent });
             }
         } else if (this.generationInfo?.lastGenerationDurationMs) {
-            statusText = `Last reply ${this.formatDurationMs(this.generationInfo.lastGenerationDurationMs)} via ${bossAgent}`;
+            statusText = t('bossChat.lastReply', 'Last reply {duration} via {agent}', { duration: this.formatDurationMs(this.generationInfo.lastGenerationDurationMs), agent: bossAgent });
         } else {
-            statusText = `Ready via ${bossAgent}`;
+            statusText = t('bossChat.readyVia', 'Ready via {agent}', { agent: bossAgent });
         }
 
         this.projectLabel.textContent = `${projectName} • ${statusText}`;
@@ -210,7 +210,7 @@ class BossChatManager {
      */
     async sendMessage() {
         if (!this.currentProject) {
-            Notifications?.error('Please select a project first');
+            Notifications?.error(t('bossChat.pleaseSelectProject', 'Please select a project first'));
             return;
         }
 
@@ -241,7 +241,7 @@ class BossChatManager {
             }
         } catch (error) {
             console.error('Failed to send message:', error);
-            Notifications?.error('Failed to send message');
+            Notifications?.error(t('bossChat.failedSend', 'Failed to send message'));
             this.setStreaming(false);
         }
     }
@@ -263,7 +263,7 @@ class BossChatManager {
                 this.addMessage({
                     id: responseId,
                     role: 'assistant',
-                    content: '<i class="fas fa-circle-notch fa-spin"></i> Processing...',
+                    content: `<i class="fas fa-circle-notch fa-spin"></i> ${t('bossChat.processing', 'Processing...')}`,
                     timestamp: Date.now() / 1000,
                     isStreaming: true,
                 });
@@ -271,11 +271,11 @@ class BossChatManager {
                 // Start polling for job status
                 this.startJobPolling();
             } else {
-                throw new Error(result.error || 'Failed to create async job');
+                throw new Error(result.error || t('bossChat.failedSend', 'Failed to send message'));
             }
         } catch (error) {
             console.error('Async send failed:', error);
-            Notifications?.error(error.message || 'Failed to send message');
+            Notifications?.error(error.message || t('bossChat.failedSend', 'Failed to send message'));
             this.setStreaming(false);
         }
     }
@@ -348,7 +348,7 @@ class BossChatManager {
         this.pendingResponseId = null;
         this.setStreaming(false);
         this.currentJobId = null;
-        Notifications?.success(`Response received in ${this.formatDurationMs(job.durationMs)}`);
+        Notifications?.success(t('bossChat.responseReceived', 'Response received in {duration}', { duration: this.formatDurationMs(job.durationMs) }));
     }
 
     /**
@@ -378,7 +378,7 @@ class BossChatManager {
 
         if (this.pendingResponseId) {
             this.updateMessage(this.pendingResponseId, {
-                content: '\n\n[Cancelled]',
+                content: `\n\n${t('bossChat.cancelledTag', '[Cancelled]')}`,
                 isStreaming: false,
             });
         }
@@ -386,7 +386,7 @@ class BossChatManager {
         this.pendingResponseId = null;
         this.setStreaming(false);
         this.currentJobId = null;
-        Notifications?.info('Generation cancelled');
+        Notifications?.info(t('bossChat.cancelled', 'Generation cancelled'));
     }
 
     /**
@@ -409,17 +409,17 @@ class BossChatManager {
                     this.closeSSE();
                     if (this.pendingResponseId) {
                         this.updateMessage(this.pendingResponseId, {
-                            content: '\n\n[Cancelled]',
+                            content: `\n\n${t('bossChat.cancelledTag', '[Cancelled]')}`,
                             isStreaming: false,
                         });
                     }
                     this.setStreaming(false);
-                    Notifications?.info('Generation cancelled');
+                    Notifications?.info(t('bossChat.cancelled', 'Generation cancelled'));
                 }
             }
         } catch (error) {
             console.error('Cancel failed:', error);
-            Notifications?.error('Failed to cancel generation');
+            Notifications?.error(t('bossChat.failedCancel', 'Failed to cancel generation'));
         }
     }
 
@@ -525,14 +525,14 @@ class BossChatManager {
         this.sseConnection.onerror = (error) => {
             console.error('SSE error:', error);
             this.updateMessage(responseId, {
-                content: fullContent + '\n\n[Connection error]',
+                content: `${fullContent}\n\n[${t('bossChat.connectionError', 'Connection error. Please try again.')}]`,
                 isStreaming: false,
             });
             this.pendingResponseId = null;
             this.setStreaming(false);
             this.refreshStatus();
             this.closeSSE();
-            Notifications?.error('Connection error. Please try again.');
+            Notifications?.error(t('bossChat.connectionError', 'Connection error. Please try again.'));
         };
     }
 
@@ -548,7 +548,7 @@ class BossChatManager {
         this.addMessage({
             id: loadingId,
             role: 'assistant',
-            content: '<i class="fas fa-circle-notch fa-spin"></i> Thinking...',
+            content: `<i class="fas fa-circle-notch fa-spin"></i> ${t('bossChat.thinking', 'Thinking...')}`,
             timestamp: Date.now() / 1000,
             isStreaming: true,
         });
@@ -563,12 +563,12 @@ class BossChatManager {
                 this.addMessage({
                     id: result.data.message?.id,
                     role: 'assistant',
-                    content: result.data.message?.content || 'No response',
+                    content: result.data.message?.content || t('bossChat.noResponse', 'No response'),
                     timestamp: result.data.message?.timestamp || Date.now() / 1000,
                 });
             } else {
                 // Handle error with formatted message
-                const errorMsg = result.error || 'Failed to get response';
+                const errorMsg = result.error || t('bossChat.failedResponse', 'Failed to get response');
                 this.addMessage({
                     role: 'assistant',
                     content: `Error: ${errorMsg}`,
@@ -581,10 +581,10 @@ class BossChatManager {
             this.removeMessage(loadingId);
             this.addMessage({
                 role: 'assistant',
-                content: 'Sorry, I encountered an error. Please try again.',
+                content: t('bossChat.genericError', 'Sorry, I encountered an error. Please try again.'),
                 timestamp: Date.now() / 1000,
             });
-            Notifications?.error(error.message || 'Failed to send message');
+            Notifications?.error(error.message || t('bossChat.failedSend', 'Failed to send message'));
         } finally {
             this.setStreaming(false);
         }
@@ -712,7 +712,7 @@ class BossChatManager {
         el.className = `chat-message ${isUser ? 'user' : 'assistant'}`;
 
         const avatar = isUser ? 'user' : 'robot';
-        const author = isUser ? 'You' : 'Boss';
+        const author = isUser ? t('bossChat.you', 'You') : t('bossChat.boss', 'Boss');
         const time = this.formatTime(message.timestamp);
         const content = message.isStreaming
             ? message.content || '<span class="typing-indicator">...</span>'
@@ -810,9 +810,9 @@ class BossChatManager {
         if (!this.currentProject) return;
 
         const confirmed = ConfirmDialog
-            ? await ConfirmDialog.confirm('Are you sure you want to clear all chat history?', {
-                title: 'Clear Chat History',
-                confirmText: 'Clear',
+            ? await ConfirmDialog.confirm(t('bossChat.clearConfirm', 'Are you sure you want to clear all chat history?'), {
+                title: t('bossChat.clearTitle', 'Clear Chat History'),
+                confirmText: t('bossChat.clearChat', 'Clear'),
                 isDanger: true,
               })
             : confirm('Clear all chat history?');
@@ -823,13 +823,13 @@ class BossChatManager {
 
             if (result.success) {
                 this.clearMessages();
-                Notifications?.success('Chat history cleared');
+                Notifications?.success(t('bossChat.clearSuccess', 'Chat history cleared'));
             } else {
-                Notifications?.error(result.error || 'Failed to clear chat');
+                Notifications?.error(result.error || t('bossChat.failedClear', 'Failed to clear chat'));
             }
         } catch (error) {
             console.error('Failed to clear chat:', error);
-            Notifications?.error(error.message || 'Failed to clear chat');
+            Notifications?.error(error.message || t('bossChat.failedClear', 'Failed to clear chat'));
         }
     }
 

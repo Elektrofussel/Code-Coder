@@ -26,6 +26,18 @@ const AppState = {
     isLoading: false,
 };
 
+function t(key, fallback = null, vars = null) {
+    let value = window.I18n ? I18n.t(key, fallback) : (fallback ?? key);
+    if (vars && typeof value === 'string') {
+        for (const [name, replacement] of Object.entries(vars)) {
+            value = value.replaceAll(`{${name}}`, replacement);
+        }
+    }
+    return value;
+}
+
+window.t = t;
+
 // ============================================
 // Toast Notification System
 // ============================================
@@ -77,10 +89,10 @@ class ToastNotificationSystem {
         };
 
         const titles = {
-            success: 'Success',
-            error: 'Error',
-            warning: 'Warning',
-            info: 'Info',
+            success: t('common.success', 'Success'),
+            error: t('common.error', 'Error'),
+            warning: t('common.warning', 'Warning'),
+            info: t('common.info', 'Info'),
         };
 
         const displayTitle = title || titles[type];
@@ -272,8 +284,8 @@ class ConfirmationDialog {
      */
     confirm(message, options = {}) {
         const {
-            title = 'Confirm Action',
-            confirmText = 'Confirm',
+            title = t('modals.confirmAction.title', 'Confirm Action'),
+            confirmText = t('common.confirm', 'Confirm'),
             confirmClass = 'btn-primary',
             isDanger = false
         } = options;
@@ -299,8 +311,8 @@ class ConfirmationDialog {
      */
     async confirmDelete(itemName) {
         return this.confirm(`Are you sure you want to delete "${itemName}"?`, {
-            title: 'Delete Confirmation',
-            confirmText: 'Delete',
+            title: t('modals.deleteProject.title', 'Delete Project'),
+            confirmText: t('common.delete', 'Delete'),
             isDanger: true
         });
     }
@@ -931,15 +943,15 @@ class Router {
         if (container) {
             // Content is already in HTML, just ensure proper state
             const status = document.getElementById('orch-status');
-            if (status && status.textContent === 'Idle') {
+            if (status && status.textContent === t('orchestrator.idle', 'Idle')) {
                 // Show empty state for logs
                 const logContainer = document.getElementById('orch-log-container');
                 if (logContainer && logContainer.children.length === 0) {
                     logContainer.innerHTML = `
                         <div class="orch-log-empty">
                             <i class="fas fa-terminal" aria-hidden="true"></i>
-                            <p>Start a run to see logs here</p>
-                            <span class="empty-hint">Click the Start button to begin a workflow run</span>
+                            <p>${t('orchestrator.startRunToSeeLogs', 'Start a run to see logs here')}</p>
+                            <span class="empty-hint">${t('orchestrator.startRunHint', 'Click the Start button to begin a workflow run')}</span>
                         </div>
                     `;
                 }
@@ -1012,14 +1024,14 @@ class Router {
             document.getElementById('cc-sync-config')?.addEventListener('click', async () => {
                 try {
                     await AppState.api.syncControlCenter();
-                    Toasts?.success('Control Center synced to runtime config');
+                    Toasts?.success(t('app.controlCenter.synced', 'Control Center synced to runtime config'));
                     await Promise.allSettled([
                         this._loadControlCenterStatus(),
                         AppState.agentsView?.loadAgents?.(),
                         AppState.rolesView?.loadRoles?.(),
                     ]);
                 } catch (error) {
-                    Toasts?.error(error.message || 'Failed to sync Control Center');
+                    Toasts?.error(error.message || t('app.controlCenter.failedSync', 'Failed to sync Control Center'));
                 }
             });
             document.getElementById('cc-setup-form')?.addEventListener('submit', async (event) => {
@@ -1067,7 +1079,9 @@ class Router {
 
         if (apiKeyInput) {
             apiKeyInput.disabled = !supportsApiKey;
-            apiKeyInput.placeholder = supportsApiKey ? 'Optional secret' : 'This provider uses OAuth / device auth';
+            apiKeyInput.placeholder = supportsApiKey
+                ? t('settings.controlCenter.apiKeyPlaceholder', 'Optional secret')
+                : t('app.controlCenter.oauthOnlyProvider', 'This provider uses OAuth / device auth');
         }
         if (startButton) startButton.disabled = !supportsOAuth;
         if (verifyButton) verifyButton.disabled = !supportsOAuth || !this._ccOauthSessionId;
@@ -1075,11 +1089,11 @@ class Router {
         if (oauthInput) oauthInput.disabled = !supportsOAuth || !this._ccOauthSessionId;
         if (hint) {
             if (!supportsOAuth) {
-                hint.textContent = 'This provider does not use OAuth/device auth.';
+                hint.textContent = t('app.controlCenter.noOauthDeviceAuth', 'This provider does not use OAuth/device auth.');
             } else if (!this._ccOauthSessionId) {
                 hint.textContent = provider?.id === 'anthropic'
-                    ? 'Start the session, then send /login once Claude is ready.'
-                    : 'Start the session to begin device/OAuth login.';
+                    ? t('app.controlCenter.claudeLoginHint', 'Start the session, then send /login once Claude is ready.')
+                    : t('app.controlCenter.startOauthHint', 'Start the session to begin device/OAuth login.');
             }
         }
     }
@@ -1098,7 +1112,7 @@ class Router {
             const detail = session?.verification_detail ? ` | ${session.verification_detail}` : '';
             hint.textContent = session
                 ? `${session.command_display}${session.verified ? ' | verified' : session.running ? ' | running' : ' | finished'}${detail}`
-                : 'No OAuth session started.';
+                : t('settings.controlCenter.noOauthSession', 'No OAuth session started.');
         }
         this._updateControlCenterProviderUI();
     }
@@ -1117,14 +1131,14 @@ class Router {
                 return;
             }
             this._renderControlCenterOAuthSession(null);
-            Toasts?.error(error.message || 'OAuth session lost');
+            Toasts?.error(error.message || t('app.controlCenter.oauthSessionLost', 'OAuth session lost'));
         }
     }
 
     async _startControlCenterOAuth() {
         const provider = this._selectedControlCenterProvider();
         if (!provider) {
-            Toasts?.warning('Choose a provider first');
+            Toasts?.warning(t('app.controlCenter.chooseProviderFirst', 'Choose a provider first'));
             return;
         }
         try {
@@ -1135,13 +1149,13 @@ class Router {
             this._renderControlCenterOAuthSession(response.data);
             this._pollControlCenterOAuthSession();
         } catch (error) {
-            Toasts?.error(error.message || 'Failed to start OAuth login');
+            Toasts?.error(error.message || t('app.controlCenter.failedStartOauth', 'Failed to start OAuth login'));
         }
     }
 
     async _sendControlCenterOAuthInput() {
         if (!this._ccOauthSessionId) {
-            Toasts?.warning('Start an OAuth session first');
+            Toasts?.warning(t('app.controlCenter.startOauthFirst', 'Start an OAuth session first'));
             return;
         }
         const input = document.getElementById('cc-oauth-input');
@@ -1152,25 +1166,25 @@ class Router {
             this._renderControlCenterOAuthSession(response.data);
             input.value = '';
         } catch (error) {
-            Toasts?.error(error.message || 'Failed to send OAuth input');
+            Toasts?.error(error.message || t('app.controlCenter.failedSendOauthInput', 'Failed to send OAuth input'));
         }
     }
 
     async _verifyControlCenterOAuth() {
         if (!this._ccOauthSessionId) {
-            Toasts?.warning('Start an OAuth session first');
+            Toasts?.warning(t('app.controlCenter.startOauthFirst', 'Start an OAuth session first'));
             return;
         }
         try {
             const response = await AppState.api.verifyControlCenterOAuth(this._ccOauthSessionId);
             this._renderControlCenterOAuthSession(response.data);
             if (response.data?.verified) {
-                Toasts?.success('OAuth login verified');
+                Toasts?.success(t('app.controlCenter.oauthVerified', 'OAuth login verified'));
             } else {
-                Toasts?.warning('OAuth login probe did not verify the session');
+                Toasts?.warning(t('app.controlCenter.oauthNotVerified', 'OAuth login probe did not verify the session'));
             }
         } catch (error) {
-            Toasts?.error(error.message || 'OAuth verification failed');
+            Toasts?.error(error.message || t('app.controlCenter.oauthVerificationFailed', 'OAuth verification failed'));
         }
     }
 
@@ -1180,7 +1194,7 @@ class Router {
             await AppState.api.cancelControlCenterOAuth(this._ccOauthSessionId);
         } catch (error) {
             if (!(error?.status === 404 || /OAuth session not found/i.test(String(error?.message || '')))) {
-                Toasts?.error(error.message || 'Failed to stop OAuth session');
+                Toasts?.error(error.message || t('app.controlCenter.failedStopOauth', 'Failed to stop OAuth session'));
             }
         } finally {
             if (this._ccOauthPollTimer) {
@@ -1198,7 +1212,7 @@ class Router {
         if (summary) {
             summary.innerHTML = `
                 <i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i>
-                <p>Loading Control Center status...</p>
+                <p>${this.escapeHtml(t('settings.controlCenter.loadingStatus', 'Loading Control Center status...'))}</p>
             `;
         }
         if (details) {
@@ -1231,6 +1245,12 @@ class Router {
                 const subscriptions = subscriptionsDetail.length || Number(data.subscriptions || 0);
                 const agents = agentsDetail.length || Number(data.agents || 0);
                 const systemMode = String(data.system_mode || 'UNKNOWN').toUpperCase();
+                const modeLabelMap = {
+                    READY: t('app.controlCenter.modeReady', 'Ready'),
+                    DEGRADED: t('app.controlCenter.modeDegraded', 'Degraded'),
+                    BLOCKED: t('app.controlCenter.modeBlocked', 'Blocked'),
+                    UNKNOWN: t('app.controlCenter.modeUnknown', 'Unknown'),
+                };
                 const modeClass = systemMode === 'READY'
                     ? 'ready'
                     : systemMode === 'DEGRADED'
@@ -1240,30 +1260,30 @@ class Router {
                     <div class="cc-summary-hero">
                         <div class="cc-summary-topline">
                             <div>
-                                <div class="cc-mode-badge ${modeClass}">${this.escapeHtml(systemMode)}</div>
+                                <div class="cc-mode-badge ${modeClass}">${this.escapeHtml(modeLabelMap[systemMode] || systemMode)}</div>
                                 <div class="cc-summary-note">${this.escapeHtml(restrictions.description || '')}</div>
                             </div>
                             <div class="cc-summary-note">
-                                Execution allowed: <strong>${restrictions.agent_execution ? 'Yes' : 'No'}</strong><br>
-                                Initialized: <strong>${data.initialized ? 'Yes' : 'No'}</strong>
+                                ${this.escapeHtml(t('app.controlCenter.executionAllowed', 'Execution allowed'))}: <strong>${this.escapeHtml(restrictions.agent_execution ? t('app.controlCenter.yes', 'Yes') : t('app.controlCenter.no', 'No'))}</strong><br>
+                                ${this.escapeHtml(t('app.controlCenter.initialized', 'Initialized'))}: <strong>${this.escapeHtml(data.initialized ? t('app.controlCenter.yes', 'Yes') : t('app.controlCenter.no', 'No'))}</strong>
                             </div>
                         </div>
                         <div class="cc-stats-grid">
                             <div class="cc-stat-tile">
                                 <div class="cc-stat-value">${providers}</div>
-                                <div class="cc-stat-label">Providers</div>
+                                <div class="cc-stat-label">${this.escapeHtml(t('app.controlCenter.providers', 'Providers'))}</div>
                             </div>
                             <div class="cc-stat-tile">
                                 <div class="cc-stat-value">${subscriptions}</div>
-                                <div class="cc-stat-label">Subscriptions</div>
+                                <div class="cc-stat-label">${this.escapeHtml(t('app.controlCenter.subscriptions', 'Subscriptions'))}</div>
                             </div>
                             <div class="cc-stat-tile">
                                 <div class="cc-stat-value">${agents}</div>
-                                <div class="cc-stat-label">Agents</div>
+                                <div class="cc-stat-label">${this.escapeHtml(t('app.controlCenter.agents', 'Agents'))}</div>
                             </div>
                             <div class="cc-stat-tile">
-                                <div class="cc-stat-value">${restrictions.agent_execution ? 'On' : 'Off'}</div>
-                                <div class="cc-stat-label">Execution</div>
+                                <div class="cc-stat-value">${this.escapeHtml(restrictions.agent_execution ? t('app.controlCenter.on', 'On') : t('app.controlCenter.off', 'Off'))}</div>
+                                <div class="cc-stat-label">${this.escapeHtml(t('app.controlCenter.execution', 'Execution'))}</div>
                             </div>
                         </div>
                     </div>
@@ -1274,35 +1294,35 @@ class Router {
                 const subscriptionsDetail = Array.isArray(data.subscriptions_detail) ? data.subscriptions_detail : [];
                 const agentsDetail = Array.isArray(data.agents_detail) ? data.agents_detail : [];
                 details.innerHTML = `
-                    ${this._renderControlCenterEntitySection('Configured Providers', providersDetail, (provider) => `
+                    ${this._renderControlCenterEntitySection(t('app.controlCenter.configuredProviders', 'Configured Providers'), providersDetail, (provider) => `
                         <div class="detail-row">
                             <span class="detail-label">${this.escapeHtml(provider.display_name || provider.name || provider.id || 'provider')}</span>
                             <div class="detail-value">
-                                <div class="cc-row-main">${this.escapeHtml(provider.id || '')} · ${this.escapeHtml((provider.auth_types || []).join(', ') || 'unknown auth')}</div>
+                                <div class="cc-row-main">${this.escapeHtml(provider.id || '')} · ${this.escapeHtml((provider.auth_types || []).join(', ') || t('app.controlCenter.unknownAuth', 'unknown auth'))}</div>
                                 <div class="cc-row-actions">
-                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-provider" data-provider-id="${this.escapeHtml(provider.id || '')}" data-provider-name="${this.escapeHtml(provider.display_name || provider.id || 'provider')}">Delete</button>
+                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-provider" data-provider-id="${this.escapeHtml(provider.id || '')}" data-provider-name="${this.escapeHtml(provider.display_name || provider.id || 'provider')}">${this.escapeHtml(t('common.delete', 'Delete'))}</button>
                                 </div>
                             </div>
                         </div>
                     `)}
-                    ${this._renderControlCenterEntitySection('Configured Subscriptions', subscriptionsDetail, (subscription) => `
+                    ${this._renderControlCenterEntitySection(t('app.controlCenter.configuredSubscriptions', 'Configured Subscriptions'), subscriptionsDetail, (subscription) => `
                         <div class="detail-row">
                             <span class="detail-label">${this.escapeHtml(subscription.name || 'subscription')}</span>
                             <div class="detail-value">
-                                <div class="cc-row-main">${this.escapeHtml(subscription.provider_id || 'unknown provider')} · ${this.escapeHtml(subscription.access_type || 'unknown access')} · ${this.escapeHtml(subscription.validation_status || subscription.state || 'unknown')}</div>
+                                <div class="cc-row-main">${this.escapeHtml(subscription.provider_id || t('app.controlCenter.unknownProvider', 'unknown provider'))} · ${this.escapeHtml(subscription.access_type || t('app.controlCenter.unknownAccess', 'unknown access'))} · ${this.escapeHtml(subscription.validation_status || subscription.state || t('common.unknown', 'Unknown'))}</div>
                                 <div class="cc-row-actions">
-                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-subscription" data-subscription-id="${this.escapeHtml(subscription.id || '')}" data-subscription-name="${this.escapeHtml(subscription.name || 'subscription')}">Delete</button>
+                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-subscription" data-subscription-id="${this.escapeHtml(subscription.id || '')}" data-subscription-name="${this.escapeHtml(subscription.name || 'subscription')}">${this.escapeHtml(t('common.delete', 'Delete'))}</button>
                                 </div>
                             </div>
                         </div>
                     `)}
-                    ${this._renderControlCenterEntitySection('Configured Agents', agentsDetail, (agent) => `
+                    ${this._renderControlCenterEntitySection(t('app.controlCenter.configuredAgents', 'Configured Agents'), agentsDetail, (agent) => `
                         <div class="detail-row">
                             <span class="detail-label">${this.escapeHtml(agent.name || 'agent')}</span>
                             <div class="detail-value">
-                                <div class="cc-row-main">${this.escapeHtml(agent.role || 'unknown role')} · ${this.escapeHtml(agent.preferred_provider_id || 'unknown provider')} · ${this.escapeHtml(agent.state || 'unknown state')}${agent.model ? ` · ${this.escapeHtml(this._redactControlCenterValue(agent.model))}` : ''}</div>
+                                <div class="cc-row-main">${this.escapeHtml(agent.role || t('app.controlCenter.unknownRole', 'unknown role'))} · ${this.escapeHtml(agent.preferred_provider_id || t('app.controlCenter.unknownProvider', 'unknown provider'))} · ${this.escapeHtml(agent.state || t('app.controlCenter.unknownState', 'unknown state'))}${agent.model ? ` · ${this.escapeHtml(this._redactControlCenterValue(agent.model))}` : ''}</div>
                                 <div class="cc-row-actions">
-                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-agent" data-agent-id="${this.escapeHtml(agent.id || '')}" data-agent-name="${this.escapeHtml(agent.name || 'agent')}">Delete</button>
+                                    <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete-agent" data-agent-id="${this.escapeHtml(agent.id || '')}" data-agent-name="${this.escapeHtml(agent.name || 'agent')}">${this.escapeHtml(t('common.delete', 'Delete'))}</button>
                                 </div>
                             </div>
                         </div>
@@ -1313,7 +1333,7 @@ class Router {
             if (summary) {
                 summary.innerHTML = `
                     <i class="fas fa-exclamation-circle" aria-hidden="true"></i>
-                    <p>${this.escapeHtml(error.message || 'Failed to load Control Center status')}</p>
+                    <p>${this.escapeHtml(error.message || t('app.controlCenter.failedLoadStatus', 'Failed to load Control Center status'))}</p>
                 `;
             }
             if (details) {
@@ -1328,7 +1348,7 @@ class Router {
             <div class="cc-entity-card">
                 <div class="cc-entity-header">
                     <h4>${this.escapeHtml(title)}</h4>
-                    <span class="cc-entity-count">${safeItems.length} item${safeItems.length === 1 ? '' : 's'}</span>
+                    <span class="cc-entity-count">${this.escapeHtml(safeItems.length === 1 ? t('app.controlCenter.oneItem', '1 item') : t('app.controlCenter.items', '{n} items', { n: safeItems.length }))}</span>
                 </div>
                 <div>
                     ${safeItems.length ? `
@@ -1338,7 +1358,7 @@ class Router {
                     ` : `
                     <div class="empty-state" style="padding:var(--sp-md);">
                         <i class="fas fa-inbox" aria-hidden="true"></i>
-                        <p>No entries yet.</p>
+                        <p>${this.escapeHtml(t('app.controlCenter.noEntriesYet', 'No entries yet.'))}</p>
                     </div>
                     `}
                 </div>
@@ -1374,14 +1394,14 @@ class Router {
         if (!agentId) return;
         const confirmed = ConfirmDialog
             ? await ConfirmDialog.confirm(`Remove Control Center agent '${agentName || agentId}'?`, {
-                title: 'Delete Agent',
-                confirmText: 'Delete Agent',
+                title: t('app.controlCenter.deleteAgentTitle', 'Delete Agent'),
+                confirmText: t('app.controlCenter.deleteAgentTitle', 'Delete Agent'),
                 type: 'danger',
             })
             : confirm(`Remove Control Center agent '${agentName || agentId}'?`);
         if (!confirmed) return;
         await AppState.api.deleteControlCenterAgent(agentId);
-        Toasts?.success(`Removed agent '${agentName || agentId}'`);
+        Toasts?.success(t('app.controlCenter.removedAgent', "Removed agent '{name}'", { name: agentName || agentId }));
         await Promise.allSettled([
             this._loadControlCenterStatus(),
             AppState.agentsView?.loadAgents?.(),
@@ -1393,14 +1413,14 @@ class Router {
         if (!subscriptionId) return;
         const confirmed = ConfirmDialog
             ? await ConfirmDialog.confirm(`Delete subscription '${subscriptionName || subscriptionId}' and dependent agents?`, {
-                title: 'Delete Subscription',
-                confirmText: 'Delete Subscription',
+                title: t('app.controlCenter.deleteSubscriptionTitle', 'Delete Subscription'),
+                confirmText: t('app.controlCenter.deleteSubscriptionTitle', 'Delete Subscription'),
                 type: 'danger',
             })
             : confirm(`Delete subscription '${subscriptionName || subscriptionId}' and dependent agents?`);
         if (!confirmed) return;
         await AppState.api.deleteControlCenterSubscription(subscriptionId);
-        Toasts?.success(`Removed subscription '${subscriptionName || subscriptionId}'`);
+        Toasts?.success(t('app.controlCenter.removedSubscription', "Removed subscription '{name}'", { name: subscriptionName || subscriptionId }));
         await Promise.allSettled([
             this._loadControlCenterStatus(),
             AppState.agentsView?.loadAgents?.(),
@@ -1412,14 +1432,14 @@ class Router {
         if (!providerId) return;
         const confirmed = ConfirmDialog
             ? await ConfirmDialog.confirm(`Delete provider '${providerName || providerId}' and all dependent subscriptions and agents?`, {
-                title: 'Delete Provider',
-                confirmText: 'Delete Provider',
+                title: t('app.controlCenter.deleteProviderTitle', 'Delete Provider'),
+                confirmText: t('app.controlCenter.deleteProviderTitle', 'Delete Provider'),
                 type: 'danger',
             })
             : confirm(`Delete provider '${providerName || providerId}' and all dependent subscriptions and agents?`);
         if (!confirmed) return;
         await AppState.api.deleteControlCenterProvider(providerId);
-        Toasts?.success(`Removed provider '${providerName || providerId}'`);
+        Toasts?.success(t('app.controlCenter.removedProvider', "Removed provider '{name}'", { name: providerName || providerId }));
         await Promise.allSettled([
             this._loadControlCenterStatus(),
             AppState.agentsView?.loadAgents?.(),
@@ -1430,15 +1450,15 @@ class Router {
     async _resetControlCenter() {
         const confirmed = ConfirmDialog
             ? await ConfirmDialog.confirm('Reset the entire Control Center, including providers, subscriptions, agents and stored credentials?', {
-                title: 'Reset Control Center',
-                confirmText: 'Reset Control Center',
+                title: t('settings.controlCenter.reset', 'Reset Control Center'),
+                confirmText: t('settings.controlCenter.reset', 'Reset Control Center'),
                 type: 'danger',
             })
             : confirm('Reset the entire Control Center, including providers, subscriptions, agents and stored credentials?');
         if (!confirmed) return;
         await AppState.api.resetControlCenter();
         this._renderControlCenterOAuthSession(null);
-        Toasts?.success('Control Center has been reset');
+        Toasts?.success(t('app.controlCenter.resetDone', 'Control Center has been reset'));
         await Promise.allSettled([
             this._loadControlCenterStatus(),
             AppState.agentsView?.loadAgents?.(),
@@ -1464,17 +1484,19 @@ class Router {
         try {
             if (submitButton) {
                 submitButton.disabled = true;
-                submitButton.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i> <span>Applying...</span>';
+                submitButton.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> <span>${this.escapeHtml(t('app.controlCenter.applying', 'Applying...'))}</span>`;
             }
             const response = await AppState.api.setupControlCenter(payload);
             const errors = response.data?.errors || [];
             const warnings = response.data?.warnings || [];
             if (response.success) {
-                const msg = warnings.length ? `Control Center configured (warning: ${warnings[0]})` : 'Control Center configured';
+                const msg = warnings.length
+                    ? t('app.controlCenter.configuredWarning', 'Control Center configured (warning: {warning})', { warning: warnings[0] })
+                    : t('app.controlCenter.configured', 'Control Center configured');
                 Toasts?.success(msg);
                 document.getElementById('cc-api-key').value = '';
             } else {
-                Toasts?.error(errors[0] || response.message || 'Control Center setup failed');
+                Toasts?.error(errors[0] || response.message || t('app.controlCenter.setupFailed', 'Control Center setup failed'));
             }
             await Promise.allSettled([
                 this._loadControlCenterStatus(),
@@ -1482,11 +1504,11 @@ class Router {
                 AppState.rolesView?.loadRoles?.(),
             ]);
         } catch (error) {
-            Toasts?.error(error.message || 'Control Center setup failed');
+            Toasts?.error(error.message || t('app.controlCenter.setupFailed', 'Control Center setup failed'));
         } finally {
             if (submitButton) {
                 submitButton.disabled = false;
-                submitButton.innerHTML = '<i class="fas fa-play"></i> <span>Apply Setup</span>';
+                submitButton.innerHTML = `<i class="fas fa-play"></i> <span>${this.escapeHtml(t('settings.controlCenter.applySetup', 'Apply Setup'))}</span>`;
             }
         }
     }
@@ -1511,7 +1533,7 @@ class Router {
 
     _loadSettingsFromStorage() {
         try {
-            const raw = localStorage.getItem('cc-settings');
+            const raw = window.SafeStorage?.get('cc-settings');
             return raw ? JSON.parse(raw) : {};
         } catch { return {}; }
     }
@@ -1544,9 +1566,9 @@ class Router {
             settings.defaultProject = defaultProjectSelect.value || '';
         }
         try {
-            localStorage.setItem('cc-settings', JSON.stringify(settings));
+            window.SafeStorage?.set('cc-settings', JSON.stringify(settings));
             this._applyRuntimeSettings(settings);
-            Toasts?.success('Settings saved', { duration: 1500 });
+            Toasts?.success(t('settings.settingsSaved', 'Settings saved successfully'), { duration: 1500 });
         } catch { /* ignore */ }
     }
 
@@ -1558,7 +1580,7 @@ class Router {
         const activeProjectId = AppState.projectsView?.activeProjectId || '';
         const desiredProjectId = selectedProjectId || activeProjectId || '';
         const options = [
-            '<option value="">None</option>',
+            `<option value="">${this.escapeHtml(t('common.none', 'None'))}</option>`,
             ...projects.map((project) => `
                 <option value="${this.escapeHtml(project.id)}">${this.escapeHtml(project.name)}</option>
             `),
@@ -1568,20 +1590,41 @@ class Router {
     }
 
     _applyRuntimeSettings(settings = {}) {
-        if (settings.theme) {
-            document.documentElement.setAttribute('data-theme', settings.theme);
-        }
+        const requestedTheme = settings.theme || 'dark';
+        const prefersLight = window.matchMedia?.('(prefers-color-scheme: light)').matches;
+        const effectiveTheme = requestedTheme === 'auto'
+            ? (prefersLight ? 'light' : 'dark')
+            : requestedTheme;
+
+        document.documentElement.setAttribute('data-theme', effectiveTheme);
+        document.documentElement.setAttribute('data-theme-mode', requestedTheme);
         if (settings.compact !== undefined) {
             document.body.classList.toggle('compact-mode', Boolean(settings.compact));
         }
         document.body.classList.toggle('sidebar-collapsed', Boolean(settings.sidebarCollapsed));
         document.body.classList.toggle('animations-disabled', settings.animations === false);
 
+        if (this._themeMediaQuery && this._themeChangeHandler) {
+            this._themeMediaQuery.removeEventListener?.('change', this._themeChangeHandler);
+            this._themeMediaQuery.removeListener?.(this._themeChangeHandler);
+            this._themeMediaQuery = null;
+            this._themeChangeHandler = null;
+        }
+
+        if (requestedTheme === 'auto' && window.matchMedia) {
+            this._themeMediaQuery = window.matchMedia('(prefers-color-scheme: light)');
+            this._themeChangeHandler = (event) => {
+                document.documentElement.setAttribute('data-theme', event.matches ? 'light' : 'dark');
+            };
+            this._themeMediaQuery.addEventListener?.('change', this._themeChangeHandler);
+            this._themeMediaQuery.addListener?.(this._themeChangeHandler);
+        }
+
         const apiBaseUrl = settings.apiUrl || '/api';
         const parsedTimeout = Number.isFinite(settings.apiTimeout)
             ? settings.apiTimeout
             : parseInt(settings.apiTimeout, 10);
-        localStorage.setItem('api-base-url', apiBaseUrl);
+        window.SafeStorage?.set('api-base-url', apiBaseUrl);
         if (window.AppState?.api) {
             AppState.api.setBaseUrl(apiBaseUrl);
             AppState.api.setTimeout(parsedTimeout);
@@ -1590,6 +1633,11 @@ class Router {
         if (settings.notifications && typeof Notification !== 'undefined' && Notification.permission === 'default') {
             Notification.requestPermission().catch(() => {});
         }
+
+        AppState.dashboardView?.startAutoRefresh?.();
+        AppState.projectsView?.startAutoRefresh?.();
+        AppState.agentsView?.startAutoRefresh?.();
+        AppState.rolesView?.startAutoRefresh?.();
     }
 
     async loadAgents() {
@@ -1695,7 +1743,7 @@ class UIHandlers {
                 if (window.I18n) {
                     const result = I18n.setLocale(btn.dataset.lang);
                     if (result) {
-                        Toasts?.success(`Language changed to ${btn.dataset.lang.toUpperCase()}`);
+                        Toasts?.success(`Language: ${btn.dataset.lang.toUpperCase()}`);
                     }
                 }
             });
@@ -1937,14 +1985,14 @@ class UIHandlers {
     }
 
     formatTime(date) {
-        if (!date) return 'Unknown';
+        if (!date) return t('common.unknown', 'Unknown');
         const d = new Date(date);
         const now = new Date();
         const diff = now - d;
         
-        if (diff < 60000) return 'Just now';
-        if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-        if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+        if (diff < 60000) return t('common.justNow', 'Just now');
+        if (diff < 3600000) return t('common.minutesAgo', '{n}m ago', { n: Math.floor(diff / 60000) });
+        if (diff < 86400000) return t('common.hoursAgo', '{n}h ago', { n: Math.floor(diff / 3600000) });
         return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     }
 
@@ -2060,15 +2108,15 @@ class ConnectionManager {
         
         if (connected) {
             dot.classList.remove('disconnected');
-            text.textContent = 'Connected';
+            text.textContent = window.I18n ? I18n.t('common.connected') : 'Connected';
             if (!wasConnected) {
-                Toasts.success('Connected to server');
+                Toasts.success(window.I18n ? I18n.t('common.connected') : 'Connected');
             }
         } else {
             dot.classList.add('disconnected');
-            text.textContent = 'Disconnected';
+            text.textContent = window.I18n ? I18n.t('common.disconnected') : 'Disconnected';
             if (wasConnected) {
-                Toasts.error('Disconnected from server. Retrying...');
+                Toasts.error(t('connection.retrying', 'Disconnected from server. Retrying...'));
             }
         }
     }
@@ -2110,13 +2158,13 @@ function initApp() {
 
     let savedSettings = {};
     try {
-        savedSettings = JSON.parse(localStorage.getItem('cc-settings') || '{}');
+        savedSettings = JSON.parse(window.SafeStorage?.get('cc-settings') || '{}');
     } catch {
         savedSettings = {};
     }
 
     // Initialize API client
-    const apiBaseUrl = savedSettings.apiUrl || localStorage.getItem('api-base-url') || '/api';
+    const apiBaseUrl = savedSettings.apiUrl || window.SafeStorage?.get('api-base-url') || '/api';
     AppState.api = new APIClient(apiBaseUrl);
     AppState.api.setTimeout(savedSettings.apiTimeout);
     AppState.sse = new SSEManager('');
@@ -2159,9 +2207,6 @@ function initApp() {
     // Start auto-refresh for projects
     AppState.projectsView.startAutoRefresh();
 
-    // Initialize UpdatesManager
-    window.updatesManager = new UpdatesManager();
-
     // Load app version from API
     AppState.api.fetch('/health').then(data => {
         const version = data?.version || data?.data?.version || null;
@@ -2174,6 +2219,7 @@ function initApp() {
     window.Toasts = Toasts;
     window.Loading = Loading;
     window.ConfirmDialog = ConfirmDialog;
+    document.dispatchEvent(new CustomEvent('app:ready'));
 }
 
 function setupRealtimeUpdates() {

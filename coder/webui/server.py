@@ -411,11 +411,11 @@ def create_app() -> Flask:
         Returns:
         {
             "api_version": "1.0.0",
-            "app_version": "2.6.0",
+            "app_version": "2.7.0-alpha",
             "deprecated": false,
             "sunset_date": null,
             "latest_api_version": "1.0.0",
-            "latest_app_version": "2.6.0",
+            "latest_app_version": "2.7.0-alpha",
             "changelog_url": "/api/changelog"
         }
         """

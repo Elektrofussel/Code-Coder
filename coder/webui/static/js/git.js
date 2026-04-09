@@ -239,9 +239,9 @@ class GitManager {
         if (changesList) changesList.innerHTML = html;
         if (stagedList) stagedList.innerHTML = html;
         if (commitsList) commitsList.innerHTML = html;
-        if (branchName) branchName.textContent = isNoProject ? 'No workspace' : (isNotRepo ? 'Not a repo' : '-');
+        if (branchName) branchName.textContent = isNoProject ? t('git.noWorkspaceSelected', 'No workspace') : (isNotRepo ? t('git.gitRequired', 'Git repository required') : '-');
         if (branchSelect) {
-            branchSelect.innerHTML = `<option>${isNoProject ? 'Select a workspace first' : 'Git repository required'}</option>`;
+            branchSelect.innerHTML = `<option>${isNoProject ? t('git.selectWorkspaceFirst', 'Select a workspace first') : t('git.gitRequired', 'Git repository required')}</option>`;
             branchSelect.disabled = true;
         }
         if (ahead) ahead.textContent = '0';
@@ -287,8 +287,8 @@ class GitManager {
             return;
         }
 
-        workspaceName.textContent = 'No workspace selected';
-        workspacePath.textContent = 'Select or clone a project to use Git.';
+        workspaceName.textContent = t('git.noWorkspaceSelected', 'No workspace selected');
+        workspacePath.textContent = t('git.selectProjectHint', 'Select or clone a project to use Git.');
     }
 
     /**
@@ -340,7 +340,7 @@ class GitManager {
             changesList.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-check-circle"></i>
-                    <p>No unstaged changes</p>
+                    <p>${t('git.noUnstagedChanges', 'No unstaged changes')}</p>
                 </div>
             `;
             return;
@@ -408,8 +408,8 @@ class GitManager {
             stagedList.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-inbox"></i>
-                    <p>No staged changes</p>
-                    <small>Stage files to prepare for commit</small>
+                    <p>${t('git.noStagedChanges', 'No staged changes')}</p>
+                    <small>${t('git.stageHint', 'Stage files to prepare for commit')}</small>
                 </div>
             `;
             return;
@@ -458,7 +458,7 @@ class GitManager {
             commitsList.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-history"></i>
-                    <p>No commits yet</p>
+                    <p>${t('git.noCommitsYet', 'No commits yet')}</p>
                 </div>
             `;
             if (loadMoreBtn) loadMoreBtn.disabled = true;
@@ -512,10 +512,10 @@ class GitManager {
     async stageFile(path) {
         try {
             await AppState.api.stageFiles([path]);
-            Notifications.success(`Staged ${path}`);
+            Notifications.success(t('git.stagedFile', 'Staged {path}', { path }));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to stage ${path}`);
+            Notifications.error(t('git.failedStage', 'Failed to stage {path}', { path }));
         }
     }
 
@@ -525,10 +525,10 @@ class GitManager {
     async stageAll() {
         try {
             await AppState.api.stageFiles([]);
-            Notifications.success('All changes staged');
+            Notifications.success(t('git.allStaged', 'All changes staged'));
             this.refresh();
         } catch (error) {
-            Notifications.error('Failed to stage changes');
+            Notifications.error(t('git.failedStageChanges', 'Failed to stage changes'));
         }
     }
 
@@ -538,10 +538,10 @@ class GitManager {
     async unstageFile(path) {
         try {
             await AppState.api.unstageFiles([path]);
-            Notifications.success(`Unstaged ${path}`);
+            Notifications.success(t('git.unstagedFile', 'Unstaged {path}', { path }));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to unstage ${path}`);
+            Notifications.error(t('git.failedUnstage', 'Failed to unstage {path}', { path }));
         }
     }
 
@@ -551,10 +551,10 @@ class GitManager {
     async unstageAll() {
         try {
             await AppState.api.unstageFiles([]);
-            Notifications.success('All changes unstaged');
+            Notifications.success(t('git.allUnstaged', 'All changes unstaged'));
             this.refresh();
         } catch (error) {
-            Notifications.error('Failed to unstage changes');
+            Notifications.error(t('git.failedUnstageChanges', 'Failed to unstage changes'));
         }
     }
 
@@ -564,10 +564,10 @@ class GitManager {
     async switchBranch(branchName) {
         try {
             await AppState.api.switchBranch(branchName);
-            Notifications.success(`Switched to branch ${branchName}`);
+            Notifications.success(t('git.switchedBranch', 'Switched to branch {name}', { name: branchName }));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to switch branch: ${error.message}`);
+            Notifications.error(t('git.failedSwitchBranch', 'Failed to switch branch: {error}', { error: error.message }));
         }
     }
 
@@ -582,7 +582,7 @@ class GitManager {
         if (!diffPanel || !diffContent) return;
 
         diffPanel.classList.add('active');
-        if (diffTitle) diffTitle.textContent = `Diff: ${path}`;
+        if (diffTitle) diffTitle.textContent = `${t('git.diff', 'Diff')}: ${path}`;
         
         diffContent.innerHTML = '<div class="loading-state"><i class="fas fa-circle-notch fa-spin"></i></div>';
 
@@ -593,7 +593,7 @@ class GitManager {
             diffContent.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-exclamation-circle"></i>
-                    <p>Failed to load diff</p>
+                    <p>${t('git.failedDiff', 'Failed to load diff')}</p>
                 </div>
             `;
         }
@@ -607,7 +607,7 @@ class GitManager {
             container.innerHTML = `
                 <div class="empty-state">
                     <i class="fas fa-file-alt"></i>
-                    <p>No changes</p>
+                    <p>${t('git.noChanges', 'No changes')}</p>
                 </div>
             `;
             return;
@@ -665,7 +665,7 @@ class GitManager {
         const message = messageInput?.value?.trim();
 
         if (!message) {
-            Notifications.warning('Please enter a commit message');
+            Notifications.warning(t('git.enterCommitMessage', 'Please enter a commit message'));
             return;
         }
 
@@ -673,10 +673,10 @@ class GitManager {
 
         try {
             const result = await AppState.api.commit(message);
-            Notifications.success('Changes committed successfully');
+            Notifications.success(t('git.commitSuccess', 'Changes committed successfully'));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to commit: ${error.message}`);
+            Notifications.error(t('git.failedCommit', 'Failed to commit: {error}', { error: error.message }));
         }
     }
 
@@ -716,7 +716,7 @@ class GitManager {
         const checkout = checkoutCheck?.checked || false;
 
         if (!name) {
-            Notifications.warning('Please enter a branch name');
+            Notifications.warning(t('git.enterBranchName', 'Please enter a branch name'));
             return;
         }
 
@@ -724,10 +724,10 @@ class GitManager {
 
         try {
             await AppState.api.createBranch(name, null, checkout);
-            Notifications.success(`Branch '${name}' created${checkout ? ' and checked out' : ''}`);
+            Notifications.success(checkout ? t('git.branchCreatedCheckedOut', "Branch '{name}' created and checked out", { name }) : t('git.branchCreated', "Branch '{name}' created", { name }));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to create branch: ${error.message}`);
+            Notifications.error(t('git.failedCreateBranch', 'Failed to create branch: {error}', { error: error.message }));
         }
     }
 
@@ -737,10 +737,10 @@ class GitManager {
     async push() {
         try {
             await AppState.api.push();
-            Notifications.success('Pushed successfully');
+            Notifications.success(t('git.pushSuccess', 'Pushed successfully'));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to push: ${error.message}`);
+            Notifications.error(t('git.failedPush', 'Failed to push: {error}', { error: error.message }));
         }
     }
 
@@ -750,10 +750,10 @@ class GitManager {
     async pull() {
         try {
             await AppState.api.pull();
-            Notifications.success('Pulled successfully');
+            Notifications.success(t('git.pullSuccess', 'Pulled successfully'));
             this.refresh();
         } catch (error) {
-            Notifications.error(`Failed to pull: ${error.message}`);
+            Notifications.error(t('git.failedPull', 'Failed to pull: {error}', { error: error.message }));
         }
     }
 
@@ -777,7 +777,7 @@ class GitManager {
 
             if (loadMoreBtn) {
                 loadMoreBtn.disabled = false;
-                loadMoreBtn.innerHTML = 'Load More';
+                loadMoreBtn.innerHTML = t('git.loadMore', 'Load More');
                 
                 if (newCommits.length === 0) {
                     loadMoreBtn.style.display = 'none';
@@ -786,9 +786,9 @@ class GitManager {
         } catch (error) {
             if (loadMoreBtn) {
                 loadMoreBtn.disabled = false;
-                loadMoreBtn.innerHTML = 'Load More';
+                loadMoreBtn.innerHTML = t('git.loadMore', 'Load More');
             }
-            Notifications.error('Failed to load more commits');
+            Notifications.error(t('git.failedLoadMore', 'Failed to load more commits'));
         }
     }
 
