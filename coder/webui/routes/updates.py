@@ -509,8 +509,37 @@ def _delete_stash(stash_ref: str) -> dict[str, Any]:
     return {"success": False, "error": stderr or stdout}
 
 
+def _get_unmerged_files() -> list[str]:
+    """Get list of files with unmerged paths (merge conflicts)."""
+    rc, stdout, _ = _run_command(
+        ["git", "diff", "--cached", "--name-only", "--diff-filter=U"],
+        cwd=REPO_PATH,
+        timeout=30,
+    )
+    if rc == 0 and stdout.strip():
+        return [f.strip() for f in stdout.strip().split("\n") if f.strip()]
+    return []
+
+
 def _apply_stash(stash_ref: str, delete_after: bool = False) -> dict[str, Any]:
     """Apply a stash to the working directory."""
+    # Check for unmerged paths first - these would cause "could not write index" error
+    unmerged_files = _get_unmerged_files()
+    if unmerged_files:
+        # Reset unmerged files to resolve the conflict state
+        for file_path in unmerged_files:
+            _run_command(
+                ["git", "reset", "HEAD", "--", file_path],
+                cwd=REPO_PATH,
+                timeout=30,
+            )
+        # Also discard any local changes in these files
+        _run_command(
+            ["git", "checkout", "--"] + unmerged_files,
+            cwd=REPO_PATH,
+            timeout=30,
+        )
+    
     rc, stdout, stderr = _run_command(
         ["git", "stash", "apply", stash_ref],
         cwd=REPO_PATH,
