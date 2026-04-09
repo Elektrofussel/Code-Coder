@@ -649,8 +649,12 @@ class DashboardView {
                     this.appendLogLine(data.data);
                 } else if (data.type === 'empty') {
                     this.renderLogs([]);
+                    this.logsSSE?.close();
+                    this.logsSSE = null;
                 } else if (data.type === 'error') {
                     Notifications.error(data.message || 'Failed to stream logs');
+                    this.logsSSE?.close();
+                    this.logsSSE = null;
                 }
             } catch (error) {
                 console.error('Failed to parse log message:', error);

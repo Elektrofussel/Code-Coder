@@ -462,26 +462,40 @@ def stream_chat() -> Response:
         
         # Yield user message confirmation
         yield f"data: {json.dumps({'type': 'user_message', 'message': {'id': user_msg.id, 'role': 'user', 'content': message}})}\n\n"
-        
-        # Generate and stream response
-        response_chunks = []
+
+        response_queue: queue.Queue[tuple[str, str | None]] = queue.Queue()
         session._is_generating = True
-        
+
+        def worker() -> None:
+            try:
+                chunks = list(_get_boss_response(project_id, message, session))
+                response_queue.put(("complete", "".join(chunks)))
+            except Exception as exc:
+                response_queue.put(("error", str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+        yield f"data: {json.dumps({'type': 'started'})}\n\n"
+
         try:
-            for chunk in _get_boss_response(project_id, message, session):
-                response_chunks.append(chunk)
-                yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
-            
-            # Save complete response
-            full_response = "".join(response_chunks)
-            assistant_msg = session.add_message("assistant", full_response)
-            _save_chat_message(project_id, "assistant", full_response)
-            
-            # Yield completion with full message
-            yield f"data: {json.dumps({'type': 'complete', 'message': {'id': assistant_msg.id, 'role': 'assistant', 'content': full_response}})}\n\n"
-            
-        except Exception as e:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(e)})}\n\n"
+            while True:
+                try:
+                    event_type, payload = response_queue.get(timeout=1.0)
+                except queue.Empty:
+                    yield f"data: {json.dumps({'type': 'heartbeat'})}\n\n"
+                    continue
+
+                if event_type == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'message': payload or 'Unknown error'})}\n\n"
+                    break
+
+                full_response = payload or ""
+                for chunk in full_response.splitlines(keepends=True):
+                    yield f"data: {json.dumps({'type': 'chunk', 'content': chunk})}\n\n"
+
+                assistant_msg = session.add_message("assistant", full_response)
+                _save_chat_message(project_id, "assistant", full_response)
+                yield f"data: {json.dumps({'type': 'complete', 'message': {'id': assistant_msg.id, 'role': 'assistant', 'content': full_response}})}\n\n"
+                break
         finally:
             session._is_generating = False
             yield "data: [DONE]\n\n"
