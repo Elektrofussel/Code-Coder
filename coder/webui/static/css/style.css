@@ -2198,6 +2198,49 @@ body.compact-mode .form-group {
     line-height: 1.45;
 }
 
+.cc-oauth-structured {
+    display: grid;
+    gap: var(--sp-sm);
+}
+
+.cc-oauth-card {
+    padding: 0.9rem 1rem;
+    border-radius: var(--r-lg);
+    border: 1px solid var(--border);
+    background: var(--bg-tertiary);
+}
+
+.cc-oauth-card strong {
+    display: block;
+    margin-bottom: 0.35rem;
+}
+
+.cc-oauth-link {
+    word-break: break-all;
+}
+
+.cc-oauth-code {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    background: rgba(59,130,246,0.12);
+    border: 1px solid rgba(59,130,246,0.18);
+    border-radius: var(--r-md);
+    padding: 0.35rem 0.55rem;
+}
+
+.cc-oauth-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-sm);
+}
+
+.cc-oauth-output.is-secondary {
+    min-height: 96px;
+    max-height: 180px;
+    opacity: 0.78;
+}
+
 .cc-oauth-output {
     min-height: 180px;
     max-height: 320px;

@@ -1076,6 +1076,8 @@ class Router {
         const authTypes = provider?.auth_types || [];
         const supportsOAuth = authTypes.includes('oauth') || authTypes.includes('device_auth');
         const supportsApiKey = authTypes.includes('api_key');
+        const ui = this._ccOauthUiState || {};
+        const supportsManualInput = provider?.id === 'anthropic' || provider?.id === 'gemini' || Boolean(ui.input_required);
 
         if (apiKeyInput) {
             apiKeyInput.disabled = !supportsApiKey;
@@ -1085,15 +1087,22 @@ class Router {
         }
         if (startButton) startButton.disabled = !supportsOAuth;
         if (verifyButton) verifyButton.disabled = !supportsOAuth || !this._ccOauthSessionId;
-        if (sendButton) sendButton.disabled = !supportsOAuth || !this._ccOauthSessionId;
-        if (oauthInput) oauthInput.disabled = !supportsOAuth || !this._ccOauthSessionId;
+        if (sendButton) sendButton.disabled = !supportsOAuth || !this._ccOauthSessionId || !supportsManualInput;
+        if (oauthInput) {
+            oauthInput.disabled = !supportsOAuth || !this._ccOauthSessionId || !supportsManualInput;
+            oauthInput.placeholder = supportsManualInput
+                ? (ui.input_placeholder || (provider?.id === 'anthropic' ? '/login' : provider?.id === 'gemini' ? 'Type 1 / 2 / 3 or paste code' : ''))
+                : t('app.controlCenter.noManualInputNeeded', 'No manual terminal input required for this provider');
+        }
         if (hint) {
             if (!supportsOAuth) {
                 hint.textContent = t('app.controlCenter.noOauthDeviceAuth', 'This provider does not use OAuth/device auth.');
             } else if (!this._ccOauthSessionId) {
                 hint.textContent = provider?.id === 'anthropic'
                     ? t('app.controlCenter.claudeLoginHint', 'Start the session, then send /login once Claude is ready.')
-                    : t('app.controlCenter.startOauthHint', 'Start the session to begin device/OAuth login.');
+                    : provider?.id === 'gemini'
+                        ? t('app.controlCenter.geminiLoginHint', 'Start the session, complete the Gemini/Google login flow if a browser opens, then click Verify Login.')
+                        : t('app.controlCenter.startOauthHint', 'Start the session to begin device/OAuth login.');
             }
         }
     }
@@ -1101,11 +1110,38 @@ class Router {
     _renderControlCenterOAuthSession(session) {
         const output = document.getElementById('cc-oauth-output');
         const hint = document.getElementById('cc-oauth-hint');
+        const structured = document.getElementById('cc-oauth-structured');
+        const providerId = session?.provider_id || this._selectedControlCenterProvider()?.id || null;
         this._ccOauthSessionId = session?.id || null;
         this._ccOauthVerified = Boolean(session?.verified);
         this._ccOauthProviderId = session?.provider_id || null;
+        this._ccOauthUiState = session?.ui || null;
+        if (structured) {
+            structured.innerHTML = this._renderControlCenterOAuthUi(session?.ui, providerId);
+            structured.querySelectorAll('[data-cc-oauth-choice]').forEach(button => {
+                button.addEventListener('click', async () => {
+                    const value = button.dataset.ccOauthChoice;
+                    if (!value) return;
+                    const input = document.getElementById('cc-oauth-input');
+                    if (input) input.value = value;
+                    await this._sendControlCenterOAuthInput();
+                });
+            });
+        }
         if (output) {
-            output.textContent = session?.output || '';
+            if (session?.output) {
+                output.textContent = session.output;
+                output.classList.toggle('is-secondary', Boolean(session?.ui && (session.ui.browser_url || (session.ui.choices || []).length)));
+            } else if (providerId === 'gemini' && session?.running) {
+                output.textContent = t(
+                    'app.controlCenter.geminiOutputSuppressed',
+                    'Gemini uses an interactive terminal UI that is not rendered in this WebUI panel. Keep the session running, complete login if Gemini opens a browser flow, then click Verify Login.'
+                );
+                output.classList.add('is-secondary');
+            } else {
+                output.textContent = '';
+                output.classList.remove('is-secondary');
+            }
             output.scrollTop = output.scrollHeight;
         }
         if (hint) {
@@ -1115,6 +1151,67 @@ class Router {
                 : t('settings.controlCenter.noOauthSession', 'No OAuth session started.');
         }
         this._updateControlCenterProviderUI();
+    }
+
+    _renderControlCenterOAuthUi(ui, providerId) {
+        if (!ui) return '';
+
+        const cards = [];
+        if (ui.prompt) {
+            cards.push(`
+                <div class="cc-oauth-card">
+                    <strong>${this.escapeHtml(t('app.controlCenter.oauthPrompt', 'Current step'))}</strong>
+                    <div>${this.escapeHtml(ui.prompt)}</div>
+                </div>
+            `);
+        }
+        if (ui.browser_url) {
+            cards.push(`
+                <div class="cc-oauth-card">
+                    <strong>${this.escapeHtml(t('app.controlCenter.browserUrl', 'Browser URL'))}</strong>
+                    <a class="cc-oauth-link" href="${this.escapeHtml(ui.browser_url)}" target="_blank" rel="noopener noreferrer">${this.escapeHtml(ui.browser_url)}</a>
+                </div>
+            `);
+        }
+        if (ui.user_code) {
+            cards.push(`
+                <div class="cc-oauth-card">
+                    <strong>${this.escapeHtml(t('app.controlCenter.oneTimeCode', 'One-time code'))}</strong>
+                    <span class="cc-oauth-code">${this.escapeHtml(ui.user_code)}</span>
+                </div>
+            `);
+        }
+        if (Array.isArray(ui.choices) && ui.choices.length) {
+            cards.push(`
+                <div class="cc-oauth-card">
+                    <strong>${this.escapeHtml(t('app.controlCenter.availableChoices', 'Available choices'))}</strong>
+                    <div class="cc-oauth-choices">
+                        ${ui.choices.map(choice => `
+                            <button class="btn btn-secondary btn-sm" type="button" data-cc-oauth-choice="${this.escapeHtml(choice.value)}">
+                                ${this.escapeHtml(choice.value)}. ${this.escapeHtml(choice.label)}
+                            </button>
+                        `).join('')}
+                    </div>
+                </div>
+            `);
+        }
+        if (Array.isArray(ui.instructions) && ui.instructions.length) {
+            cards.push(`
+                <div class="cc-oauth-card">
+                    <strong>${this.escapeHtml(t('app.controlCenter.loginInstructions', 'Instructions'))}</strong>
+                    ${ui.instructions.map(text => `<div>${this.escapeHtml(text)}</div>`).join('')}
+                </div>
+            `);
+        }
+        if (!cards.length && providerId === 'gemini') {
+            cards.push(`
+                <div class="cc-oauth-card">
+                    <strong>${this.escapeHtml(t('app.controlCenter.loginInstructions', 'Instructions'))}</strong>
+                    <div>${this.escapeHtml(t('app.controlCenter.geminiOutputSuppressed', 'Gemini uses an interactive terminal UI that is not rendered in this WebUI panel. Keep the session running, complete login if Gemini opens a browser flow, then click Verify Login.'))}</div>
+                </div>
+            `);
+        }
+        return cards.join('');
     }
 
     async _pollControlCenterOAuthSession() {

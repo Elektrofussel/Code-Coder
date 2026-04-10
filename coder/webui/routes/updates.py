@@ -862,14 +862,18 @@ def _get_agent_install_method(agent_name: str) -> dict[str, Any]:
     if cmd.startswith("pip") or agent_name == "kimi":
         return {
             "method": "pip",
-            "command": f"pip install -U {agent_name}",
-            "package": agent_name,
+            "command": "python3 -m pip install -U --break-system-packages kimi-cli",
+            "package": "kimi-cli",
         }
     elif cmd.startswith("npm") or agent_name in ("codex", "gemini"):
+        package = {
+            "codex": "@openai/codex",
+            "gemini": "@google/gemini-cli",
+        }.get(agent_name, agent_name)
         return {
             "method": "npm",
-            "command": f"npm install -g {agent_name}",
-            "package": agent_name,
+            "command": f"npm install -g {package}",
+            "package": package,
         }
     elif agent_name == "claude":
         return {
@@ -1579,6 +1583,8 @@ def check_agent_updates() -> Any:
                 "display_name": getattr(AGENT_CATALOG[name], 'name', name),
                 "installed": version_info["installed"],
                 "version": version_info["version"],
+                "latest": version_info.get("latest"),
+                "update_available": bool(version_info.get("update_available")),
                 "configured": is_configured,
                 "install_method": install_info["method"],
                 "install_command": install_info.get("command"),
@@ -1646,7 +1652,8 @@ def _install_agent_generator(agent_name: str) -> Generator[str, None, None]:
     
     # Build command
     if install_info["method"] == "pip":
-        cmd = ["pip", "install", "-U", install_info["package"]]
+        py_cmd = next((p for p in ("python3.13", "python3.12", "python3") if shutil.which(p)), None) or "python3"
+        cmd = [py_cmd, "-m", "pip", "install", "-U", "--break-system-packages", install_info["package"]]
     elif install_info["method"] == "npm":
         cmd = ["npm", "install", "-g", install_info["package"]]
     else:
@@ -1684,7 +1691,11 @@ def _install_agent_generator(agent_name: str) -> Generator[str, None, None]:
             yield emit("success", f"{agent_name} installed successfully!",
                       percent=100, version=version_info.get("version"))
         else:
-            yield emit("error", f"Installation failed with code {process.returncode}")
+            tail = " | ".join(output_lines[-5:]) if output_lines else ""
+            message = f"Installation failed with code {process.returncode}"
+            if tail:
+                message = f"{message}: {tail}"
+            yield emit("error", message, returncode=process.returncode)
             
     except Exception as e:
         yield emit("error", f"Installation failed: {str(e)}")

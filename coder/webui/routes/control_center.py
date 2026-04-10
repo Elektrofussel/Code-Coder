@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import pty
+import re
 import select
 import shlex
 import signal
+import shutil
 import subprocess
 import threading
 import time
@@ -48,6 +50,199 @@ _oauth_sessions: dict[str, dict[str, Any]] = {}
 _oauth_sessions_lock = threading.Lock()
 _OAUTH_SESSION_TTL_SECONDS = 1800
 _OAUTH_MAX_INPUT_BYTES = 1024
+_URL_RE = re.compile(r"https?://[^\s<>'\"\\]+")
+_MENU_OPTION_RE = re.compile(r"^\s*(?:[>❯●*]+\s*)?(\d+)\.\s+(.+?)\s*$")
+_CODE_RE = re.compile(r"\b[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+\b")
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1B(?:"
+    r"\[[0-?]*[ -/]*[@-~]|"
+    r"\][^\x07\x1B]*(?:\x07|\x1B\\)|"
+    r"[@-Z\\-_]"
+    r")"
+)
+
+
+class _TerminalScreen:
+    """Minimal VT screen model for OAuth CLIs with full-screen TUIs."""
+
+    def __init__(self, rows: int = 80, cols: int = 220) -> None:
+        self.rows = rows
+        self.cols = cols
+        self.main = [list(" " * cols) for _ in range(rows)]
+        self.alt = [list(" " * cols) for _ in range(rows)]
+        self.use_alt = False
+        self.row = 0
+        self.col = 0
+        self.saved: tuple[int, int] = (0, 0)
+        self._state = "normal"
+        self._csi = ""
+        self._osc = ""
+
+    @property
+    def buffer(self) -> list[list[str]]:
+        return self.alt if self.use_alt else self.main
+
+    def reset(self) -> None:
+        self.main = [list(" " * self.cols) for _ in range(self.rows)]
+        self.alt = [list(" " * self.cols) for _ in range(self.rows)]
+        self.use_alt = False
+        self.row = 0
+        self.col = 0
+        self.saved = (0, 0)
+        self._state = "normal"
+        self._csi = ""
+        self._osc = ""
+
+    def feed(self, text: str) -> None:
+        for ch in text:
+            self._feed_char(ch)
+
+    def _feed_char(self, ch: str) -> None:
+        if self._state == "normal":
+            if ch == "\x1b":
+                self._state = "esc"
+                return
+            if ch == "\n":
+                self.row = min(self.rows - 1, self.row + 1)
+                return
+            if ch == "\r":
+                self.col = 0
+                return
+            if ch == "\b":
+                self.col = max(0, self.col - 1)
+                return
+            if ch == "\t":
+                self.col = min(self.cols - 1, ((self.col // 8) + 1) * 8)
+                return
+            if ord(ch) < 32:
+                return
+            self._put(ch)
+            return
+
+        if self._state == "esc":
+            if ch == "[":
+                self._state = "csi"
+                self._csi = ""
+                return
+            if ch == "]":
+                self._state = "osc"
+                self._osc = ""
+                return
+            if ch == "7":
+                self.saved = (self.row, self.col)
+            elif ch == "8":
+                self.row, self.col = self.saved
+            elif ch == "c":
+                self.reset()
+            self._state = "normal"
+            return
+
+        if self._state == "osc":
+            if ch == "\x07":
+                self._state = "normal"
+                self._osc = ""
+                return
+            if ch == "\x1b":
+                self._state = "osc_esc"
+                return
+            self._osc += ch
+            return
+
+        if self._state == "osc_esc":
+            self._state = "normal"
+            self._osc = ""
+            return
+
+        if self._state == "csi":
+            self._csi += ch
+            if "@" <= ch <= "~":
+                self._apply_csi(self._csi)
+                self._csi = ""
+                self._state = "normal"
+
+    def _put(self, ch: str) -> None:
+        if 0 <= self.row < self.rows and 0 <= self.col < self.cols:
+            self.buffer[self.row][self.col] = ch
+        self.col += 1
+        if self.col >= self.cols:
+            self.col = 0
+            self.row = min(self.rows - 1, self.row + 1)
+
+    def _clear_line(self, mode: int) -> None:
+        if mode == 0:
+            start, end = self.col, self.cols
+        elif mode == 1:
+            start, end = 0, self.col + 1
+        else:
+            start, end = 0, self.cols
+        for idx in range(max(0, start), min(self.cols, end)):
+            self.buffer[self.row][idx] = " "
+
+    def _clear_screen(self, mode: int) -> None:
+        if mode == 2:
+            for row in range(self.rows):
+                for col in range(self.cols):
+                    self.buffer[row][col] = " "
+            self.row = 0
+            self.col = 0
+            return
+        if mode == 0:
+            self._clear_line(0)
+            for row in range(self.row + 1, self.rows):
+                for col in range(self.cols):
+                    self.buffer[row][col] = " "
+        elif mode == 1:
+            self._clear_line(1)
+            for row in range(0, self.row):
+                for col in range(self.cols):
+                    self.buffer[row][col] = " "
+
+    def _apply_csi(self, seq: str) -> None:
+        final = seq[-1]
+        raw = seq[:-1]
+        private = raw.startswith("?")
+        if private:
+            raw = raw[1:]
+        if raw and not re.fullmatch(r"[0-9;]*", raw):
+            return
+        params = [int(part) if part else 0 for part in raw.split(";")] if raw else [0]
+
+        if final in ("H", "f"):
+            row = (params[0] if len(params) > 0 and params[0] else 1) - 1
+            col = (params[1] if len(params) > 1 and params[1] else 1) - 1
+            self.row = min(max(row, 0), self.rows - 1)
+            self.col = min(max(col, 0), self.cols - 1)
+        elif final == "A":
+            self.row = max(0, self.row - (params[0] or 1))
+        elif final == "B":
+            self.row = min(self.rows - 1, self.row + (params[0] or 1))
+        elif final == "C":
+            self.col = min(self.cols - 1, self.col + (params[0] or 1))
+        elif final == "D":
+            self.col = max(0, self.col - (params[0] or 1))
+        elif final == "J":
+            self._clear_screen(params[0] if params else 0)
+        elif final == "K":
+            self._clear_line(params[0] if params else 0)
+        elif final == "m":
+            return
+        elif final == "s":
+            self.saved = (self.row, self.col)
+        elif final == "u":
+            self.row, self.col = self.saved
+        elif final == "h" and private and params and params[0] == 1049:
+            self.use_alt = True
+            self._clear_screen(2)
+        elif final == "l" and private and params and params[0] == 1049:
+            self.use_alt = False
+            self.row = 0
+            self.col = 0
+
+    def render(self) -> str:
+        lines = ["".join(row).rstrip() for row in self.buffer]
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines)
 
 
 def _serialize_catalog_providers() -> list[dict[str, Any]]:
@@ -64,6 +259,135 @@ def _serialize_catalog_providers() -> list[dict[str, Any]]:
     return providers
 
 
+def _sanitize_oauth_output(text: str) -> str:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _ANSI_ESCAPE_RE.sub("", text)
+    return "".join(ch for ch in text if ch in ("\n", "\t") or ord(ch) >= 32)
+
+
+def _rebuild_wrapped_urls(lines: list[str]) -> list[str]:
+    rebuilt: list[str] = []
+    current_url = ""
+    for line in lines:
+        stripped = line.strip()
+        if current_url:
+            if stripped and " " not in stripped and not stripped.startswith(("Enter ", "Paste ", "Authorization ", "Verification ", "Browser ")):
+                current_url += stripped
+                continue
+            rebuilt.append(current_url)
+            current_url = ""
+        if stripped.startswith("http://") or stripped.startswith("https://"):
+            current_url = stripped
+        else:
+            rebuilt.append(line)
+    if current_url:
+        rebuilt.append(current_url)
+    return rebuilt
+
+
+def _extract_oauth_ui_state(provider_id: str, output: str, raw_output: str = "") -> dict[str, Any]:
+    source_text = raw_output or output
+    lines = _rebuild_wrapped_urls([line.rstrip() for line in source_text.splitlines()])
+    nonempty_lines = [line.strip() for line in lines if line.strip()]
+    lower_text = source_text.lower()
+
+    urls: list[str] = []
+    for match in _URL_RE.finditer("\n".join(lines)):
+        url = match.group(0).rstrip(").,")
+        if url not in urls:
+            urls.append(url)
+
+    choices: list[dict[str, str]] = []
+    seen_choice_values: set[str] = set()
+    in_choice_block = False
+    for line in lines[-80:]:
+        lowered_line = line.lower()
+        if any(marker in lowered_line for marker in (
+            "how would you like to authenticate",
+            "do you trust the files in this folder",
+            "select login method",
+            "enter to confirm",
+            "use enter to select",
+        )):
+            in_choice_block = True
+        match = _MENU_OPTION_RE.match(line)
+        if not match or not in_choice_block:
+            continue
+        value, label = match.groups()
+        label = " ".join(label.split())
+        if value in seen_choice_values or not label:
+            continue
+        seen_choice_values.add(value)
+        choices.append({"value": value, "label": label})
+
+    prompt = ""
+    input_required = False
+    input_label = ""
+    input_placeholder = ""
+    code = ""
+    instructions: list[str] = []
+
+    def add_instruction(text: str) -> None:
+        if text and text not in instructions:
+            instructions.append(text)
+
+    if provider_id == "anthropic":
+        add_instruction("Choose the theme and login method inside the wizard.")
+        add_instruction("Open the displayed Claude URL in your browser.")
+        add_instruction("Paste the returned code here only if Claude asks for it.")
+        if "paste code here if prompted" in lower_text:
+            prompt = "Paste the returned Claude code if prompted."
+            input_required = True
+            input_label = "Claude code"
+            input_placeholder = "Paste code here"
+    elif provider_id == "openai":
+        add_instruction("Choose the device-auth login option if Codex asks.")
+        add_instruction("Open the displayed device URL in your browser and enter the one-time code there.")
+        prompt = "Complete the browser login and then click Verify Login."
+    elif provider_id == "kimi":
+        add_instruction("Open the displayed Kimi verification URL in your browser.")
+        add_instruction("Wait until Kimi confirms authorization, then click Verify Login.")
+        prompt = "Kimi waits for browser authorization automatically."
+    elif provider_id == "gemini":
+        add_instruction("Choose the trust/authentication options in the wizard below.")
+        add_instruction("Open the displayed Google URL in your browser.")
+        add_instruction("Paste the authorization code here when Gemini asks for it.")
+        if "enter the authorization code" in lower_text:
+            prompt = "Paste the Google authorization code that Gemini asks for."
+            input_required = True
+            input_label = "Authorization code"
+            input_placeholder = "Paste authorization code"
+        elif "how would you like to authenticate" in lower_text:
+            prompt = "Choose an authentication method."
+        elif "do you trust the files in this folder" in lower_text:
+            prompt = "Choose the trust level for this folder."
+        else:
+            choices = []
+
+    if not code:
+        code_matches = _CODE_RE.findall(source_text)
+        if code_matches:
+            code = code_matches[-1]
+
+    if not prompt and choices:
+        prompt = "Choose one of the available options."
+    if not prompt and urls:
+        prompt = "Open the detected browser URL and complete the login flow."
+
+    return {
+        "provider_id": provider_id,
+        "prompt": prompt,
+        "browser_url": urls[-1] if urls else "",
+        "browser_urls": urls,
+        "user_code": code,
+        "choices": choices,
+        "input_required": input_required,
+        "input_label": input_label,
+        "input_placeholder": input_placeholder,
+        "instructions": instructions,
+    }
+
+
 def _cleanup_oauth_sessions() -> None:
     cutoff = time.time() - _OAUTH_SESSION_TTL_SECONDS
     expired_sessions: list[dict[str, Any]] = []
@@ -78,6 +402,11 @@ def _cleanup_oauth_sessions() -> None:
 
 
 def _terminate_oauth_process(session: dict[str, Any]) -> None:
+    if session.get("transport") == "tmux":
+        session_name = session.get("tmux_session")
+        if session_name and shutil.which("tmux"):
+            subprocess.run(["tmux", "kill-session", "-t", str(session_name)], check=False)
+        return
     process = session.get("process")
     if process and process.poll() is None:
         try:
@@ -105,9 +434,18 @@ def _build_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
 
     runner_user = _default_claude_runner_user() if provider_id in ("kimi", "gemini") else None
     login_args = list(commands["login_args"])
+    command_env = {}
     if runner_user:
-        command = ["sudo", "-u", runner_user, cli_path, *login_args]
-        command_display = f"sudo -u {runner_user} {shlex.join([cli_path, *login_args])}"
+        env_args = [f"{key}={value}" for key, value in command_env.items()]
+        command = ["sudo", "-u", runner_user]
+        if env_args:
+            command.extend(["env", *env_args])
+        command.extend([cli_path, *login_args])
+        display_command = [cli_path, *login_args]
+        if env_args:
+            command_display = f"sudo -u {runner_user} env {' '.join(env_args)} {shlex.join(display_command)}"
+        else:
+            command_display = f"sudo -u {runner_user} {shlex.join(display_command)}"
     else:
         command = [cli_path, *login_args]
         command_display = shlex.join(command)
@@ -118,6 +456,64 @@ def _build_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
         "command": command,
         "command_display": command_display,
         "runner_user": runner_user,
+        "env": command_env,
+    }, None
+
+
+def _oauth_uses_tmux(provider_id: str) -> bool:
+    return False
+
+
+def _tmux_shell_command(session_plan: dict[str, Any]) -> str:
+    command = list(session_plan["command"])
+    return shlex.join(command)
+
+
+def _tmux_session_alive(session_name: str) -> bool:
+    if not shutil.which("tmux"):
+        return False
+    result = subprocess.run(
+        ["tmux", "has-session", "-t", session_name],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def _capture_tmux_output(session_name: str, lines: int = 240) -> str:
+    if not _tmux_session_alive(session_name):
+        return ""
+    result = subprocess.run(
+        ["tmux", "capture-pane", "-a", "-p", "-S", f"-{lines}", "-t", session_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return _sanitize_oauth_output(result.stdout or result.stderr or "")
+
+
+def _start_tmux_oauth_session(session_id: str, session_plan: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    if not shutil.which("tmux"):
+        return None, "tmux not found"
+    session_name = f"cc-oauth-{session_plan['provider_id']}-{session_id[:8]}"
+    tmux_cmd = _tmux_shell_command(session_plan)
+    result = subprocess.run(
+        ["tmux", "new-session", "-d", "-s", session_name, tmux_cmd],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None, (result.stderr or result.stdout or "failed to start tmux session").strip()
+    time.sleep(0.35)
+    return {
+        "transport": "tmux",
+        "tmux_session": session_name,
+        "output": _capture_tmux_output(session_name),
+        "running": _tmux_session_alive(session_name),
+        "process": None,
+        "master_fd": None,
     }, None
 
 
@@ -170,12 +566,23 @@ def _drain_oauth_output(session_id: str, master_fd: int) -> bool:
         if not chunk:
             return drained_any
         drained_any = True
-        text = chunk.decode("utf-8", errors="replace")
+        decoded = chunk.decode("utf-8", errors="replace")
         with _oauth_sessions_lock:
             live = _oauth_sessions.get(session_id)
             if not live:
                 return drained_any
-            live["output"] = (live.get("output", "") + text)[-50000:]
+            raw_text = _sanitize_oauth_output(decoded)
+            if raw_text:
+                live["raw_output"] = (live.get("raw_output", "") + raw_text)[-120000:]
+            screen = live.get("screen")
+            if screen is not None:
+                screen.feed(decoded)
+                rendered = screen.render()
+                live["output"] = rendered[-50000:]
+            else:
+                if not raw_text:
+                    continue
+                live["output"] = (live.get("output", "") + raw_text)[-50000:]
             live["updated_at"] = time.time()
 
 
@@ -196,6 +603,8 @@ def _start_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
         "returncode": None,
         "verified": False,
         "output": "",
+        "raw_output": "",
+        "screen": None,
         "_pending": True,
     }
     with _oauth_sessions_lock:
@@ -209,52 +618,81 @@ def _start_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
             _oauth_sessions.pop(session_id, None)
         return None, error
 
-    master_fd, slave_fd = pty.openpty()
-    try:
-        process = subprocess.Popen(
-            session_plan["command"],
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            close_fds=True,
-            start_new_session=True,
-        )
-    except Exception as exc:
-        os.close(master_fd)
+    process = None
+    master_fd = None
+    transport = "pty"
+    tmux_session = None
+    initial_output = ""
+    if _oauth_uses_tmux(provider_id):
+        tmux_data, error = _start_tmux_oauth_session(session_id, session_plan)
+        if error:
+            with _oauth_sessions_lock:
+                _oauth_sessions.pop(session_id, None)
+            return None, error
+        transport = "tmux"
+        tmux_session = tmux_data["tmux_session"]
+        initial_output = tmux_data.get("output", "")
+    else:
+        master_fd, slave_fd = pty.openpty()
+        try:
+            process = subprocess.Popen(
+                session_plan["command"],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            os.close(master_fd)
+            os.close(slave_fd)
+            with _oauth_sessions_lock:
+                _oauth_sessions.pop(session_id, None)
+            return None, str(exc)
         os.close(slave_fd)
-        with _oauth_sessions_lock:
-            _oauth_sessions.pop(session_id, None)
-        return None, str(exc)
-    os.close(slave_fd)
-    os.set_blocking(master_fd, False)
+        os.set_blocking(master_fd, False)
 
     with _oauth_sessions_lock:
         live = _oauth_sessions.get(session_id)
         if not live:
-            _terminate_oauth_process({"process": process, "master_fd": master_fd})
+            _terminate_oauth_process({"process": process, "master_fd": master_fd, "transport": transport, "tmux_session": tmux_session})
             return None, "OAuth session startup aborted"
         live.update({
             "hint": session_plan["hint"],
             "command_display": session_plan["command_display"],
             "runner_user": session_plan["runner_user"],
+            "transport": transport,
+            "tmux_session": tmux_session,
             "process": process,
             "master_fd": master_fd,
+            "output": initial_output,
+            "raw_output": initial_output,
+            "screen": _TerminalScreen() if transport == "pty" and provider_id in ("anthropic", "gemini") else None,
             "updated_at": time.time(),
             "_pending": False,
         })
         session = dict(live)
 
-    reader = threading.Thread(target=_oauth_reader, args=(session_id,), daemon=True)
-    reader.start()
-    with _oauth_sessions_lock:
-        live = _oauth_sessions.get(session_id)
-        if live:
-            live["reader"] = reader
-            session = dict(live)
+    if transport == "pty":
+        reader = threading.Thread(target=_oauth_reader, args=(session_id,), daemon=True)
+        reader.start()
+        with _oauth_sessions_lock:
+            live = _oauth_sessions.get(session_id)
+            if live:
+                live["reader"] = reader
+                session = dict(live)
     return session, None
 
 
 def _serialize_oauth_session(session: dict[str, Any]) -> dict[str, Any]:
+    if session.get("transport") == "tmux":
+        session_name = str(session.get("tmux_session") or "")
+        if session_name:
+            session["output"] = _capture_tmux_output(session_name)
+            session["running"] = _tmux_session_alive(session_name)
+    output = session.get("output", "")
+    raw_output = session.get("raw_output", "")
+    ui = _extract_oauth_ui_state(str(session.get("provider_id") or ""), output, raw_output)
     return {
         "id": session["id"],
         "provider_id": session["provider_id"],
@@ -264,7 +702,8 @@ def _serialize_oauth_session(session: dict[str, Any]) -> dict[str, Any]:
         "running": bool(session.get("running")),
         "returncode": session.get("returncode"),
         "verified": bool(session.get("verified")),
-        "output": session.get("output", ""),
+        "output": output,
+        "ui": ui,
         "created_at": session.get("created_at"),
         "updated_at": session.get("updated_at"),
     }
@@ -284,6 +723,22 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
             return False, "OAuth session not found"
         if not session.get("running"):
             return False, "OAuth session is no longer running"
+        if session.get("transport") == "tmux":
+            session_name = session.get("tmux_session")
+            if not session_name or not _tmux_session_alive(str(session_name)):
+                return False, "OAuth session is no longer running"
+            try:
+                payload = text.rstrip("\n")
+                if payload:
+                    subprocess.run(["tmux", "send-keys", "-t", str(session_name), payload], check=False)
+                subprocess.run(["tmux", "send-keys", "-t", str(session_name), "Enter"], check=False)
+                live = _oauth_sessions.get(session_id)
+                if live:
+                    live["output"] = _capture_tmux_output(str(session_name))
+                    live["updated_at"] = time.time()
+                return True, None
+            except Exception as exc:
+                return False, str(exc)
         master_fd = session["master_fd"]
     try:
         os.write(master_fd, text.encode("utf-8"))

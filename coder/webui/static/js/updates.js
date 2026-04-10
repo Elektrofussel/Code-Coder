@@ -9,6 +9,7 @@ class UpdatesManager {
         this.agentStatus = null;
         this.webuiStatus = null;
         this.isInstalling = false;
+        this.installModalMode = 'codeCoder';
         this.sseConnection = null;
     }
 
@@ -71,6 +72,10 @@ class UpdatesManager {
 
         // Confirm install
         document.getElementById('install-modal-confirm')?.addEventListener('click', () => {
+            if (this.installModalMode === 'agent') {
+                this.hideInstallModal();
+                return;
+            }
             this.installUpdate();
         });
     }
@@ -399,6 +404,12 @@ class UpdatesManager {
             const statusText = agent.installed 
                 ? `${t('updates.agents.installed', 'Installed')} (${agent.version || 'unknown version'})` 
                 : t('updates.agents.notInstalled', 'Not installed');
+            const actionLabel = !agent.installed
+                ? t('updates.agents.install', 'Install')
+                : agent.update_available
+                    ? t('updates.agents.update', 'Update')
+                    : t('updates.agents.reinstall', 'Reinstall');
+            const actionIcon = !agent.installed ? 'download' : (agent.update_available ? 'sync-alt' : 'rotate-right');
 
             return `
                 <div class="agent-update-item ${statusClass}">
@@ -411,19 +422,11 @@ class UpdatesManager {
                         </span>
                     </div>
                     <div class="agent-update-actions">
-                        ${!agent.installed ? `
-                            <button class="btn btn-sm btn-primary" 
-                                    onclick="UpdatesManager.installAgent('${agent.name}')">
-                                <i class="fas fa-download"></i>
-                                ${t('updates.agents.install', 'Install')}
-                            </button>
-                        ` : `
-                            <button class="btn btn-sm btn-secondary" 
-                                    onclick="UpdatesManager.installAgent('${agent.name}')">
-                                <i class="fas fa-sync-alt"></i>
-                                ${t('updates.agents.update', 'Update')}
-                            </button>
-                        `}
+                        <button class="btn btn-sm ${!agent.installed ? 'btn-primary' : 'btn-secondary'}"
+                                onclick="UpdatesManager.installAgent('${agent.name}')">
+                            <i class="fas fa-${actionIcon}"></i>
+                            ${actionLabel}
+                        </button>
                     </div>
                 </div>
             `;
@@ -534,6 +537,7 @@ class UpdatesManager {
     showInstallConfirmModal() {
         const modal = document.getElementById('install-modal');
         const content = document.getElementById('install-modal-content');
+        this.installModalMode = 'codeCoder';
         
         if (!modal || !content) return;
 
@@ -580,6 +584,7 @@ class UpdatesManager {
         if (modal) {
             modal.classList.remove('active');
         }
+        this.installModalMode = 'codeCoder';
         
         // Close SSE connection if active
         if (this.sseConnection) {
@@ -824,6 +829,87 @@ class UpdatesManager {
         }
     }
 
+    showAgentInstallModal(agentName, actionLabel) {
+        const modal = document.getElementById('install-modal');
+        const title = document.getElementById('install-modal-title');
+        const content = document.getElementById('install-modal-content');
+        const confirmBtn = document.getElementById('install-modal-confirm');
+        const cancelBtn = document.getElementById('install-modal-cancel');
+
+        if (!modal || !content || !confirmBtn || !cancelBtn) return;
+        this.installModalMode = 'agent';
+
+        if (title) {
+            title.innerHTML = `<i class="fas fa-download" aria-hidden="true"></i> ${this.escapeHtml(t('updates.agents.modalTitle', 'Agent Install'))}: ${this.escapeHtml(agentName)}`;
+        }
+
+        content.innerHTML = `
+            <div class="install-progress">
+                <div class="progress-header">
+                    <i class="fas fa-circle-notch fa-spin"></i>
+                    <span>${this.escapeHtml(t('updates.agents.progressTitle', '{action} {agent}...', { action: actionLabel, agent: agentName }))}</span>
+                </div>
+                <div class="progress-bar">
+                    <div class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div class="progress-percent">0%</div>
+                <div class="install-output"></div>
+            </div>
+        `;
+
+        cancelBtn.disabled = false;
+        confirmBtn.disabled = true;
+        confirmBtn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> ${this.escapeHtml(t('updates.agents.running', 'Running...'))}`;
+        modal.classList.add('active');
+    }
+
+    handleAgentInstallEvent(event, agentName) {
+        const outputContainer = document.querySelector('.install-output');
+        const progressFill = document.querySelector('.progress-fill');
+        const progressPercent = document.querySelector('.progress-percent');
+        const progressHeader = document.querySelector('.progress-header');
+        const confirmBtn = document.getElementById('install-modal-confirm');
+
+        if (event.percent !== undefined && progressFill && progressPercent) {
+            progressFill.style.width = event.percent + '%';
+            progressPercent.textContent = event.percent + '%';
+        }
+
+        if (event.message && outputContainer) {
+            const line = document.createElement('div');
+            line.className = `output-line ${event.type || 'output'}`;
+            line.textContent = event.message;
+            outputContainer.appendChild(line);
+            outputContainer.scrollTop = outputContainer.scrollHeight;
+        }
+
+        if (event.type === 'success') {
+            if (progressFill && progressPercent) {
+                progressFill.style.width = '100%';
+                progressPercent.textContent = '100%';
+            }
+            if (progressHeader) {
+                progressHeader.innerHTML = `<i class="fas fa-check-circle"></i><span>${this.escapeHtml(t('updates.agents.completed', '{agent} completed', { agent: agentName }))}</span>`;
+            }
+            if (confirmBtn) {
+                confirmBtn.disabled = false;
+                confirmBtn.innerHTML = `<i class="fas fa-check"></i> ${this.escapeHtml(t('common.close', 'Close'))}`;
+            }
+        } else if (event.type === 'error') {
+            if (progressHeader) {
+                progressHeader.innerHTML = `<i class="fas fa-times-circle"></i><span>${this.escapeHtml(t('updates.agents.failedTitle', '{agent} failed', { agent: agentName }))}</span>`;
+            }
+            this.showInstallError(event.message || t('updates.agents.failedInstall', 'Failed to install {agent}: {error}', {
+                agent: agentName,
+                error: t('common.unknown', 'Unknown'),
+            }));
+            if (confirmBtn) {
+                confirmBtn.disabled = false;
+                confirmBtn.innerHTML = `<i class="fas fa-times"></i> ${this.escapeHtml(t('common.close', 'Close'))}`;
+            }
+        }
+    }
+
     async applyStash(ref) {
         try {
             // Use applyUpdateStash for update stashes (works on code-coder repo)
@@ -892,6 +978,13 @@ class UpdatesManager {
     static async installAgent(agentName) {
         const manager = window.updatesManager;
         if (!manager) return;
+        const agent = manager.agentStatus?.agents?.find?.(entry => entry.name === agentName) || null;
+        const actionLabel = !agent?.installed
+            ? t('updates.agents.install', 'Install')
+            : agent?.update_available
+                ? t('updates.agents.update', 'Update')
+                : t('updates.agents.reinstall', 'Reinstall');
+        const actionIcon = !agent?.installed ? 'download' : (agent?.update_available ? 'sync-alt' : 'rotate-right');
 
         // Find the button and show loading state
         const buttons = document.querySelectorAll(`button[onclick*="installAgent('${agentName}')"]`);
@@ -899,6 +992,7 @@ class UpdatesManager {
             btn.disabled = true;
             btn.innerHTML = '<i class="fas fa-circle-notch fa-spin"></i>';
         });
+        manager.showAgentInstallModal(agentName, actionLabel);
 
         try {
             const response = await fetch(AppState.api.buildUrl('/updates/agents/install'), {
@@ -907,23 +1001,28 @@ class UpdatesManager {
                 body: JSON.stringify({ agent: agentName }),
             });
             await manager.processInstallStreamResponse(response, `Failed to install ${agentName}`, (event) => {
+                manager.handleAgentInstallEvent(event, agentName);
                 if (event.type === 'success') {
-                    Notifications.success(`${agentName} installed successfully!`);
+                    Notifications.success(t('updates.agents.installedSuccess', '{agent} installed successfully!', { agent: agentName }));
                     manager.checkAgentUpdates();
-                } else if (event.type === 'error') {
-                    Notifications.error(`Failed to install ${agentName}: ${event.message}`);
                     buttons.forEach(btn => {
                         btn.disabled = false;
-                        btn.innerHTML = '<i class="fas fa-download"></i> Install';
+                    });
+                } else if (event.type === 'error') {
+                    Notifications.error(t('updates.agents.failedInstall', 'Failed to install {agent}: {error}', { agent: agentName, error: event.message }));
+                    buttons.forEach(btn => {
+                        btn.disabled = false;
+                        btn.innerHTML = `<i class="fas fa-${actionIcon}"></i> ${actionLabel}`;
                     });
                 }
             });
         } catch (error) {
             console.error('Agent install failed:', error);
-            Notifications.error(`Failed to install ${agentName}: ${error.message}`);
+            manager.handleAgentInstallEvent({ type: 'error', message: error.message }, agentName);
+            Notifications.error(t('updates.agents.failedInstall', 'Failed to install {agent}: {error}', { agent: agentName, error: error.message }));
             buttons.forEach(btn => {
                 btn.disabled = false;
-                btn.innerHTML = '<i class="fas fa-download"></i> Install';
+                btn.innerHTML = `<i class="fas fa-${actionIcon}"></i> ${actionLabel}`;
             });
         }
     }
