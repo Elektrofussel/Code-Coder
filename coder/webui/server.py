@@ -652,12 +652,19 @@ def sse_stream(generator: Generator[str, None, None]) -> Response:
         # Final done event
         yield "data: [DONE]\n\n"
 
+    # Add CORS headers for SSE (required for cross-origin requests)
+    cors_headers = {}
+    if request.headers.get('Origin'):
+        cors_headers['Access-Control-Allow-Origin'] = request.headers['Origin']
+        cors_headers['Access-Control-Allow-Credentials'] = 'true'
+    
     return Response(
         event_stream(),
         mimetype="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
+            **cors_headers,
         },
     )
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.7.1 - Bugfix Release
+
+### Kritische Bugfixes
+- **WebUI:** CORS-Header für SSE (Server-Sent Events) hinzugefügt - behebt "network error" bei Agent-Installation
+- **WebUI:** Kritische Import-Fixes nach Control Center Überarbeitung
+- **Installer:** Privilegien-Eskalation bei Kimi-Installation behoben
+
+### Dokumentation
+- **Neu:** Vollständige WebUI API-Referenz (`docs/reference/WEBUI_API.md`)
+- **Neu:** WebUI Deployment Guide (`docs/manuals/WEBUI_DEPLOYMENT.md`)
+- **Aktualisiert:** AGENTS.md mit allen API-Endpunkten
+
+### Bereinigung
+- Entfernung veralteter temporärer Markdown-Dateien (BUGS*.md, BUGFIX*.md, etc.)
+
 ## v2.7.0-alpha - Alpha Release (Further Improvements Implementation)
 
 ### 1. Browser-E2E deutlich ausgebaut
