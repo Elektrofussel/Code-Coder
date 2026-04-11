@@ -62,12 +62,53 @@ ssh -i /home/claude/.ssh/lxc_lab2_209 root@192.168.2.209 "systemctl restart code
 
 ## API Endpunkte
 
+### System
 | Endpoint | Lab1 URL | Lab2 URL |
 |----------|----------|----------|
 | Health | http://192.168.2.203:8080/api/health | http://192.168.2.209:8080/api/health |
+| Version | http://192.168.2.203:8080/api/version | http://192.168.2.209:8080/api/version |
 | Dashboard | http://192.168.2.203:8080/api/dashboard | http://192.168.2.209:8080/api/dashboard |
-| Projects | http://192.168.2.203:8080/api/projects | http://192.168.2.209:8080/api/projects |
-| Agents | http://192.168.2.203:8080/api/agents | http://192.168.2.209:8080/api/agents |
+| System Info | http://192.168.2.203:8080/api/system/info | http://192.168.2.209:8080/api/system/info |
+| Logs (SSE) | http://192.168.2.203:8080/api/system/logs | http://192.168.2.209:8080/api/system/logs |
+
+### Projects
+| Endpoint | Lab1 URL | Lab2 URL |
+|----------|----------|----------|
+| List | http://192.168.2.203:8080/api/projects | http://192.168.2.209:8080/api/projects |
+| Active | http://192.168.2.203:8080/api/projects/active | http://192.168.2.209:8080/api/projects/active |
+
+### Agents
+| Endpoint | Lab1 URL | Lab2 URL |
+|----------|----------|----------|
+| List | http://192.168.2.203:8080/api/agents | http://192.168.2.209:8080/api/agents |
+| Catalog | http://192.168.2.203:8080/api/agents/catalog | http://192.168.2.209:8080/api/agents/catalog |
+| Status | http://192.168.2.203:8080/api/agents/status | http://192.168.2.209:8080/api/agents/status |
+
+### Orchestrator
+| Endpoint | Lab1 URL | Lab2 URL |
+|----------|----------|----------|
+| Status | http://192.168.2.203:8080/api/orchestrator/status | http://192.168.2.209:8080/api/orchestrator/status |
+
+### Boss Chat
+| Endpoint | Lab1 URL | Lab2 URL |
+|----------|----------|----------|
+| Chat | http://192.168.2.203:8080/api/boss-chat | http://192.168.2.209:8080/api/boss-chat |
+| Stream | http://192.168.2.203:8080/api/boss-chat/stream | http://192.168.2.209:8080/api/boss-chat/stream |
+
+### Updates
+| Endpoint | Lab1 URL | Lab2 URL |
+|----------|----------|----------|
+| Check | http://192.168.2.203:8080/api/updates/check | http://192.168.2.209:8080/api/updates/check |
+| Agent Versions | http://192.168.2.203:8080/api/updates/agents | http://192.168.2.209:8080/api/updates/agents |
+| Maintenance | http://192.168.2.203:8080/api/updates/maintenance | http://192.168.2.209:8080/api/updates/maintenance |
+
+### Control Center
+| Endpoint | Lab1 URL | Lab2 URL |
+|----------|----------|----------|
+| Status | http://192.168.2.203:8080/api/control-center/status | http://192.168.2.209:8080/api/control-center/status |
+| Catalog | http://192.168.2.203:8080/api/control-center/catalog | http://192.168.2.209:8080/api/control-center/catalog |
+
+**Vollständige API-Dokumentation:** [docs/reference/WEBUI_API.md](../docs/reference/WEBUI_API.md)
 
 ## Entwicklungs-Workflow
 
@@ -92,4 +133,4 @@ ssh -i /home/claude/.ssh/lxc_lab2_209 root@192.168.2.209 "systemctl restart code
    ```
 
 ---
-*Letzte Aktualisierung: 2026-04-07*
+*Letzte Aktualisierung: 2026-04-11* (v2.7.0-alpha)
