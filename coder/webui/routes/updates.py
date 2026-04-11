@@ -763,7 +763,7 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
             returncode, stdout, stderr = _run_command(version_cmd)
             if returncode == 0:
                 version = stdout.strip() or stderr.strip()
-                version_match = re.search(r'(\d+\.\.?\d*)', version)
+                version_match = re.search(r'(\d+\.\d+(?:\.\d+)?)', version)
                 parsed_version = version_match.group(1) if version_match else "installed"
                 return {
                     "installed": True,
@@ -792,7 +792,7 @@ def _get_agent_version(agent_name: str) -> dict[str, Any]:
         returncode, stdout, stderr = _run_command(cmd)
         if returncode == 0:
             version = stdout.strip() or stderr.strip()
-            version_match = re.search(r'(\d+\.\.?\d*)', version)
+            version_match = re.search(r'(\d+\.\d+(?:\.\d+)?)', version)
             parsed_version = version_match.group(1) if version_match else (version[:50] or "installed")
             return {
                 "installed": True,

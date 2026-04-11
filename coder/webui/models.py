@@ -1,6 +1,6 @@
 """Database models for Code-Coder WebUI."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Column, String, Integer, DateTime, Text, Boolean, ForeignKey, JSON
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -17,8 +17,8 @@ class Project(Base):
     path = Column(String(512), nullable=False)
     status = Column(String(50), default='active')
     language = Column(String(50))
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     tags = Column(JSON, default=list)
     
     # Relationships
@@ -30,10 +30,10 @@ class ChatSession(Base):
     __tablename__ = 'chat_sessions'
     
     id = Column(String(36), primary_key=True)
-    project_id = Column(String(36), ForeignKey('projects.id'), nullable=True)
+    project_id = Column(String(36), ForeignKey('projects.id'), nullable=True, index=True)
     agent_type = Column(String(50), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     title = Column(String(255))
     
     # Relationships
@@ -46,10 +46,10 @@ class ChatMessage(Base):
     __tablename__ = 'chat_messages'
     
     id = Column(Integer, primary_key=True, autoincrement=True)
-    session_id = Column(String(36), ForeignKey('chat_sessions.id'), nullable=False)
+    session_id = Column(String(36), ForeignKey('chat_sessions.id'), nullable=False, index=True)
     role = Column(String(20), nullable=False)  # 'user' or 'assistant'
     content = Column(Text, nullable=False)
-    timestamp = Column(DateTime, default=datetime.utcnow)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     tokens_used = Column(Integer)
     
     # Relationships
@@ -61,7 +61,7 @@ class AuditLog(Base):
     __tablename__ = 'audit_logs'
     
     id = Column(Integer, primary_key=True, autoincrement=True)
-    timestamp = Column(DateTime, default=datetime.utcnow, index=True)
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
     action = Column(String(100), nullable=False, index=True)
     user = Column(String(255))
     ip_address = Column(String(45))
@@ -74,4 +74,4 @@ class Setting(Base):
     
     key = Column(String(100), primary_key=True)
     value = Column(Text)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

@@ -13,6 +13,9 @@ from typing import Any, Generator
 from flask import Flask, Response, abort, jsonify, request, send_from_directory
 from flask_cors import CORS
 
+# Import config early for decorators that depend on it
+from . import config
+
 # ============================================================================
 # GLOBAL STATE VARIABLES - READ CAREFULLY
 # ============================================================================
@@ -256,7 +259,6 @@ def upload_rate_limit(max_uploads=10, window=60):
 
 # Import version from package
 from . import __version__
-from . import config
 
 # PID file for webui process management (from config)
 WEBUI_PID_FILE = config.PID_FILE

@@ -6,7 +6,7 @@ import fcntl
 import uuid
 from pathlib import Path
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, scoped_session
 from sqlalchemy.exc import SQLAlchemyError
@@ -62,16 +62,16 @@ def _migration_lock():
 def _parse_datetime(dt_value):
     """Parse datetime from various formats."""
     if dt_value is None:
-        return datetime.utcnow()
+        return datetime.now(timezone.utc)
     if isinstance(dt_value, datetime):
         return dt_value
     if isinstance(dt_value, (int, float)):
-        return datetime.utcfromtimestamp(dt_value)
+        return datetime.fromtimestamp(dt_value, tz=timezone.utc)
     # Try ISO format
     try:
         return datetime.fromisoformat(dt_value.replace('Z', '+00:00'))
     except (ValueError, AttributeError):
-        return datetime.utcnow()
+        return datetime.now(timezone.utc)
 
 
 def _legacy_session_id(project_id: str) -> str:
@@ -86,10 +86,10 @@ def _get_migration_setting(db):
 def _mark_migration_complete(db) -> None:
     marker = _get_migration_setting(db)
     if marker is None:
-        marker = Setting(key=MIGRATION_SETTING_KEY, value=datetime.utcnow().isoformat())
+        marker = Setting(key=MIGRATION_SETTING_KEY, value=datetime.now(timezone.utc).isoformat())
         db.add(marker)
     else:
-        marker.value = datetime.utcnow().isoformat()
+        marker.value = datetime.now(timezone.utc).isoformat()
 
 
 def _get_or_create_project(db, proj_data: dict) -> tuple[Project, bool]:
@@ -179,7 +179,7 @@ def migrate_from_json():
                                 id=_legacy_session_id(project_id),
                                 project_id=project_id if project_exists else None,
                                 agent_type='chat',
-                                created_at=datetime.utcnow(),
+                                created_at=datetime.now(timezone.utc),
                                 title='Legacy Chat Session'
                             )
                             db.add(session)

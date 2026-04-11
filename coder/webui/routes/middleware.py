@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -69,7 +69,7 @@ def log_audit_event(action: str, details: dict | None = None, user: str | None =
     global AUDIT_BUFFER
     
     entry = {
-        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "action": action,
         "user": user or _get_client_ip(),
         "ip": _get_client_ip(),
