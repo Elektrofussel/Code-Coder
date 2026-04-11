@@ -1,6 +1,6 @@
 # Code-Coder
 
-**Code-Coder 2.7.2** ist eine zentrale AI-Control- und Agent-Orchestrierungsplattform.
+**Code-Coder 2.7.3** ist eine zentrale AI-Control- und Agent-Orchestrierungsplattform.
 
 Sie vereint einen rollenbasierten Vibe-Coding-Orchestrator (Boss/Coder/Verifier) mit einem vollständigen **AI Control Center** zur Verwaltung und Überwachung aller AI-Provider, Subscriptions und Agenten.
 

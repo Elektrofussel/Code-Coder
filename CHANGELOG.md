@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.7.3 - OAuth Flow Improvement
+
+### Neue Funktionen
+- **Control Center:** Vereinfachter OAuth-Login für Claude (Anthropic)
+  - Neu: `/api/control-center/oauth/token` Endpunkt
+  - Link zu claude.ai/login statt Terminal-Interaktion
+  - Direkte Token-Eingabe im WebUI
+  - Kein Terminal-Streaming mehr nötig
+
 ## v2.7.2 - Hotfix Release
 
 ### Kritische Bugfixes

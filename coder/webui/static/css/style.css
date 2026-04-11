@@ -2254,6 +2254,78 @@ body.compact-mode .form-group {
     color: #dbeafe;
 }
 
+/* Simplified OAuth Token Flow */
+.cc-oauth-simplified {
+    margin-bottom: var(--sp-md);
+}
+
+.cc-oauth-card-info {
+    background: rgba(59, 130, 246, 0.08);
+    border: 1px solid rgba(59, 130, 246, 0.2);
+    padding: 1rem 1.25rem;
+}
+
+.cc-oauth-card-info h5 {
+    margin: 0 0 0.75rem 0;
+    color: var(--accent);
+}
+
+.cc-oauth-card-info ol {
+    margin: 0.5rem 0;
+    padding-left: 1.25rem;
+}
+
+.cc-oauth-card-info li {
+    margin: 0.5rem 0;
+    line-height: 1.5;
+}
+
+.cc-oauth-card-info code {
+    background: rgba(0, 0, 0, 0.3);
+    padding: 0.15rem 0.4rem;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+}
+
+.cc-oauth-card-info a {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.cc-oauth-card-info a:hover {
+    text-decoration: underline;
+}
+
+.cc-oauth-token-row {
+    margin-top: var(--sp-md);
+}
+
+.cc-oauth-token-row input {
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+}
+
+.cc-oauth-token-status {
+    margin-top: var(--sp-sm);
+    padding: 0.6rem 0.9rem;
+    border-radius: var(--r-lg);
+    font-size: 0.9rem;
+}
+
+.cc-oauth-token-status.success {
+    background: rgba(34, 197, 94, 0.1);
+    border: 1px solid rgba(34, 197, 94, 0.3);
+    color: var(--success);
+}
+
+.cc-oauth-token-status.error {
+    background: rgba(239, 68, 68, 0.1);
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    color: var(--danger);
+}
+
 .cc-help-steps {
     display: flex;
     flex-direction: column;

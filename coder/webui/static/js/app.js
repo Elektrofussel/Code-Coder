@@ -1048,6 +1048,7 @@ class Router {
                     await this._sendControlCenterOAuthInput();
                 }
             });
+            document.getElementById('cc-submit-oauth-token')?.addEventListener('click', async () => this._submitControlCenterOAuthToken());
             document.getElementById('cc-status-details')?.addEventListener('click', async (event) => {
                 const button = event.target.closest?.('[data-cc-action]');
                 if (!button) return;
@@ -1073,11 +1074,22 @@ class Router {
         const sendButton = document.getElementById('cc-send-oauth-input');
         const oauthInput = document.getElementById('cc-oauth-input');
         const hint = document.getElementById('cc-oauth-hint');
+        const simplifiedSection = document.getElementById('cc-oauth-simplified');
+        const traditionalSection = document.getElementById('cc-oauth-traditional');
         const authTypes = provider?.auth_types || [];
         const supportsOAuth = authTypes.includes('oauth') || authTypes.includes('device_auth');
         const supportsApiKey = authTypes.includes('api_key');
         const ui = this._ccOauthUiState || {};
         const supportsManualInput = provider?.id === 'anthropic' || provider?.id === 'gemini' || Boolean(ui.input_required);
+        
+        // Show simplified OAuth flow for Anthropic/Claude, traditional for others
+        const useSimplifiedFlow = provider?.id === 'anthropic';
+        if (simplifiedSection) {
+            simplifiedSection.style.display = useSimplifiedFlow ? 'block' : 'none';
+        }
+        if (traditionalSection) {
+            traditionalSection.style.display = useSimplifiedFlow ? 'none' : 'block';
+        }
 
         if (apiKeyInput) {
             apiKeyInput.disabled = !supportsApiKey;
@@ -1094,7 +1106,7 @@ class Router {
                 ? (ui.input_placeholder || (provider?.id === 'anthropic' ? '/login' : provider?.id === 'gemini' ? 'Type 1 / 2 / 3 or paste code' : ''))
                 : t('app.controlCenter.noManualInputNeeded', 'No manual terminal input required for this provider');
         }
-        if (hint) {
+        if (hint && !useSimplifiedFlow) {
             if (!supportsOAuth) {
                 hint.textContent = t('app.controlCenter.noOauthDeviceAuth', 'This provider does not use OAuth/device auth.');
             } else if (!this._ccOauthSessionId) {
@@ -1299,6 +1311,51 @@ class Router {
                 this._ccOauthPollTimer = null;
             }
             this._renderControlCenterOAuthSession(null);
+        }
+    }
+
+    async _submitControlCenterOAuthToken() {
+        const provider = this._selectedControlCenterProvider();
+        if (!provider) {
+            Toasts?.warning(t('settings.controlCenter.selectProvider', 'Please select a provider first'));
+            return;
+        }
+        const tokenInput = document.getElementById('cc-oauth-token');
+        const token = tokenInput?.value?.trim();
+        if (!token) {
+            Toasts?.warning(t('settings.controlCenter.enterToken', 'Please enter your OAuth token'));
+            return;
+        }
+        const statusEl = document.getElementById('cc-oauth-token-status');
+        const submitBtn = document.getElementById('cc-submit-oauth-token');
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = `<i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i> ${t('settings.controlCenter.verifying', 'Verifying...')}`;
+        }
+        try {
+            const response = await AppState.api.submitControlCenterOAuthToken(provider.id, token);
+            if (response?.success) {
+                if (statusEl) {
+                    statusEl.className = 'cc-oauth-token-status success';
+                    statusEl.textContent = t('settings.controlCenter.oauthSuccess', 'OAuth token verified and saved successfully!');
+                }
+                Toasts?.success(t('settings.controlCenter.oauthSuccess', 'OAuth token verified and saved successfully!'));
+                tokenInput.value = '';
+                this._ccOauthVerified = true;
+            } else {
+                throw new Error(response?.error || 'Token verification failed');
+            }
+        } catch (error) {
+            if (statusEl) {
+                statusEl.className = 'cc-oauth-token-status error';
+                statusEl.textContent = error?.message || t('settings.controlCenter.oauthFailed', 'OAuth verification failed');
+            }
+            Toasts?.error(error?.message || t('settings.controlCenter.oauthFailed', 'OAuth verification failed'));
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = `<i class="fas fa-check" aria-hidden="true"></i> ${t('settings.controlCenter.verifyLogin', 'Verify Login')}`;
+            }
         }
     }
 

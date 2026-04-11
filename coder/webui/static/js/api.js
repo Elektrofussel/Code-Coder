@@ -948,6 +948,18 @@ class APIClient {
         });
     }
 
+    /**
+     * Submit OAuth token directly (simplified flow for Claude/Anthropic)
+     * @param {string} providerId - Provider ID (e.g., 'anthropic')
+     * @param {string} token - OAuth token from browser
+     */
+    async submitControlCenterOAuthToken(providerId, token) {
+        return this.fetch('/control-center/oauth/token', {
+            method: 'POST',
+            body: { provider_id: providerId, token },
+        });
+    }
+
     // ============================================
     // System API
     // ============================================

@@ -1126,3 +1126,88 @@ def oauth_session_cancel(session_id: str) -> Any:
             "session_id": session_id,
         },
     })
+
+
+@bp.route("/oauth/token", methods=["POST"])
+def submit_oauth_token() -> Any:
+    """Submit OAuth token directly for simplified login flow (Anthropic/Claude).
+    
+    This bypasses the terminal-based OAuth flow and allows users to:
+    1. Open the provider's login page in their browser
+    2. Copy the OAuth/session token
+    3. Submit it directly via the WebUI
+    
+    Request Body:
+        - provider_id: str (e.g., "anthropic")
+        - token: str (the OAuth token)
+    
+    Returns:
+        - success: bool
+        - credential_id: str (if successful)
+        - message: str
+    """
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Content-Type must be application/json"}), 400
+    
+    data = request.get_json() or {}
+    provider_id = str(data.get("provider_id") or "").strip().lower()
+    token = str(data.get("token") or "").strip()
+    
+    if not provider_id:
+        return jsonify({"success": False, "error": "Missing required field: provider_id"}), 400
+    if not token:
+        return jsonify({"success": False, "error": "Missing required field: token"}), 400
+    
+    # Only support anthropic for now
+    if provider_id != "anthropic":
+        return jsonify({"success": False, "error": f"Simplified OAuth not supported for provider: {provider_id}"}), 400
+    
+    # Validate the token via Anthropic API
+    from coder.control_center.credentials import (
+        get_credential_store,
+        CredentialType,
+        validate_credential_for_provider,
+    )
+    
+    validation = validate_credential_for_provider(provider_id, token)
+    if validation.get("status") != "valid":
+        return jsonify({
+            "success": False,
+            "error": validation.get("error", "Token validation failed"),
+        }), 400
+    
+    # Store the token as a credential
+    store = get_credential_store()
+    cred = store.create_secret(
+        name=f"{provider_id}_oauth_token",
+        secret_value=token,
+        credential_type=CredentialType.API_KEY,  # Store as API key since OAuth tokens work like API keys
+        provider_id=provider_id,
+        notes="OAuth token submitted via WebUI simplified flow",
+    )
+    
+    # Update credential status to valid
+    cred.status = "valid"
+    store.update_secret(cred.id, status="valid")
+    
+    # Sync to config
+    try:
+        sync_cc_to_config()
+    except Exception as exc:
+        return jsonify({
+            "success": True,
+            "warning": f"Token saved but config sync failed: {exc}",
+            "data": {
+                "credential_id": cred.id,
+                "status": "valid",
+            },
+        })
+    
+    return jsonify({
+        "success": True,
+        "data": {
+            "credential_id": cred.id,
+            "status": "valid",
+        },
+        "message": "OAuth token validated and saved successfully",
+    })
