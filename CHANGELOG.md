@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.7.2 - Hotfix Release
+
+### Kritische Bugfixes
+- **WebUI:** pip-Installation mit `--ignore-installed` für Debian-System-Packages
+- Behebt: "Cannot uninstall rich" Fehler bei kimi Installation auf Debian/Ubuntu
+
 ## v2.7.1 - Bugfix Release
 
 ### Kritische Bugfixes

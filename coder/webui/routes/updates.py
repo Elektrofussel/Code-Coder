@@ -1654,7 +1654,8 @@ def _install_agent_generator(agent_name: str) -> Generator[str, None, None]:
     # Build command
     if install_info["method"] == "pip":
         py_cmd = next((p for p in ("python3.13", "python3.12", "python3") if shutil.which(p)), None) or "python3"
-        cmd = [py_cmd, "-m", "pip", "install", "-U", "--break-system-packages", install_info["package"]]
+        # Use --ignore-installed to handle Debian system packages without RECORD file
+        cmd = [py_cmd, "-m", "pip", "install", "-U", "--break-system-packages", "--ignore-installed", install_info["package"]]
     elif install_info["method"] == "npm":
         cmd = ["npm", "install", "-g", install_info["package"]]
     else:
@@ -1664,22 +1665,53 @@ def _install_agent_generator(agent_name: str) -> Generator[str, None, None]:
     yield emit("progress", f"Running: {' '.join(cmd)}", percent=30)
     
     try:
+        # Set PYTHONUNBUFFERED to ensure pip outputs immediately
+        env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'
+        
         process = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            bufsize=1,  # Line buffered
+            env=env,
         )
         
         output_lines = []
+        last_activity = time.time()
+        KEEPALIVE_INTERVAL = 5.0  # Send keepalive every 5 seconds
+        
         try:
+            # Use select for non-blocking read with timeout
+            import select
+            
+            while process.poll() is None:
+                # Check if there's data to read (with timeout)
+                readable, _, _ = select.select([process.stdout], [], [], KEEPALIVE_INTERVAL)
+                
+                if readable:
+                    line = process.stdout.readline()
+                    if line:
+                        line = line.strip()
+                        if line:
+                            output_lines.append(line)
+                            yield emit("output", line)
+                        last_activity = time.time()
+                else:
+                    # No data available - send keepalive to prevent timeout
+                    elapsed = time.time() - last_activity
+                    if elapsed >= KEEPALIVE_INTERVAL:
+                        yield emit("keepalive", f"Installation in progress... ({int(elapsed)}s)")
+                        last_activity = time.time()
+            
+            # Read any remaining output
             for line in process.stdout:
                 line = line.strip()
                 if line:
                     output_lines.append(line)
                     yield emit("output", line)
-            
-            process.wait(timeout=300)  # 5 minute timeout for agent install
+                    
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
