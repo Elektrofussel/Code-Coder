@@ -2254,6 +2254,55 @@ body.compact-mode .form-group {
     color: #dbeafe;
 }
 
+/* OAuth Token Input Section */
+.cc-oauth-token-section {
+    margin: var(--sp-md) 0;
+}
+
+.cc-oauth-card-token {
+    background: rgba(59, 130, 246, 0.08);
+    border: 1px solid rgba(59, 130, 246, 0.2);
+    border-radius: var(--r-lg);
+    padding: 1rem 1.25rem;
+}
+
+.cc-oauth-card-token label {
+    display: block;
+    font-weight: 600;
+    margin-bottom: 0.75rem;
+    color: var(--accent);
+}
+
+.cc-oauth-token-input-row {
+    display: flex;
+    gap: var(--sp-sm);
+    align-items: stretch;
+    margin-bottom: 0.5rem;
+}
+
+.cc-oauth-token-input {
+    flex: 1;
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+}
+
+.cc-oauth-token-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+.cc-oauth-help-text {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
 .cc-help-steps {
     display: flex;
     flex-direction: column;

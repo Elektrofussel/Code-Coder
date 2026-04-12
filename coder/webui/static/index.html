@@ -1351,6 +1351,22 @@
                                                             <span id="cc-oauth-hint" data-i18n="settings.controlCenter.noOauthSession">No OAuth session started.</span>
                                                         </div>
                                                         <div id="cc-oauth-structured" class="cc-oauth-structured"></div>
+                                                        
+                                                        <!-- OAuth Token Input (for Claude/Anthropic one-time token) -->
+                                                        <div id="cc-oauth-token-section" class="cc-oauth-token-section" style="display: none;">
+                                                            <div class="cc-oauth-card cc-oauth-card-token">
+                                                                <label for="cc-oauth-token" data-i18n="settings.controlCenter.tokenLabel">One-Time Token</label>
+                                                                <div class="cc-oauth-token-input-row">
+                                                                    <input type="text" id="cc-oauth-token" class="cc-oauth-token-input" placeholder="Paste your one-time token here" maxlength="150" autocomplete="off">
+                                                                    <button class="btn btn-primary" id="cc-submit-oauth-token" type="button">
+                                                                        <i class="fas fa-check" aria-hidden="true"></i>
+                                                                        <span data-i18n="settings.controlCenter.submitToken">Submit Token</span>
+                                                                    </button>
+                                                                </div>
+                                                                <small class="cc-oauth-help-text" data-i18n="settings.controlCenter.tokenHelp">Paste the one-time token you received from Claude after logging in.</small>
+                                                            </div>
+                                                        </div>
+                                                        
                                                         <pre id="cc-oauth-output" class="cc-oauth-output"></pre>
                                                     </div>
                                                     <div class="cc-action-bar">

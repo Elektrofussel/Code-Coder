@@ -948,6 +948,18 @@ class APIClient {
         });
     }
 
+    /**
+     * Submit OAuth token (for Claude/Anthropic one-time token)
+     * @param {string} sessionId - OAuth session ID
+     * @param {string} token - One-time token from Claude
+     */
+    async submitControlCenterOAuthToken(sessionId, token) {
+        return this.fetch(`/control-center/oauth/${sessionId}/input`, {
+            method: 'POST',
+            body: { text: token },
+        });
+    }
+
     // ============================================
     // System API
     // ============================================

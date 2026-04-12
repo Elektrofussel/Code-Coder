@@ -1048,6 +1048,13 @@ class Router {
                     await this._sendControlCenterOAuthInput();
                 }
             });
+            document.getElementById('cc-submit-oauth-token')?.addEventListener('click', async () => this._submitOAuthToken());
+            document.getElementById('cc-oauth-token')?.addEventListener('keypress', async (event) => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    await this._submitOAuthToken();
+                }
+            });
             document.getElementById('cc-status-details')?.addEventListener('click', async (event) => {
                 const button = event.target.closest?.('[data-cc-action]');
                 if (!button) return;
@@ -1111,11 +1118,28 @@ class Router {
         const output = document.getElementById('cc-oauth-output');
         const hint = document.getElementById('cc-oauth-hint');
         const structured = document.getElementById('cc-oauth-structured');
+        const tokenSection = document.getElementById('cc-oauth-token-section');
         const providerId = session?.provider_id || this._selectedControlCenterProvider()?.id || null;
         this._ccOauthSessionId = session?.id || null;
         this._ccOauthVerified = Boolean(session?.verified);
         this._ccOauthProviderId = session?.provider_id || null;
         this._ccOauthUiState = session?.ui || null;
+        
+        // Show/hide token input section based on backend state
+        if (tokenSection) {
+            const showTokenSection = session?.ui?.input_required && !session?.verified;
+            tokenSection.style.display = showTokenSection ? 'block' : 'none';
+            // Update label if provided by backend
+            const label = tokenSection.querySelector('label');
+            if (label && session?.ui?.input_label) {
+                label.textContent = session.ui.input_label;
+            }
+            const input = tokenSection.querySelector('input');
+            if (input && session?.ui?.input_placeholder) {
+                input.placeholder = session.ui.input_placeholder;
+            }
+        }
+        
         if (structured) {
             structured.innerHTML = this._renderControlCenterOAuthUi(session?.ui, providerId);
             structured.querySelectorAll('[data-cc-oauth-choice]').forEach(button => {
@@ -1299,6 +1323,42 @@ class Router {
                 this._ccOauthPollTimer = null;
             }
             this._renderControlCenterOAuthSession(null);
+        }
+    }
+
+    async _submitOAuthToken() {
+        const tokenInput = document.getElementById('cc-oauth-token');
+        const token = tokenInput?.value?.trim();
+        if (!token) {
+            Toasts?.warning(t('settings.controlCenter.enterToken', 'Please enter your one-time token'));
+            return;
+        }
+        if (token.length < 50) {
+            Toasts?.warning(t('settings.controlCenter.invalidToken', 'Token seems too short. Please check and try again.'));
+            return;
+        }
+        const submitBtn = document.getElementById('cc-submit-oauth-token');
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = `<i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i> ${t('settings.controlCenter.submitting', 'Submitting...')}`;
+        }
+        try {
+            const response = await AppState.api.submitControlCenterOAuthToken(this._ccOauthSessionId, token);
+            if (response?.success) {
+                Toasts?.success(t('settings.controlCenter.tokenSubmitted', 'Token submitted successfully'));
+                tokenInput.value = '';
+                // Auto-verify after token submission
+                await this._verifyControlCenterOAuth();
+            } else {
+                throw new Error(response?.error || 'Token submission failed');
+            }
+        } catch (error) {
+            Toasts?.error(error?.message || t('settings.controlCenter.tokenSubmitFailed', 'Failed to submit token'));
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = `<i class="fas fa-check" aria-hidden="true"></i> ${t('settings.controlCenter.submitToken', 'Submit Token')}`;
+            }
         }
     }
 

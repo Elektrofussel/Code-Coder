@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.7.7 - OAuth Token Input UI Fix (KRITISCH)
+
+### 🚨 Kritischer UI-Fix
+- **Control Center:** OAuth Token Input Feld war nicht sichtbar
+  - HTML-Elemente fuer Token-Input hinzugefuegt
+  - CSS-Styling fuer Token-Section
+  - JavaScript Event-Handler fuer Token-Submit
+  - Automatische Anzeige wenn `input_required` vom Backend
+  - i18n Strings fuer EN, DE, FR
+
 ## v2.7.6 - OAuth Token Input Fix
 
 ### 🔧 Vervollstaendigung des OAuth Flows
