@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.7.8 - Claude OAuth Token Field Fix
+
+### 🔧 Token-Feld immer anzeigen fuer Claude OAuth
+- **Frontend:** Token-Input fuer Claude/Anthropic OAuth immer sichtbar
+- Zeigt Token-Feld wenn: Provider=anthropic UND Session running UND nicht verified
+- Keine Abhaengigkeit mehr vom Backend-Text-Matching
+- Verhindert Verwirrung bei API-Key-Auth (Feld bleibt versteckt)
+
 ## v2.7.7 - OAuth Token Input UI Fix (KRITISCH)
 
 ### 🚨 Kritischer UI-Fix

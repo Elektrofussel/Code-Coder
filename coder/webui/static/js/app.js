@@ -1126,8 +1126,10 @@ class Router {
         this._ccOauthUiState = session?.ui || null;
         
         // Show/hide token input section based on backend state
+        // For Anthropic/Claude, always show token field during OAuth (not for API key auth)
         if (tokenSection) {
-            const showTokenSection = session?.ui?.input_required && !session?.verified;
+            const isAnthropicOAuth = providerId === 'anthropic' && session?.running && !session?.verified;
+            const showTokenSection = isAnthropicOAuth || (session?.ui?.input_required && !session?.verified);
             tokenSection.style.display = showTokenSection ? 'block' : 'none';
             // Update label if provided by backend
             const label = tokenSection.querySelector('label');
