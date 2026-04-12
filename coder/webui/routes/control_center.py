@@ -1013,12 +1013,12 @@ def setup_control_center() -> Any:
 @bp.route("/sync", methods=["POST"])
 def sync_control_center() -> Any:
     """Force a Control Center to main config sync."""
-    sync_config = sync_cc_to_config()
+    config = sync_cc_to_config()
     return jsonify({
         "success": True,
         "data": {
-            "roles": sync_config.get("roles", {}),
-            "agents": sorted((sync_config.get("agents") or {}).keys()),
+            "roles": config.get("roles", {}),
+            "agents": sorted((config.get("agents") or {}).keys()),
         },
     })
 

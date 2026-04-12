@@ -1073,18 +1073,11 @@ class Router {
         const sendButton = document.getElementById('cc-send-oauth-input');
         const oauthInput = document.getElementById('cc-oauth-input');
         const hint = document.getElementById('cc-oauth-hint');
-        const inputRow = document.getElementById('cc-oauth-input-row');
         const authTypes = provider?.auth_types || [];
         const supportsOAuth = authTypes.includes('oauth') || authTypes.includes('device_auth');
         const supportsApiKey = authTypes.includes('api_key');
         const ui = this._ccOauthUiState || {};
-        const supportsManualInput = provider?.id === 'gemini' || Boolean(ui.input_required);
-        
-        // Claude now uses automatic "claude login" - no manual input needed
-        const hideInputRow = provider?.id === 'anthropic';
-        if (inputRow) {
-            inputRow.style.display = hideInputRow ? 'none' : 'flex';
-        }
+        const supportsManualInput = provider?.id === 'anthropic' || provider?.id === 'gemini' || Boolean(ui.input_required);
 
         if (apiKeyInput) {
             apiKeyInput.disabled = !supportsApiKey;
@@ -1098,7 +1091,7 @@ class Router {
         if (oauthInput) {
             oauthInput.disabled = !supportsOAuth || !this._ccOauthSessionId || !supportsManualInput;
             oauthInput.placeholder = supportsManualInput
-                ? (ui.input_placeholder || (provider?.id === 'gemini' ? 'Type 1 / 2 / 3 or paste code' : ''))
+                ? (ui.input_placeholder || (provider?.id === 'anthropic' ? '/login' : provider?.id === 'gemini' ? 'Type 1 / 2 / 3 or paste code' : ''))
                 : t('app.controlCenter.noManualInputNeeded', 'No manual terminal input required for this provider');
         }
         if (hint) {
@@ -1106,7 +1099,7 @@ class Router {
                 hint.textContent = t('app.controlCenter.noOauthDeviceAuth', 'This provider does not use OAuth/device auth.');
             } else if (!this._ccOauthSessionId) {
                 hint.textContent = provider?.id === 'anthropic'
-                    ? t('app.controlCenter.claudeLoginHint', 'Claude login will start automatically. Open the URL in your browser, complete login, then click Verify Login.')
+                    ? t('app.controlCenter.claudeLoginHint', 'Start the session, then send /login once Claude is ready.')
                     : provider?.id === 'gemini'
                         ? t('app.controlCenter.geminiLoginHint', 'Start the session, complete the Gemini/Google login flow if a browser opens, then click Verify Login.')
                         : t('app.controlCenter.startOauthHint', 'Start the session to begin device/OAuth login.');

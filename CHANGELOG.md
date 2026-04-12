@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.7.6 - OAuth Token Input Fix
+
+### 🔧 Vervollstaendigung des OAuth Flows
+- **Control Center:** One-Time Token Input fuer Claude OAuth hinzugefuegt
+  - Input-Feld fuer 125-Zeichen Token
+  - Submit-Button mit Validierung
+  - Automatische Verifizierung nach Token-Submit
+  - Backend-Endpunkt `POST /oauth/{session_id}/token`
+
 ## v2.7.5 - OAuth Flow Fix (Kritischer Bugfix)
 
 ### 🔧 Kritischer Bugfix
