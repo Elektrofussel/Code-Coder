@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.7.4 - OAuth Flow Hotfix (SECURITY)
+
+### 🚨 Sicherheitskorrektur
+- **ENTFERNUNG:** Unsichere Session-Cookie-Authentifizierung entfernt
+- Diese Methode verstösst gegen Anthropic ToS und kann zu Account-Bans führen
+
+### 🔧 Korrekte Implementierung
+- **Control Center:** Claude OAuth-Flow korrigiert
+  - `claude login` startet automatisch (kein manuelles `/login` nötig)
+  - CLI zeigt Login-URL an
+  - User öffnet URL im Browser und meldet sich an
+  - "Verify Login" überprüft den Login-Status
+
 ## v2.7.3 - OAuth Flow Improvement
 
 ### Neue Funktionen

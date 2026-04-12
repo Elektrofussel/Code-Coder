@@ -1325,59 +1325,33 @@
                                                             <h4 data-i18n="settings.controlCenter.oauthTitle">OAuth / Device Login</h4>
                                                             <p data-i18n="settings.controlCenter.oauthBody">Start the provider login, follow the CLI output, then verify it before applying setup.</p>
                                                         </div>
-                                                        
-                                                        <!-- Simplified OAuth Token Flow (for Anthropic/Claude) -->
-                                                        <div id="cc-oauth-simplified" class="cc-oauth-simplified" style="display: none;">
-                                                            <div class="cc-oauth-card cc-oauth-card-info">
-                                                                <h5><i class="fas fa-info-circle" aria-hidden="true"></i> Simplified Login for Claude</h5>
-                                                                <ol>
-                                                                    <li>Open <a href="https://claude.ai/login" target="_blank" rel="noopener noreferrer">claude.ai/login <i class="fas fa-external-link-alt" style="font-size: 0.8em;"></i></a> in your browser</li>
-                                                                    <li>Complete the login process</li>
-                                                                    <li>Open browser DevTools (F12) → Application → Cookies</li>
-                                                                    <li>Copy the value of the <code>sessionKey</code> cookie</li>
-                                                                    <li>Paste it below and click "Verify Login"</li>
-                                                                </ol>
-                                                            </div>
-                                                            <div class="cc-oauth-input-row cc-oauth-token-row">
-                                                                <input type="password" id="cc-oauth-token" placeholder="Paste sessionKey cookie here" autocomplete="off">
-                                                                <button class="btn btn-primary" id="cc-submit-oauth-token" type="button">
-                                                                    <i class="fas fa-check" aria-hidden="true"></i>
-                                                                    <span data-i18n="settings.controlCenter.verifyLogin">Verify Login</span>
-                                                                </button>
-                                                            </div>
-                                                            <div id="cc-oauth-token-status" class="cc-oauth-token-status"></div>
+                                                        <div class="cc-oauth-toolbar">
+                                                            <button class="btn btn-secondary" id="cc-start-oauth" type="button">
+                                                                <i class="fas fa-right-to-bracket" aria-hidden="true"></i>
+                                                                <span data-i18n="settings.controlCenter.startOauth">Start OAuth Login</span>
+                                                            </button>
+                                                            <button class="btn btn-secondary" id="cc-verify-oauth" type="button">
+                                                                <i class="fas fa-check-circle" aria-hidden="true"></i>
+                                                                <span data-i18n="settings.controlCenter.verifyLogin">Verify Login</span>
+                                                            </button>
+                                                            <button class="btn btn-secondary" id="cc-cancel-oauth" type="button">
+                                                                <i class="fas fa-stop" aria-hidden="true"></i>
+                                                                <span data-i18n="settings.controlCenter.stopSession">Stop Session</span>
+                                                            </button>
                                                         </div>
-                                                        
-                                                        <!-- Traditional OAuth Flow (for other providers) -->
-                                                        <div id="cc-oauth-traditional">
-                                                            <div class="cc-oauth-toolbar">
-                                                                <button class="btn btn-secondary" id="cc-start-oauth" type="button">
-                                                                    <i class="fas fa-right-to-bracket" aria-hidden="true"></i>
-                                                                    <span data-i18n="settings.controlCenter.startOauth">Start OAuth Login</span>
-                                                                </button>
-                                                                <button class="btn btn-secondary" id="cc-verify-oauth" type="button">
-                                                                    <i class="fas fa-check-circle" aria-hidden="true"></i>
-                                                                    <span data-i18n="settings.controlCenter.verifyLogin">Verify Login</span>
-                                                                </button>
-                                                                <button class="btn btn-secondary" id="cc-cancel-oauth" type="button">
-                                                                    <i class="fas fa-stop" aria-hidden="true"></i>
-                                                                    <span data-i18n="settings.controlCenter.stopSession">Stop Session</span>
-                                                                </button>
-                                                            </div>
-                                                            <div class="cc-oauth-input-row">
-                                                                <input type="text" id="cc-oauth-input" placeholder="/login">
-                                                                <button class="btn btn-secondary" id="cc-send-oauth-input" type="button">
-                                                                    <i class="fas fa-paper-plane" aria-hidden="true"></i>
-                                                                    <span data-i18n="bossChat.send">Send</span>
-                                                                </button>
-                                                            </div>
-                                                            <div class="cc-oauth-note">
-                                                                <strong data-i18n="settings.controlCenter.providerHint">Provider hint:</strong>
-                                                                <span id="cc-oauth-hint" data-i18n="settings.controlCenter.noOauthSession">No OAuth session started.</span>
-                                                            </div>
-                                                            <div id="cc-oauth-structured" class="cc-oauth-structured"></div>
-                                                            <pre id="cc-oauth-output" class="cc-oauth-output"></pre>
+                                                        <div class="cc-oauth-input-row" id="cc-oauth-input-row">
+                                                            <input type="text" id="cc-oauth-input" placeholder="/login">
+                                                            <button class="btn btn-secondary" id="cc-send-oauth-input" type="button">
+                                                                <i class="fas fa-paper-plane" aria-hidden="true"></i>
+                                                                <span data-i18n="bossChat.send">Send</span>
+                                                            </button>
                                                         </div>
+                                                        <div class="cc-oauth-note">
+                                                            <strong data-i18n="settings.controlCenter.providerHint">Provider hint:</strong>
+                                                            <span id="cc-oauth-hint" data-i18n="settings.controlCenter.noOauthSession">No OAuth session started.</span>
+                                                        </div>
+                                                        <div id="cc-oauth-structured" class="cc-oauth-structured"></div>
+                                                        <pre id="cc-oauth-output" class="cc-oauth-output"></pre>
                                                     </div>
                                                     <div class="cc-action-bar">
                                                         <button class="btn btn-primary" id="cc-run-setup" type="submit">
