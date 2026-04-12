@@ -33,7 +33,7 @@ const I18n = {
                 controlCenter: {
                     oauthOnlyProvider: 'This provider uses OAuth / device auth',
                     noOauthDeviceAuth: 'This provider does not use OAuth/device auth.',
-                    claudeLoginHint: 'Start the session, then send /login once Claude is ready.',
+                    claudeLoginHint: 'Claude Auth will start. Select your login method in the terminal, the browser will open automatically. Click Verify Login when done.',
                     geminiLoginHint: 'Start the session, complete the Gemini/Google login flow if a browser opens, then click Verify Login.',
                     startOauthHint: 'Start the session to begin device/OAuth login.',
                     noManualInputNeeded: 'No manual terminal input required for this provider',
@@ -550,7 +550,7 @@ const I18n = {
                 controlCenter: {
                     oauthOnlyProvider: 'Dieser Provider verwendet OAuth / Device-Authentifizierung',
                     noOauthDeviceAuth: 'Dieser Provider verwendet keine OAuth-/Device-Authentifizierung.',
-                    claudeLoginHint: 'Starten Sie die Sitzung und senden Sie dann /login, sobald Claude bereit ist.',
+                    claudeLoginHint: 'Claude Auth wird gestartet. Waehlen Sie im Terminal die Anmeldemethode, der Browser oeffnet sich automatisch. Klicken Sie danach auf Login verifizieren.',
                     geminiLoginHint: 'Starten Sie die Sitzung, schließen Sie den Gemini-/Google-Login ab, falls sich ein Browserflow öffnet, und klicken Sie dann auf Login verifizieren.',
                     startOauthHint: 'Starten Sie die Sitzung, um den Device-/OAuth-Login zu beginnen.',
                     noManualInputNeeded: 'Für diesen Provider ist keine manuelle Terminal-Eingabe erforderlich',

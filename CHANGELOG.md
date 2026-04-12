@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.7.5 - OAuth Flow Fix (Kritischer Bugfix)
+
+### 🔧 Kritischer Bugfix
+- **Control Center:** Claude OAuth-Befehl korrigiert
+  - Falsch: `claude login` → Richtig: `claude auth login`
+  - i18n-Strings aktualisiert für korrekte Anleitung
+
 ## v2.7.4 - OAuth Flow Hotfix (SECURITY)
 
 ### 🚨 Sicherheitskorrektur

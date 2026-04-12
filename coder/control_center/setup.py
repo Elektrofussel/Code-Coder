@@ -536,12 +536,13 @@ def _oauth_login_commands(provider_id: str) -> dict:
     commands = {
         "anthropic": {
             "cli": "claude",
-            "login_args": ["login"],
+            "login_args": ["auth", "login"],
             "probe_args": ["-p", "Reply exactly: OK"],
             "hint": (
-                "Claude Login wird gestartet. Oeffne die angezeigte URL im Browser,\n"
-                "melde dich an und kehre dann hierher zurueck.\n"
-                "Klicke anschliessend auf 'Verify Login'."
+                "Claude Auth wird gestartet. Waehle im Terminal die gewuenschte\n"
+                "Anmeldemethode (Claude subscription oder Console).\n"
+                "Der Browser oeffnet sich automatisch fuer den OAuth-Flow.\n"
+                "Kehre nach der Anmeldung zurueck und klicke auf 'Verify Login'."
             ),
         },
         "openai": {
