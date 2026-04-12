@@ -335,7 +335,17 @@ def _extract_oauth_ui_state(provider_id: str, output: str, raw_output: str = "")
         add_instruction("Choose the theme and login method inside the wizard.")
         add_instruction("Open the displayed Claude URL in your browser.")
         add_instruction("Paste the returned code here only if Claude asks for it.")
-        if "paste code here if prompted" in lower_text:
+        _anthropic_input_phrases = (
+            "paste code here",
+            "paste the code",
+            "enter the code",
+            "enter code",
+            "paste your code",
+            "authorization code",
+            "one-time code",
+            "one time code",
+        )
+        if any(p in lower_text for p in _anthropic_input_phrases):
             prompt = "Paste the returned Claude code if prompted."
             input_required = True
             input_label = "Claude code"
@@ -742,7 +752,7 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
         master_fd = session["master_fd"]
     try:
         # Send text with newline (Enter) to submit the input
-        os.write(master_fd, (text + "\n").encode("utf-8"))
+        os.write(master_fd, (text + "\r").encode("utf-8"))
         with _oauth_sessions_lock:
             live = _oauth_sessions.get(session_id)
             if live:
@@ -761,7 +771,8 @@ def _verify_oauth_session(session_id: str) -> tuple[dict[str, Any] | None, str |
         live = _oauth_sessions.get(session_id)
         if not live:
             return None, "OAuth session not found"
-        live["verified"] = bool(ok)
+        if ok:
+            live["verified"] = True
         live["verification_detail"] = detail
         live["updated_at"] = time.time()
         return dict(live), None

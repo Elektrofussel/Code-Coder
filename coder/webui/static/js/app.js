@@ -1128,8 +1128,7 @@ class Router {
         // Show/hide token input section based on backend state
         // For Anthropic/Claude, always show token field during OAuth (not for API key auth)
         if (tokenSection) {
-            const isAnthropicOAuth = providerId === 'anthropic' && session?.running && !session?.verified;
-            const showTokenSection = isAnthropicOAuth || (session?.ui?.input_required && !session?.verified);
+            const showTokenSection = Boolean(session?.ui?.input_required) && Boolean(session?.running) && !session?.verified;
             tokenSection.style.display = showTokenSection ? 'block' : 'none';
             // Update label if provided by backend
             const label = tokenSection.querySelector('label');
@@ -1349,7 +1348,8 @@ class Router {
             if (response?.success) {
                 Toasts?.success(t('settings.controlCenter.tokenSubmitted', 'Token submitted successfully'));
                 tokenInput.value = '';
-                // Auto-verify after token submission
+                // Auto-verify after token submission (delay to allow Claude to store credentials)
+                await new Promise(resolve => setTimeout(resolve, 3000));
                 await this._verifyControlCenterOAuth();
             } else {
                 throw new Error(response?.error || 'Token submission failed');
