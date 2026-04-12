@@ -741,7 +741,8 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
                 return False, str(exc)
         master_fd = session["master_fd"]
     try:
-        os.write(master_fd, text.encode("utf-8"))
+        # Send text with newline (Enter) to submit the input
+        os.write(master_fd, (text + "\n").encode("utf-8"))
         with _oauth_sessions_lock:
             live = _oauth_sessions.get(session_id)
             if live:
