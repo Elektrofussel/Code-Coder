@@ -417,15 +417,25 @@ def probe_oauth_login(provider_id: str) -> tuple[bool, str]:
     # Fast path for Anthropic: check .claude.json directly (no network needed)
     if provider_id == "anthropic":
         from pathlib import Path as _Path
-        claude_json = _Path("/home/claude-code/.claude.json")
-        try:
-            data = json.loads(claude_json.read_text(encoding="utf-8"))
-            if data.get("oauthAccount") or (
-                isinstance(data.get("oauth"), dict) and data["oauth"].get("accessToken")
-            ):
-                return True, "credentials found in .claude.json"
-        except Exception:
-            pass
+        import pwd
+        claude_json_paths: list[_Path] = []
+        runner = _default_claude_runner_user()
+        if runner:
+            try:
+                home = pwd.getpwnam(runner).pw_dir
+                claude_json_paths.append(_Path(home) / ".claude.json")
+            except KeyError:
+                pass
+        claude_json_paths.append(_Path.home() / ".claude.json")
+        for claude_json in claude_json_paths:
+            try:
+                data = json.loads(claude_json.read_text(encoding="utf-8"))
+                if data.get("oauthAccount") or (
+                    isinstance(data.get("oauth"), dict) and data["oauth"].get("accessToken")
+                ):
+                    return True, f"credentials found in {claude_json}"
+            except Exception:
+                pass
 
     probe_args = list(commands["probe_args"])
     runner_user = _default_claude_runner_user() if provider_id in ("kimi", "gemini") else None

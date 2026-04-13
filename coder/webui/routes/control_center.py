@@ -52,6 +52,7 @@ _OAUTH_SESSION_TTL_SECONDS = 1800
 _OAUTH_MAX_INPUT_BYTES = 1024
 _URL_RE = re.compile(r"https?://[^\s<>'\"\\]+")
 _MENU_OPTION_RE = re.compile(r"^\s*(?:[>❯●*]+\s*)?(\d+)\.\s+(.+?)\s*$")
+_ARROW_MENU_RE = re.compile(r"^\s*([>❯●*])\s+(.+?)\s*$")
 _CODE_RE = re.compile(r"\b[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+\b")
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1B(?:"
@@ -319,11 +320,20 @@ def _extract_oauth_ui_state(provider_id: str, output: str, raw_output: str = "")
         )):
             in_choice_block = True
         match = _MENU_OPTION_RE.match(line)
+        if not match and in_choice_block:
+            arrow_match = _ARROW_MENU_RE.match(line)
+            if arrow_match:
+                match = arrow_match
         if not match or not in_choice_block:
             continue
         value, label = match.groups()
         label = " ".join(label.split())
-        if value in seen_choice_values or not label:
+        if not label:
+            continue
+        # For arrow menus without numbers, synthesize sequential values
+        if value in (">", "❯", "●", "*"):
+            value = str(len(seen_choice_values) + 1)
+        if value in seen_choice_values:
             continue
         seen_choice_values.add(value)
         choices.append({"value": value, "label": label})
@@ -977,7 +987,7 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
             if not session_name or not _tmux_session_alive(str(session_name)):
                 return False, "OAuth session is no longer running"
             try:
-                payload = (text.rstrip("\n") + "\r").encode("utf-8")
+                payload = (text.rstrip("\n") + "\r\n").encode("utf-8")
                 master_path, err = _find_inner_pty_master_fd(str(session_name))
                 if master_path:
                     _oauth_logger().info("OAuth direct PTY write to %s", master_path)
