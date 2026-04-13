@@ -279,7 +279,15 @@ def _rebuild_wrapped_urls(lines: list[str]) -> list[str]:
         if stripped.startswith("http://") or stripped.startswith("https://"):
             current_url = stripped
         else:
-            rebuilt.append(line)
+            # Also handle URLs that appear mid-line (e.g. "visit: https://...")
+            url_match = _URL_RE.search(stripped)
+            if url_match:
+                prefix = stripped[: url_match.start()]
+                current_url = stripped[url_match.start():]
+                if prefix.strip():
+                    rebuilt.append(prefix.rstrip())
+            else:
+                rebuilt.append(line)
     if current_url:
         rebuilt.append(current_url)
     return rebuilt
