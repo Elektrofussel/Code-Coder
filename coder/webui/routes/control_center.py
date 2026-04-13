@@ -495,7 +495,7 @@ def _capture_tmux_output(session_name: str, lines: int = 240) -> str:
     if not _tmux_session_alive(session_name):
         return ""
     result = subprocess.run(
-        ["tmux", "capture-pane", "-a", "-p", "-S", f"-{lines}", "-t", session_name],
+        ["tmux", "capture-pane", "-p", "-S", f"-{lines}", "-t", session_name],
         capture_output=True,
         text=True,
         check=False,
@@ -509,7 +509,7 @@ def _start_tmux_oauth_session(session_id: str, session_plan: dict[str, Any]) -> 
     session_name = f"cc-oauth-{session_plan['provider_id']}-{session_id[:8]}"
     tmux_cmd = _tmux_shell_command(session_plan)
     result = subprocess.run(
-        ["tmux", "new-session", "-d", "-s", session_name, tmux_cmd],
+        ["tmux", "new-session", "-d", "-x", "220", "-y", "50", "-s", session_name, tmux_cmd],
         capture_output=True,
         text=True,
         check=False,
