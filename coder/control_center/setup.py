@@ -414,6 +414,19 @@ def probe_oauth_login(provider_id: str) -> tuple[bool, str]:
     if not cli_path:
         return False, f"CLI not found: {commands['cli']}"
 
+    # Fast path for Anthropic: check .claude.json directly (no network needed)
+    if provider_id == "anthropic":
+        from pathlib import Path as _Path
+        claude_json = _Path("/home/claude-code/.claude.json")
+        try:
+            data = json.loads(claude_json.read_text(encoding="utf-8"))
+            if data.get("oauthAccount") or (
+                isinstance(data.get("oauth"), dict) and data["oauth"].get("accessToken")
+            ):
+                return True, "credentials found in .claude.json"
+        except Exception:
+            pass
+
     probe_args = list(commands["probe_args"])
     runner_user = _default_claude_runner_user() if provider_id in ("kimi", "gemini") else None
     if runner_user:

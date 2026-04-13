@@ -1120,10 +1120,14 @@ class Router {
         const structured = document.getElementById('cc-oauth-structured');
         const tokenSection = document.getElementById('cc-oauth-token-section');
         const providerId = session?.provider_id || this._selectedControlCenterProvider()?.id || null;
+        const prevSessionId = this._ccOauthSessionId;
         this._ccOauthSessionId = session?.id || null;
         this._ccOauthVerified = Boolean(session?.verified);
         this._ccOauthProviderId = session?.provider_id || null;
         this._ccOauthUiState = session?.ui || null;
+        if (this._ccOauthSessionId !== prevSessionId) {
+            this._ccOauthWasRunning = true; // reset transition tracking for new session
+        }
         
         // Show/hide token input section based on backend state
         // For Anthropic/Claude, always show token field during OAuth (not for API key auth)
@@ -1244,9 +1248,16 @@ class Router {
         if (!this._ccOauthSessionId) return;
         try {
             const response = await AppState.api.getControlCenterOAuthSession(this._ccOauthSessionId);
+            const wasRunning = this._ccOauthWasRunning ?? true;
+            const isRunning = Boolean(response.data?.running);
+            this._ccOauthWasRunning = isRunning;
             this._renderControlCenterOAuthSession(response.data);
-            if (response.data?.running) {
+            if (isRunning) {
                 this._ccOauthPollTimer = window.setTimeout(() => this._pollControlCenterOAuthSession(), 1500);
+            } else if (wasRunning && !isRunning && !response.data?.verified) {
+                // Session just exited — trigger one more verify attempt
+                await new Promise(resolve => setTimeout(resolve, 1500));
+                await this._verifyControlCenterOAuth();
             }
         } catch (error) {
             if (error?.status === 404 || /OAuth session not found/i.test(String(error?.message || ''))) {
@@ -1349,9 +1360,14 @@ class Router {
             if (response?.success) {
                 Toasts?.success(t('settings.controlCenter.tokenSubmitted', 'Token submitted successfully'));
                 tokenInput.value = '';
-                // Auto-verify after token submission (delay to allow Claude to store credentials)
-                await new Promise(resolve => setTimeout(resolve, 3000));
-                await this._verifyControlCenterOAuth();
+                // Staggered auto-verify: T+3s, T+8s, T+15s, T+25s
+                const retryDelays = [3000, 5000, 7000, 10000];
+                for (const delay of retryDelays) {
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    if (this._ccOauthVerified) break;
+                    await this._verifyControlCenterOAuth();
+                    if (this._ccOauthVerified) break;
+                }
             } else {
                 throw new Error(response?.error || 'Token submission failed');
             }

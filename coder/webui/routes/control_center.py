@@ -734,6 +734,54 @@ def _get_oauth_session(session_id: str) -> dict[str, Any] | None:
         return dict(session) if session else None
 
 
+def _tmux_post_submit_monitor(session_id: str, session_name: str) -> None:
+    """Background thread: watch tmux session after token submission, auto-verify on exit."""
+    from coder.control_center.setup import probe_oauth_login
+    deadline = time.time() + 90  # max 90s watch window
+    was_alive = True
+    while time.time() < deadline:
+        alive = _tmux_session_alive(session_name)
+        if was_alive and not alive:
+            break  # session just exited
+        was_alive = alive
+        time.sleep(1.0)
+
+    # Grace period: give claude time to flush .claude.json
+    time.sleep(2.0)
+
+    # Capture whatever output remains
+    final_output = _capture_tmux_output(session_name) or ""
+
+    with _oauth_sessions_lock:
+        live = _oauth_sessions.get(session_id)
+        if not live:
+            return
+        if final_output:
+            live["output"] = final_output
+        live["running"] = False
+        live["updated_at"] = time.time()
+
+    # Retry probe up to 3 times
+    for attempt in range(3):
+        if attempt > 0:
+            time.sleep(3.0)
+        try:
+            with _oauth_sessions_lock:
+                provider_id = (_oauth_sessions.get(session_id) or {}).get("provider_id", "")
+            ok, detail = probe_oauth_login(provider_id)
+        except Exception:
+            continue
+        with _oauth_sessions_lock:
+            live = _oauth_sessions.get(session_id)
+            if not live:
+                return
+            live["verification_detail"] = detail
+            live["updated_at"] = time.time()
+            if ok:
+                live["verified"] = True
+                return
+
+
 def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | None]:
     with _oauth_sessions_lock:
         session = _oauth_sessions.get(session_id)
@@ -754,6 +802,11 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
                 if live:
                     live["output"] = _capture_tmux_output(str(session_name))
                     live["updated_at"] = time.time()
+                threading.Thread(
+                    target=_tmux_post_submit_monitor,
+                    args=(session_id, str(session_name)),
+                    daemon=True,
+                ).start()
                 return True, None
             except Exception as exc:
                 return False, str(exc)
