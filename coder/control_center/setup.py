@@ -1450,17 +1450,6 @@ def check_and_run_setup() -> bool:
 
 def get_setup_status() -> dict:
     """Get the current setup status of the Control Center."""
-    if not is_control_center_initialized():
-        mode = SystemMode.BLOCKED
-        return {
-            "initialized": False,
-            "providers": 0,
-            "subscriptions": 0,
-            "agents": 0,
-            "system_mode": mode.value,
-            "restrictions": get_mode_restrictions(mode),
-        }
-
     provider_registry = ProviderRegistry()
     subscription_registry = SubscriptionRegistry()
     agent_registry = AgentRegistry()
@@ -1470,10 +1459,12 @@ def get_setup_status() -> dict:
         for subscription in subscriptions
         if getattr(subscription, "provider_id", None)
     }
-    mode = get_system_mode()
+
+    initialized = is_control_center_initialized()
+    mode = get_system_mode() if initialized else SystemMode.BLOCKED
 
     return {
-        "initialized": True,
+        "initialized": initialized,
         "providers": len([
             provider for provider in provider_registry.list_all()
             if provider.id in configured_provider_ids

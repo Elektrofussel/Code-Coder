@@ -1176,21 +1176,17 @@ def _reset_control_center_state() -> dict[str, Any]:
 def control_center_status() -> Any:
     """Return Control Center status and current entities for the WebUI."""
     status = get_setup_status()
-    providers_detail: list[dict[str, Any]] = []
-    subscriptions_detail: list[dict[str, Any]] = []
-    agents_detail: list[dict[str, Any]] = []
-    if status.get("initialized"):
-        provider_registry = ProviderRegistry()
-        subscription_registry = SubscriptionRegistry()
-        agent_registry = AgentRegistry()
-        all_subscriptions = subscription_registry.list_all()
-        subscribed_provider_ids = {s.provider_id for s in all_subscriptions}
-        providers_detail = [
-            p.to_dict() for p in provider_registry.list_all()
-            if p.id in subscribed_provider_ids
-        ]
-        subscriptions_detail = [s.to_dict() for s in all_subscriptions]
-        agents_detail = [agent.to_dict() for agent in agent_registry.list_all()]
+    provider_registry = ProviderRegistry()
+    subscription_registry = SubscriptionRegistry()
+    agent_registry = AgentRegistry()
+    all_subscriptions = subscription_registry.list_all()
+    subscribed_provider_ids = {s.provider_id for s in all_subscriptions}
+    providers_detail = [
+        p.to_dict() for p in provider_registry.list_all()
+        if p.id in subscribed_provider_ids
+    ]
+    subscriptions_detail = [s.to_dict() for s in all_subscriptions]
+    agents_detail = [agent.to_dict() for agent in agent_registry.list_all()]
 
     return jsonify({
         "success": True,
