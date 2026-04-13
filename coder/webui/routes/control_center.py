@@ -912,7 +912,7 @@ def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None
                 inner_candidates.sort()
                 _, path = inner_candidates[0]
                 mode = "Lab1" if require_outer_dev else "Lab2"
-                current_app.logger.info(
+                _oauth_logger().info(
                     "OAuth PTY: %s-style match pid=%s path=%s outer_dev=%s",
                     mode, pid, path, outer_dev,
                 )
@@ -923,7 +923,7 @@ def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None
     try:
         all_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
     except OSError as exc:
-        current_app.logger.warning("OAuth PTY: cannot list /proc: %s", exc)
+        _oauth_logger().warning("OAuth PTY: cannot list /proc: %s", exc)
 
     descendant_pids = _get_descendant_pids(outer_pid)
 
@@ -938,12 +938,12 @@ def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None
 
     path = _scan(all_pids, require_outer_dev=True)
     if path:
-        current_app.logger.warning("OAuth PTY: global Lab1-style fallback matched")
+        _oauth_logger().warning("OAuth PTY: global Lab1-style fallback matched")
         return path, None
 
     path = _scan(all_pids, require_outer_dev=False)
     if path:
-        current_app.logger.warning("OAuth PTY: global Lab2-style fallback matched")
+        _oauth_logger().warning("OAuth PTY: global Lab2-style fallback matched")
         return path, None
 
     return None, "inner PTY not found"
@@ -954,6 +954,15 @@ def _safe_readlink(path: str) -> str:
         return os.readlink(path)
     except OSError:
         return ""
+
+
+def _oauth_logger():
+    """Return a logger that works inside and outside the Flask app context."""
+    try:
+        return current_app.logger
+    except RuntimeError:
+        import logging
+        return logging.getLogger(__name__)
 
 
 def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | None]:
@@ -971,12 +980,12 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
                 payload = (text.rstrip("\n") + "\r").encode("utf-8")
                 master_path, err = _find_inner_pty_master_fd(str(session_name))
                 if master_path:
-                    current_app.logger.info("OAuth direct PTY write to %s", master_path)
+                    _oauth_logger().info("OAuth direct PTY write to %s", master_path)
                     with open(master_path, "wb") as _mf:
                         _mf.write(payload)
                         _mf.flush()
                 else:
-                    current_app.logger.warning(
+                    _oauth_logger().warning(
                         "OAuth direct PTY write failed (%s), falling back to tmux send-keys", err
                     )
                     text_only = text.rstrip("\n")
