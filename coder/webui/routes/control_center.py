@@ -640,6 +640,7 @@ def _drain_oauth_output(session_id: str, master_fd: int) -> bool:
 
 def _start_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str | None]:
     _cleanup_oauth_sessions()
+    _cleanup_orphan_tmux_sessions(provider_id)
     session_id = str(uuid.uuid4())
     session = {
         "id": session_id,
@@ -659,10 +660,15 @@ def _start_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
         "screen": None,
         "_pending": True,
     }
+    # Kill any existing running sessions for this provider
+    stale_sessions: list[dict[str, Any]] = []
     with _oauth_sessions_lock:
-        for existing in _oauth_sessions.values():
+        for sid, existing in list(_oauth_sessions.items()):
             if existing.get("provider_id") == provider_id and existing.get("running"):
-                return existing, None
+                stale_sessions.append(_oauth_sessions.pop(sid))
+        _oauth_sessions[session_id] = session
+    for stale in stale_sessions:
+        _terminate_oauth_process(stale)
         _oauth_sessions[session_id] = session
     session_plan, error = _build_oauth_session(provider_id)
     if error:
@@ -733,6 +739,14 @@ def _start_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
             if live:
                 live["reader"] = reader
                 session = dict(live)
+    elif transport == "tmux" and tmux_session:
+        # Start auto-verify monitor for tmux sessions (handles CLI that polls automatically)
+        auto_verify = threading.Thread(
+            target=_tmux_auto_verify_monitor,
+            args=(session_id, tmux_session, provider_id),
+            daemon=True,
+        )
+        auto_verify.start()
     return session, None
 
 
@@ -766,6 +780,59 @@ def _get_oauth_session(session_id: str) -> dict[str, Any] | None:
     with _oauth_sessions_lock:
         session = _oauth_sessions.get(session_id)
         return dict(session) if session else None
+
+
+def _tmux_auto_verify_monitor(session_id: str, session_name: str, provider_id: str) -> None:
+    """Background thread: auto-verify tmux OAuth sessions without requiring user input.
+
+    For providers like Anthropic where the CLI handles the OAuth flow automatically
+    (polling platform.claude.com), this monitor detects when the CLI process finishes
+    and runs the verification probe automatically.
+    """
+    from coder.control_center.setup import probe_oauth_login
+
+    # Watch for session exit (max 10 minutes)
+    deadline = time.time() + 600
+    was_alive = True
+    while time.time() < deadline:
+        alive = _tmux_session_alive(session_name)
+        if was_alive and not alive:
+            break  # session just exited
+        was_alive = alive
+        time.sleep(2.0)
+
+    # Grace period: let claude flush .claude.json
+    time.sleep(3.0)
+
+    # Capture final output
+    final_output = _capture_tmux_output(session_name) or ""
+
+    with _oauth_sessions_lock:
+        live = _oauth_sessions.get(session_id)
+        if not live:
+            return
+        if final_output:
+            live["output"] = final_output
+        live["running"] = False
+        live["updated_at"] = time.time()
+
+    # Retry probe up to 3 times with backoff
+    for attempt in range(3):
+        if attempt > 0:
+            time.sleep(3.0 * attempt)
+        try:
+            ok, detail = probe_oauth_login(provider_id)
+        except Exception:
+            continue
+        with _oauth_sessions_lock:
+            live = _oauth_sessions.get(session_id)
+            if not live:
+                return
+            live["verification_detail"] = detail
+            live["updated_at"] = time.time()
+            if ok:
+                live["verified"] = True
+                return
 
 
 def _tmux_post_submit_monitor(session_id: str, session_name: str) -> None:

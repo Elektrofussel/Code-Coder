@@ -113,14 +113,13 @@ def sync_cc_to_config() -> dict:
 
     cfg = load_cfg()
 
-    if not is_control_center_initialized():
-        return cfg
-
     pr = ProviderRegistry()
     sr = SubscriptionRegistry()
     ar = AgentRegistry()
 
     cc_agents = ar.list_all()
+    if not cc_agents:
+        return cfg
     cc_providers = {p.id: p for p in pr.list_all()}
     for provider_id, provider in list(cc_providers.items()):
         default = get_default_provider(provider_id)
@@ -310,22 +309,16 @@ def sync_cc_to_config() -> dict:
 
 
 def ensure_cc_or_fail() -> None:
-    """Check that CC is initialized and in READY mode, or raise SystemExit.
+    """Check that CC is not BLOCKED, or raise SystemExit.
 
     Called before coder code/run to enforce the CC-first architecture.
     """
-    if not is_control_center_initialized():
-        raise SystemExit(
-            "AI Control Center nicht eingerichtet.\n"
-            "Bitte zuerst: coder admin  (oder: coder setup --wizard)\n"
-            "Das Control Center muss eingerichtet sein, bevor coder code/run gestartet werden kann."
-        )
-
     mode = get_system_mode()
     if mode == SystemMode.BLOCKED:
         raise SystemExit(
-            "AI Control Center ist blockiert (fehlende Provider/Subscriptions/Agents).\n"
-            "Bitte einrichten: coder admin"
+            "AI Control Center ist blockiert.\n"
+            "Bitte zuerst: coder admin  (oder: coder setup --wizard)\n"
+            "Das Control Center muss eingerichtet sein, bevor coder code/run gestartet werden kann."
         )
 
     if mode == SystemMode.DEGRADED:

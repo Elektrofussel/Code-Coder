@@ -85,18 +85,25 @@ def get_system_mode() -> SystemMode:
     """Determine the current system operational mode.
 
     READY:    CC initialized + at least one VALID credential (tested)
-    DEGRADED: CC initialized but credentials missing, untested, or invalid.
+    DEGRADED: Entities exist but credentials missing, untested, or invalid.
+              Also DEGRADED when initialized=false but registry data exists
+              (e.g. strict-mode setup wrote entities then reset the flag).
               Agent execution is allowed with a warning.
-    BLOCKED:  CC not initialized or missing required entities.
+    BLOCKED:  CC not initialized AND missing required entities.
     """
-    if not is_control_center_initialized():
-        return SystemMode.BLOCKED
+    initialized = is_control_center_initialized()
 
-    # Check for minimum entities
     pr = ProviderRegistry()
     sr = SubscriptionRegistry()
     ar = AgentRegistry()
-    if not (pr.list_all() and sr.list_all() and ar.list_all()):
+    has_entities = bool(pr.list_all() and sr.list_all() and ar.list_all())
+
+    if not initialized:
+        if has_entities:
+            return SystemMode.DEGRADED
+        return SystemMode.BLOCKED
+
+    if not has_entities:
         return SystemMode.BLOCKED
 
     # Check credential state
@@ -108,10 +115,8 @@ def get_system_mode() -> SystemMode:
             valid_creds = [c for c in creds if c.status == CredentialStatus.VALID and c.is_set()]
             if valid_creds:
                 return SystemMode.READY
-            # All credentials exist but none are VALID
             return SystemMode.DEGRADED
         else:
-            # No credentials at all
             return SystemMode.DEGRADED
     except Exception:
         return SystemMode.DEGRADED
@@ -335,24 +340,23 @@ def run_setup_wizard(
     # Strict mode enforcement
     if strict:
         if not api_key and not oauth_verified:
-            set_control_center_initialized(False)
             result["success"] = False
-            result["system_mode"] = SystemMode.BLOCKED.value
+            result["system_mode"] = SystemMode.DEGRADED.value
             result["errors"].append(
-                "Strict mode: Setup blocked - no credentials provided. "
-                "Run with api_key/oauth_verified or set strict=False for DEGRADED mode."
+                "Strict mode: No credentials provided. "
+                "Add credentials via api_key or OAuth verification to reach READY mode. "
+                "Current state: DEGRADED."
             )
             return result
 
-        # If credential was provided but validation failed, block in strict mode
+        # If credential was provided but validation failed
         from .credentials import CredentialStatus
         if credential and credential.status == CredentialStatus.INVALID:
-            set_control_center_initialized(False)
             result["success"] = False
-            result["system_mode"] = SystemMode.BLOCKED.value
+            result["system_mode"] = SystemMode.DEGRADED.value
             result["errors"].append(
                 f"Strict mode: Credential validation failed - {credential.validation_error}. "
-                "Fix the API key or set strict=False for DEGRADED mode."
+                "Fix the API key or set strict=False."
             )
             return result
 
@@ -1471,7 +1475,7 @@ def get_setup_status() -> dict:
     }
 
     initialized = is_control_center_initialized()
-    mode = get_system_mode() if initialized else SystemMode.BLOCKED
+    mode = get_system_mode()
 
     return {
         "initialized": initialized,

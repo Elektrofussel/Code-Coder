@@ -1261,11 +1261,11 @@ class TestSystemMode(unittest.TestCase):
         self.assertEqual(mode, SystemMode.DEGRADED)
 
     def test_blocked_strict_no_credentials(self):
-        """Strict mode (default) blocks setup without credentials."""
+        """Strict mode without credentials returns DEGRADED (entities exist but no creds)."""
         from coder.control_center.setup import run_setup_wizard, SystemMode
         result = run_setup_wizard(interactive=False, provider_id="anthropic")
         self.assertFalse(result["success"])
-        self.assertEqual(result["system_mode"], SystemMode.BLOCKED.value)
+        self.assertEqual(result["system_mode"], SystemMode.DEGRADED.value)
 
     def test_ready_when_valid_credential(self):
         from coder.control_center.setup import get_system_mode, SystemMode, run_setup_wizard
