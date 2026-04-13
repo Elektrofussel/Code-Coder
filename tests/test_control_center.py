@@ -1439,7 +1439,7 @@ class TestInteractiveControlCenterSetup(unittest.TestCase):
                     ) as run_mock:
                         self.assertTrue(_run_oauth_login(console, "anthropic"))
 
-            self.assertEqual(call_mock.call_args[0][0], [str(cli)])
+            self.assertEqual(call_mock.call_args[0][0], [str(cli), "auth", "login"])
             self.assertEqual(run_mock.call_args[0][0], [str(cli), "-p", "Reply exactly: OK"])
             self.assertTrue(any("nicht im PATH" in msg for msg in console.messages))
 

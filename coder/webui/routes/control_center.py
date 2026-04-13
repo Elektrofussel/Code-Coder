@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Any
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
 from coder.control_center import credentials as credentials_mod
 from coder.control_center.bridge import sync_cc_to_config
@@ -511,9 +511,33 @@ def _capture_tmux_output(session_name: str, lines: int = 240) -> str:
     return _sanitize_oauth_output(result.stdout or result.stderr or "")
 
 
+def _cleanup_orphan_tmux_sessions(provider_id: str) -> None:
+    """Kill tmux sessions for this provider that are not tracked in memory."""
+    if not shutil.which("tmux"):
+        return
+    result = subprocess.run(
+        ["tmux", "list-sessions", "-F", "#{session_name}"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        return
+    prefix = f"cc-oauth-{provider_id}-"
+    known: set[str] = set()
+    with _oauth_sessions_lock:
+        for sess in _oauth_sessions.values():
+            tmux_session = sess.get("tmux_session")
+            if tmux_session:
+                known.add(str(tmux_session))
+    for line in result.stdout.splitlines():
+        name = line.strip()
+        if name.startswith(prefix) and name not in known:
+            subprocess.run(["tmux", "kill-session", "-t", name], check=False)
+
+
 def _start_tmux_oauth_session(session_id: str, session_plan: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     if not shutil.which("tmux"):
         return None, "tmux not found"
+    _cleanup_orphan_tmux_sessions(session_plan["provider_id"])
     session_name = f"cc-oauth-{session_plan['provider_id']}-{session_id[:8]}"
     tmux_cmd = _tmux_shell_command(session_plan)
     result = subprocess.run(
@@ -782,70 +806,111 @@ def _tmux_post_submit_monitor(session_id: str, session_name: str) -> None:
                 return
 
 
+def _get_descendant_pids(root_pid: int) -> list[int]:
+    """Return all descendant PIDs of root_pid by walking /proc PPid links."""
+    try:
+        all_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return []
+
+    parent_map: dict[int, list[int]] = {}
+    for pid in all_pids:
+        try:
+            with open(f"/proc/{pid}/status", "rb") as f:
+                for line in f:
+                    if line.startswith(b"PPid:"):
+                        ppid = int(line.split()[1])
+                        parent_map.setdefault(ppid, []).append(pid)
+                        break
+        except (OSError, ValueError):
+            continue
+
+    pids: list[int] = []
+    queue = [root_pid]
+    while queue:
+        current = queue.pop(0)
+        if current != root_pid:
+            pids.append(current)
+        queue.extend(parent_map.get(current, []))
+    return pids
+
+
+def _pts_number(path: str) -> int:
+    try:
+        return int(path.rsplit("/", 1)[-1])
+    except ValueError:
+        return -1
+
+
 def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None]:
     """
-    Find the inner PTY master fd path for a tmux+sudo use_pty session.
+    Find the inner PTY fd path for a tmux+sudo use_pty session.
 
-    sudo's use_pty wraps the command in a new PTY (e.g. pts/4).  The relay
-    sudo process holds the master side of that PTY as fd 10.  tmux send-keys
+    sudo's use_pty wraps the command in a new PTY (e.g. pts/4).  tmux send-keys
     only reaches pts/3 (the outer tmux PTY), but the actual command (claude)
-    reads from pts/4.  Writing directly to the inner master bypasses the
+    reads from pts/4.  Writing directly to the inner PTY bypasses the
     broken sudo relay.
 
-    Returns (path_to_master_fd, error_string).
+    Returns (path_to_fd, error_string).
     """
-    # Get the pane PID (outer sudo relay, on the tmux PTY)
     pane_result = subprocess.run(
         ["tmux", "display-message", "-t", tmux_session, "-p", "#{pane_pid}"],
         capture_output=True, text=True, check=False,
     )
     if pane_result.returncode != 0:
         return None, "tmux display-message failed"
-    outer_pid = pane_result.stdout.strip()
-    if not outer_pid.isdigit():
-        return None, f"unexpected pane_pid: {outer_pid!r}"
+    outer_pid_str = pane_result.stdout.strip()
+    if not outer_pid_str.isdigit():
+        return None, f"unexpected pane_pid: {outer_pid_str!r}"
+    outer_pid = int(outer_pid_str)
 
-    # Walk all sudo-lineage processes looking for one that holds the inner
-    # PTY master (a /dev/pts/N fd that is NOT the outer PTY).
     outer_tty_result = subprocess.run(
-        ["ps", "-p", outer_pid, "-o", "tty="],
+        ["ps", "-p", outer_pid_str, "-o", "tty="],
         capture_output=True, text=True, check=False,
     )
-    outer_tty = outer_tty_result.stdout.strip()  # e.g. "pts/3"
-
-    try:
-        all_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
-    except OSError:
-        return None, "cannot list /proc"
-
+    outer_tty = outer_tty_result.stdout.strip()
     outer_dev = f"/dev/{outer_tty}" if outer_tty else ""
 
-    for pid in all_pids:
+    # Prefer descendants of the pane PID; fallback to all PIDs if that yields nothing.
+    candidate_pids = _get_descendant_pids(outer_pid)
+    if not candidate_pids:
+        try:
+            candidate_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+        except OSError:
+            return None, "cannot list /proc"
+
+    for pid in candidate_pids:
         fd_dir = f"/proc/{pid}/fd"
         try:
             fds = os.listdir(fd_dir)
         except OSError:
             continue
-        # Build a set of resolved targets for this process's open fds
         targets: dict[str, str] = {}
         for fd in fds:
             t = _safe_readlink(f"{fd_dir}/{fd}")
             if t:
                 targets[fd] = t
 
-        # Must have the outer PTY open (proves it belongs to our sudo chain)
+        # Must have the outer PTY open to belong to our tmux/sudo chain
         if outer_dev and outer_dev not in targets.values():
             continue
 
-        # Look for a pts fd that is NOT the outer PTY (= inner PTY master)
+        # If multiple inner PTY candidates exist, prefer the one numerically
+        # closest to the outer PTY (common sudo use_pty layout: pts/3 -> pts/4).
+        inner_candidates: list[tuple[int, str, str]] = []
         for fd, target in targets.items():
             if not target.startswith("/dev/pts/"):
                 continue
             if target == outer_dev:
                 continue
+            inner_candidates.append((abs(_pts_number(target) - _pts_number(outer_dev)), fd, target))
+
+        if inner_candidates:
+            inner_candidates.sort()
+            _, fd, _target = inner_candidates[0]
             return f"{fd_dir}/{fd}", None
 
-    return None, "inner PTY master not found"
+    return None, "inner PTY not found"
 
 
 def _safe_readlink(path: str) -> str:
@@ -868,13 +933,16 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
                 return False, "OAuth session is no longer running"
             try:
                 payload = (text.rstrip("\n") + "\r").encode("utf-8")
-                # Try direct write to the inner PTY master (bypasses sudo relay)
-                master_path, _err = _find_inner_pty_master_fd(str(session_name))
+                master_path, err = _find_inner_pty_master_fd(str(session_name))
                 if master_path:
+                    current_app.logger.info("OAuth direct PTY write to %s", master_path)
                     with open(master_path, "wb") as _mf:
                         _mf.write(payload)
+                        _mf.flush()
                 else:
-                    # Fallback: tmux send-keys (may not work under sudo use_pty)
+                    current_app.logger.warning(
+                        "OAuth direct PTY write failed (%s), falling back to tmux send-keys", err
+                    )
                     text_only = text.rstrip("\n")
                     if text_only:
                         subprocess.run(["tmux", "send-keys", "-t", str(session_name), "-l", text_only], check=False)
@@ -889,7 +957,7 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
                     daemon=True,
                 ).start()
                 return True, None
-            except Exception as exc:
+            except (OSError, PermissionError, ValueError) as exc:
                 return False, str(exc)
         master_fd = session["master_fd"]
     try:
