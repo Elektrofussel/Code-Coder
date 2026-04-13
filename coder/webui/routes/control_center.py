@@ -572,34 +572,40 @@ def _start_tmux_oauth_session(session_id: str, session_plan: dict[str, Any]) -> 
 
 
 def _oauth_reader(session_id: str) -> None:
-    while True:
-        with _oauth_sessions_lock:
-            session = _oauth_sessions.get(session_id)
-            if not session:
-                return
-            master_fd = session["master_fd"]
-            process = session["process"]
-        try:
-            ready, _, _ = select.select([master_fd], [], [], 0.5)
-        except (OSError, ValueError):
-            ready = []
-        if ready:
-            _drain_oauth_output(session_id, master_fd)
-        return_code = process.poll()
-        if return_code is not None:
+    try:
+        while True:
             with _oauth_sessions_lock:
-                live = _oauth_sessions.get(session_id)
-                if not live:
+                session = _oauth_sessions.get(session_id)
+                if not session:
                     return
-                live["running"] = False
-                live["returncode"] = return_code
-                live["updated_at"] = time.time()
-            deadline = time.time() + 1.0
-            while time.time() < deadline:
-                if not _drain_oauth_output(session_id, master_fd):
-                    break
-                time.sleep(0.05)
-            return
+                master_fd = session["master_fd"]
+                process = session["process"]
+            try:
+                ready, _, _ = select.select([master_fd], [], [], 0.5)
+            except (OSError, ValueError):
+                ready = []
+            if ready:
+                _drain_oauth_output(session_id, master_fd)
+            return_code = process.poll()
+            if return_code is not None:
+                with _oauth_sessions_lock:
+                    live = _oauth_sessions.get(session_id)
+                    if not live:
+                        return
+                    live["running"] = False
+                    live["returncode"] = return_code
+                    live["updated_at"] = time.time()
+                deadline = time.time() + 1.0
+                while time.time() < deadline:
+                    if not _drain_oauth_output(session_id, master_fd):
+                        break
+                    time.sleep(0.05)
+                return
+    finally:
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
 
 
 def _drain_oauth_output(session_id: str, master_fd: int) -> bool:

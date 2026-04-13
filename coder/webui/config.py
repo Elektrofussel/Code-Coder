@@ -68,7 +68,7 @@ MAX_UPLOAD_SIZE = int(os.getenv("CODER_MAX_UPLOAD_SIZE", "104857600"))  # 100MB 
 
 # Database configuration
 DATABASE_URL = os.getenv("CODER_DATABASE_URL", f"sqlite:///{DATA_DIR / 'coder.db'}")
-USE_DATABASE = os.getenv("CODER_USE_DATABASE", "true").lower() == "true"
+USE_DATABASE = os.getenv("CODER_USE_DATABASE", "true").lower() in ("true", "1", "yes")
 
 # In-memory response caching is only process-local. It is disabled automatically
 # when multiple workers are configured unless explicitly forced on.

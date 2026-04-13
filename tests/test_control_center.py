@@ -29,6 +29,7 @@ class TestCredentialStore(unittest.TestCase):
         creds_mod.SECRETS_FILE = self._orig_path
         import coder.control_center.credentials as m
         m._credential_store = None
+        m._credential_payload_cache.clear()
 
     def test_create_and_get_secret(self):
         from coder.control_center.credentials import CredentialStore, CredentialType, CredentialStatus

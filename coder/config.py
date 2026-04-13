@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -248,6 +249,7 @@ def save_cfg(cfg: dict) -> None:
 
 _CFG_CACHE: dict | None = None
 _CFG_CACHE_MTIME: float | None = None
+_cfg_cache_lock = threading.RLock()
 
 
 def _get_cfg_cached() -> dict:
@@ -256,27 +258,29 @@ def _get_cfg_cached() -> dict:
     Uses mtime-based invalidation so external changes to config.json are detected.
     """
     global _CFG_CACHE, _CFG_CACHE_MTIME
-    try:
-        current_mtime = CFG.stat().st_mtime_ns
-    except FileNotFoundError:
-        current_mtime = None
-
-    if _CFG_CACHE is None or _CFG_CACHE_MTIME != current_mtime:
+    with _cfg_cache_lock:
         try:
-            _CFG_CACHE = load_cfg()
-            _CFG_CACHE_MTIME = current_mtime
-        except Exception as exc:
-            logger.warning("Failed to load config from %s: %s", CFG, exc)
-            _CFG_CACHE = {}
-            _CFG_CACHE_MTIME = None
-    return _CFG_CACHE
+            current_mtime = CFG.stat().st_mtime_ns
+        except FileNotFoundError:
+            current_mtime = None
+
+        if _CFG_CACHE is None or _CFG_CACHE_MTIME != current_mtime:
+            try:
+                _CFG_CACHE = load_cfg()
+                _CFG_CACHE_MTIME = current_mtime
+            except Exception as exc:
+                logger.warning("Failed to load config from %s: %s", CFG, exc)
+                _CFG_CACHE = {}
+                _CFG_CACHE_MTIME = None
+        return _CFG_CACHE
 
 
 def invalidate_cfg_cache() -> None:
     """Invalidate the config cache to force a reload on next access."""
     global _CFG_CACHE, _CFG_CACHE_MTIME
-    _CFG_CACHE = None
-    _CFG_CACHE_MTIME = None
+    with _cfg_cache_lock:
+        _CFG_CACHE = None
+        _CFG_CACHE_MTIME = None
 
 
 def append_log(line: str, level: str = 'INFO', **context) -> None:

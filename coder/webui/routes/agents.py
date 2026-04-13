@@ -75,20 +75,21 @@ def _get_cached_health(agent_name: str, cmd: str, force_fresh: bool = False) -> 
             return result
     
     # Stagger health checks to avoid thundering herd
-    elapsed_since_last = (now - _last_health_check_time) * 1000
-    if elapsed_since_last < _HEALTH_STAGGER_INTERVAL_MS:
-        # Return a quick "pending" status instead of blocking
-        pending_result = {
-            "status": "checking",
-            "latency_ms": None,
-            "version": None,
-            "cached": False,
-            "pending": True,
-            "checked_at": now,
-        }
-        return pending_result
-    
-    _last_health_check_time = now
+    with _health_check_cache_lock:
+        elapsed_since_last = (now - _last_health_check_time) * 1000
+        if elapsed_since_last < _HEALTH_STAGGER_INTERVAL_MS:
+            # Return a quick "pending" status instead of blocking
+            pending_result = {
+                "status": "checking",
+                "latency_ms": None,
+                "version": None,
+                "cached": False,
+                "pending": True,
+                "checked_at": now,
+            }
+            return pending_result
+        
+        _last_health_check_time = now
     
     # Perform fresh health check
     health = check_agent_health(cmd)

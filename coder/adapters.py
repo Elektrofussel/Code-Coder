@@ -748,6 +748,9 @@ def _openai_request(url: str, data: bytes, headers: dict[str, str], timeout: int
     if proc.is_alive():
         proc.terminate()
         proc.join(5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5)
         raise RuntimeError(f'timed out after {timeout} seconds')
     if queue.empty():
         raise RuntimeError('empty provider response')

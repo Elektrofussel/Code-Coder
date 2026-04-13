@@ -1045,27 +1045,30 @@ def stream_logs() -> Response:
         def runtime_stream() -> Generator[str, None, None]:
             sent = 0
             idle_cycles = 0
-            while True:
-                logs = _tail_runtime_logs(project["path"], 500)
-                if sent > len(logs):
-                    sent = 0
-                for line in logs[sent:]:
-                    yield f"data: {json.dumps({'type': 'log', 'message': line})}\n\n"
-                sent = len(logs)
+            try:
+                while True:
+                    logs = _tail_runtime_logs(project["path"], 500)
+                    if sent > len(logs):
+                        sent = 0
+                    for line in logs[sent:]:
+                        yield f"data: {json.dumps({'type': 'log', 'message': line})}\n\n"
+                    sent = len(logs)
 
-                current = _status_from_supervisor(project["id"]) or {}
-                yield f"data: {json.dumps({'type': 'status', 'data': current})}\n\n"
+                    current = _status_from_supervisor(project["id"]) or {}
+                    yield f"data: {json.dumps({'type': 'status', 'data': current})}\n\n"
 
-                current_status = str(current.get("status") or OrchestratorStatus.IDLE.value)
-                if current_status not in CONTROLLABLE_RUNTIME_STATUSES:
-                    idle_cycles += 1
-                else:
-                    idle_cycles = 0
+                    current_status = str(current.get("status") or OrchestratorStatus.IDLE.value)
+                    if current_status not in CONTROLLABLE_RUNTIME_STATUSES:
+                        idle_cycles += 1
+                    else:
+                        idle_cycles = 0
 
-                if idle_cycles >= 2:
-                    yield "data: [DONE]\n\n"
-                    break
-                time.sleep(1)
+                    if idle_cycles >= 2:
+                        yield "data: [DONE]\n\n"
+                        break
+                    time.sleep(1)
+            except GeneratorExit:
+                return
 
         return Response(
             runtime_stream(),

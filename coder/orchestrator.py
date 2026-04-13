@@ -4045,44 +4045,47 @@ Deine Antwort:"""
 _boss_chat_agent_active = threading.Event()
 _boss_chat_agent_thread = None
 _boss_chat_agent_project_root = None  # Store project_root for shutdown
+_boss_chat_agent_lock = threading.Lock()
 
 
 def _start_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
     """Start the background Boss chat polling agent."""
     global _boss_chat_agent_thread, _boss_chat_agent_project_root
 
-    if _boss_chat_agent_active.is_set():
-        return  # Already running
+    with _boss_chat_agent_lock:
+        if _boss_chat_agent_active.is_set():
+            return  # Already running
 
-    _boss_chat_agent_active.set()
-    _boss_chat_agent_project_root = project_root  # Store for shutdown
+        _boss_chat_agent_active.set()
+        _boss_chat_agent_project_root = project_root  # Store for shutdown
 
-    def run():
-        try:
-            _run_boss_chat_agent(project_root, cfg, roles)
-        finally:
-            _boss_chat_agent_active.clear()
+        def run():
+            try:
+                _run_boss_chat_agent(project_root, cfg, roles)
+            finally:
+                _boss_chat_agent_active.clear()
 
-    _boss_chat_agent_thread = threading.Thread(target=run, daemon=True)
-    _boss_chat_agent_thread.start()
+        _boss_chat_agent_thread = threading.Thread(target=run, daemon=True)
+        _boss_chat_agent_thread.start()
 
 
 def _stop_boss_chat_agent() -> None:
     """Stop the background Boss chat polling agent."""
     global _boss_chat_agent_thread, _boss_chat_agent_project_root
-    _boss_chat_agent_active.clear()
-    # Write shutdown signal so boss_chat() loop can exit
-    # Use stored project_root to ensure we write to the same location
-    if _boss_chat_agent_project_root:
-        try:
-            shutdown_file = _boss_chat_agent_project_root / '.coder' / 'boss_chat_shutdown'
-            shutdown_file.write_text('shutdown', encoding='utf-8')
-        except Exception as e:
-            log(f'boss-chat shutdown signal failed: {e}')
-    # Wait for thread to finish before clearing reference
-    if _boss_chat_agent_thread is not None:
-        _boss_chat_agent_thread.join(timeout=2.0)
-    _boss_chat_agent_thread = None
+    with _boss_chat_agent_lock:
+        _boss_chat_agent_active.clear()
+        # Write shutdown signal so boss_chat() loop can exit
+        # Use stored project_root to ensure we write to the same location
+        if _boss_chat_agent_project_root:
+            try:
+                shutdown_file = _boss_chat_agent_project_root / '.coder' / 'boss_chat_shutdown'
+                shutdown_file.write_text('shutdown', encoding='utf-8')
+            except Exception as e:
+                log(f'boss-chat shutdown signal failed: {e}')
+        # Wait for thread to finish before clearing reference
+        if _boss_chat_agent_thread is not None:
+            _boss_chat_agent_thread.join(timeout=2.0)
+        _boss_chat_agent_thread = None
 
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ BUFFER_SIZE = 100
 _buffer_lock = Lock()
 
 bp = Blueprint("middleware", __name__, url_prefix="/api")
+logger = logging.getLogger(__name__)
 
 
 def _should_audit_log(endpoint: str | None, method: str, path: str) -> bool:
@@ -86,19 +88,19 @@ def log_audit_event(action: str, details: dict | None = None, user: str | None =
 
 def _flush_audit_buffer() -> None:
     """Write buffered audit entries to disk."""
-    global AUDIT_BUFFER
     
-    if not AUDIT_BUFFER:
-        return
-    
-    try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        with open(AUDIT_LOG_FILE, "a") as f:
-            for entry in AUDIT_BUFFER:
-                f.write(json.dumps(entry) + "\n")
-        AUDIT_BUFFER = []
-    except Exception as e:
-        print(f"[Audit] Failed to write log: {e}")
+    with _buffer_lock:
+        if not AUDIT_BUFFER:
+            return
+        
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            with open(AUDIT_LOG_FILE, "a") as f:
+                for entry in AUDIT_BUFFER:
+                    f.write(json.dumps(entry) + "\n")
+            AUDIT_BUFFER.clear()
+        except Exception as e:
+            print(f"[Audit] Failed to write log: {e}")
 
 
 def register_audit_middleware(app) -> None:
@@ -121,8 +123,8 @@ def register_audit_middleware(app) -> None:
         try:
             if request.is_json:
                 details["request"] = _mask_sensitive_data(request.get_json())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Audit request body read failed: %s", exc)
         
         log_audit_event(
             action=getattr(g, "audit_action", "unknown"),

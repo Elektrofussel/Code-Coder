@@ -1019,22 +1019,21 @@ def _install_generator(
             
             env_vars = {"NON_INTERACTIVE": "1", "CODER_BRANCH": update_branch}
             
+            process = subprocess.Popen(
+                [
+                    "bash",
+                    str(INSTALL_SCRIPT),
+                    "--non-interactive",
+                    "--code-coder-only",
+                    "--skip-system-deps",
+                ],
+                cwd=str(REPO_PATH),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env={**os.environ, **env_vars},
+            )
             try:
-                process = subprocess.Popen(
-                    [
-                        "bash",
-                        str(INSTALL_SCRIPT),
-                        "--non-interactive",
-                        "--code-coder-only",
-                        "--skip-system-deps",
-                    ],
-                    cwd=str(REPO_PATH),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    env={**os.environ, **env_vars},
-                )
-                
                 try:
                     for line in process.stdout:
                         line = line.strip()
@@ -1087,6 +1086,10 @@ def _install_generator(
                 })
                 _write_last_update_state(update_state)
                 yield emit("error", f"Failed to run install script: {str(e)}", rollback=rollback)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
                 
         else:
             yield emit("progress", "Fetching from remote...", percent=20)

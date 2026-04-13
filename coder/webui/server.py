@@ -3,6 +3,7 @@
 import logging
 import socket
 import sys
+import threading
 import time
 import traceback
 from datetime import timedelta
@@ -10,7 +11,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Generator
 
-from flask import Flask, Response, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, current_app, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 # Import config early for decorators that depend on it
@@ -77,6 +78,7 @@ _upload_rate_limit_last_cleanup = 0
 # Simple in-memory cache
 _cache = {}
 _cache_ttl = {}
+_server_lock = threading.RLock()
 
 
 class APIVersionPrefixMiddleware:
@@ -125,15 +127,16 @@ def cached(timeout=60):
             cache_key = f"{request.path}:{str(request.args.to_dict())}"
             now = time.time()
             
-            # Check if cached result is still valid
-            if cache_key in _cache and _cache_ttl.get(cache_key, 0) > now:
-                return _cache[cache_key]
-            
-            # Execute and cache
-            result = f(*args, **kwargs)
-            _cache[cache_key] = result
-            _cache_ttl[cache_key] = now + timeout
-            return result
+            with _server_lock:
+                # Check if cached result is still valid
+                if cache_key in _cache and _cache_ttl.get(cache_key, 0) > now:
+                    return _cache[cache_key]
+                
+                # Execute and cache
+                result = f(*args, **kwargs)
+                _cache[cache_key] = result
+                _cache_ttl[cache_key] = now + timeout
+                return result
         return decorated_function
     return decorator
 
@@ -147,41 +150,43 @@ def clear_cache():
 def _cleanup_rate_limit_store(now: float, window: float) -> None:
     """Clean up old entries from all IPs to prevent memory leaks."""
     global _rate_limit_last_cleanup
-    if now - _rate_limit_last_cleanup < _rate_limit_cleanup_interval:
-        return
-    
-    _rate_limit_last_cleanup = now
-    expired_keys = []
-    for key, timestamps in _rate_limit_store.items():
-        valid_timestamps = [t for t in timestamps if now - t < window]
-        if valid_timestamps:
-            _rate_limit_store[key] = valid_timestamps
-        else:
-            expired_keys.append(key)
-    
-    # Remove empty entries
-    for key in expired_keys:
-        del _rate_limit_store[key]
+    with _server_lock:
+        if now - _rate_limit_last_cleanup < _rate_limit_cleanup_interval:
+            return
+        
+        _rate_limit_last_cleanup = now
+        expired_keys = []
+        for key, timestamps in _rate_limit_store.items():
+            valid_timestamps = [t for t in timestamps if now - t < window]
+            if valid_timestamps:
+                _rate_limit_store[key] = valid_timestamps
+            else:
+                expired_keys.append(key)
+        
+        # Remove empty entries
+        for key in expired_keys:
+            del _rate_limit_store[key]
 
 
 def _cleanup_upload_rate_limit_store(now: float, window: float) -> None:
     """Clean up old entries from upload rate limit store to prevent memory leaks."""
     global _upload_rate_limit_last_cleanup
-    if now - _upload_rate_limit_last_cleanup < _rate_limit_cleanup_interval:
-        return
-    
-    _upload_rate_limit_last_cleanup = now
-    expired_keys = []
-    for key, timestamps in _upload_rate_limit_store.items():
-        valid_timestamps = [t for t in timestamps if now - t < window]
-        if valid_timestamps:
-            _upload_rate_limit_store[key] = valid_timestamps
-        else:
-            expired_keys.append(key)
-    
-    # Remove empty entries
-    for key in expired_keys:
-        del _upload_rate_limit_store[key]
+    with _server_lock:
+        if now - _upload_rate_limit_last_cleanup < _rate_limit_cleanup_interval:
+            return
+        
+        _upload_rate_limit_last_cleanup = now
+        expired_keys = []
+        for key, timestamps in _upload_rate_limit_store.items():
+            valid_timestamps = [t for t in timestamps if now - t < window]
+            if valid_timestamps:
+                _upload_rate_limit_store[key] = valid_timestamps
+            else:
+                expired_keys.append(key)
+        
+        # Remove empty entries
+        for key in expired_keys:
+            del _upload_rate_limit_store[key]
 
 
 def rate_limit(max_requests=100, window=60):
@@ -195,23 +200,24 @@ def rate_limit(max_requests=100, window=60):
             key = request.remote_addr
             now = time.time()
             
-            # Global cleanup of old entries (prevents memory leak)
-            _cleanup_rate_limit_store(now, window)
-            
-            # Clean old entries for current IP
-            if key in _rate_limit_store:
-                _rate_limit_store[key] = [t for t in _rate_limit_store[key] if now - t < window]
-            else:
-                _rate_limit_store[key] = []
-            
-            # Check limit
-            if len(_rate_limit_store[key]) >= max_requests:
-                return jsonify({
-                    "success": False,
-                    "error": "Rate limit exceeded. Try again later."
-                }), 429
-            
-            _rate_limit_store[key].append(now)
+            with _server_lock:
+                # Global cleanup of old entries (prevents memory leak)
+                _cleanup_rate_limit_store(now, window)
+                
+                # Clean old entries for current IP
+                if key in _rate_limit_store:
+                    _rate_limit_store[key] = [t for t in _rate_limit_store[key] if now - t < window]
+                else:
+                    _rate_limit_store[key] = []
+                
+                # Check limit
+                if len(_rate_limit_store[key]) >= max_requests:
+                    return jsonify({
+                        "success": False,
+                        "error": "Rate limit exceeded. Try again later."
+                    }), 429
+                
+                _rate_limit_store[key].append(now)
             return f(*args, **kwargs)
         return decorated_function
     return decorator
@@ -236,23 +242,24 @@ def upload_rate_limit(max_uploads=10, window=60):
             key = request.remote_addr
             now = time.time()
             
-            # Global cleanup of old entries (prevents memory leak)
-            _cleanup_upload_rate_limit_store(now, window)
-            
-            # Clean old entries for current IP
-            if key in _upload_rate_limit_store:
-                _upload_rate_limit_store[key] = [t for t in _upload_rate_limit_store[key] if now - t < window]
-            else:
-                _upload_rate_limit_store[key] = []
-            
-            # Check limit
-            if len(_upload_rate_limit_store[key]) >= max_uploads:
-                return jsonify({
-                    "success": False,
-                    "error": "Upload rate limit exceeded. Maximum 10 uploads per minute allowed."
-                }), 429
-            
-            _upload_rate_limit_store[key].append(now)
+            with _server_lock:
+                # Global cleanup of old entries (prevents memory leak)
+                _cleanup_upload_rate_limit_store(now, window)
+                
+                # Clean old entries for current IP
+                if key in _upload_rate_limit_store:
+                    _upload_rate_limit_store[key] = [t for t in _upload_rate_limit_store[key] if now - t < window]
+                else:
+                    _upload_rate_limit_store[key] = []
+                
+                # Check limit
+                if len(_upload_rate_limit_store[key]) >= max_uploads:
+                    return jsonify({
+                        "success": False,
+                        "error": "Upload rate limit exceeded. Maximum 10 uploads per minute allowed."
+                    }), 429
+                
+                _upload_rate_limit_store[key].append(now)
             return f(*args, **kwargs)
         return decorated_function
     return decorator
@@ -384,7 +391,8 @@ def create_app() -> Flask:
         # Check filesystem
         try:
             config.STATIC_DIR.exists()
-        except Exception:
+        except Exception as e:
+            current_app.logger.warning("Health check filesystem error: %s", e)
             checks["filesystem"] = "error"
         
         # Check projects
@@ -393,6 +401,7 @@ def create_app() -> Flask:
             registry = get_registry()
             checks["projects"] = f"{len(registry.list_projects())} projects"
         except Exception as e:
+            current_app.logger.warning("Health check projects error: %s", e)
             checks["projects"] = f"error: {str(e)}"
         
         all_ok = all(v == "ok" or not v.startswith("error") for v in checks.values())

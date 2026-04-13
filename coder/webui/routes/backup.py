@@ -92,78 +92,78 @@ def export_backup():
     
     try:
         if format_type == "zip":
-            archive = zipfile.ZipFile(temp_file, 'w', zipfile.ZIP_DEFLATED)
+            archive_cm = zipfile.ZipFile(temp_file, 'w', zipfile.ZIP_DEFLATED)
         else:
-            archive = tarfile.open(temp_file.name, 'w:gz')
-        
-        backup_data = {
-            "version": "1.0",
-            "exported_at": datetime.now().isoformat(),
-            "projects": [],
-            "chat_sessions": [],
-            "settings": {}
-        }
-        
-        # Add projects
-        if include_projects and PROJECTS_FILE.exists():
-            registry = get_registry()
-            projects_data = registry.list_projects_with_active()
-            backup_data["projects"] = projects_data.get("projects", [])
-            backup_data["active_project_id"] = projects_data.get("activeProjectId")
-        
-        # Add chat history
-        if include_chat and CHAT_HISTORY_DIR.exists():
-            for chat_file in CHAT_HISTORY_DIR.glob("*.jsonl"):
-                try:
-                    with open(chat_file, encoding="utf-8") as f:
-                        lines = f.readlines()
-                        messages = []
-                        for line in lines:
-                            line = line.strip()
-                            if line:
-                                try:
-                                    messages.append(json.loads(line))
-                                except json.JSONDecodeError:
-                                    continue
-                        if messages:
-                            backup_data["chat_sessions"].append({
-                                "project_id": chat_file.stem,
-                                "messages": messages
-                            })
-                except (IOError, OSError):
-                    pass
-        
-        # Add settings (secret key excluded for security)
-        if include_settings:
-            settings = {}
-            settings["data_dir"] = str(DATA_DIR)
-            settings["exported_at"] = datetime.now().isoformat()
-            backup_data["settings"] = settings
-        
-        # Write metadata JSON
-        metadata_json = json.dumps(backup_data, indent=2)
-        if format_type == "zip":
-            archive.writestr("metadata.json", metadata_json)
-        else:
-            data_bytes = metadata_json.encode('utf-8')
-            info = tarfile.TarInfo(name="metadata.json")
-            info.size = len(data_bytes)
-            archive.addfile(info, io.BytesIO(data_bytes))
-        
-        # Add workspace files if requested
-        for workspace_path in include_workspaces:
-            ws_path = Path(workspace_path)
-            if ws_path.exists() and ws_path.is_dir():
-                # Recursively add files
-                for file_path in ws_path.rglob("*"):
-                    if file_path.is_file():
-                        arcname = f"workspaces/{ws_path.name}/{file_path.relative_to(ws_path)}"
-                        if format_type == "zip":
-                            archive.write(file_path, arcname)
-                        else:
-                            archive.add(file_path, arcname)
-        
-        archive.close()
+            archive_cm = tarfile.open(temp_file.name, 'w:gz')
+
+        with archive_cm as archive:
+            backup_data = {
+                "version": "1.0",
+                "exported_at": datetime.now().isoformat(),
+                "projects": [],
+                "chat_sessions": [],
+                "settings": {}
+            }
+
+            # Add projects
+            if include_projects and PROJECTS_FILE.exists():
+                registry = get_registry()
+                projects_data = registry.list_projects_with_active()
+                backup_data["projects"] = projects_data.get("projects", [])
+                backup_data["active_project_id"] = projects_data.get("activeProjectId")
+
+            # Add chat history
+            if include_chat and CHAT_HISTORY_DIR.exists():
+                for chat_file in CHAT_HISTORY_DIR.glob("*.jsonl"):
+                    try:
+                        with open(chat_file, encoding="utf-8") as f:
+                            lines = f.readlines()
+                            messages = []
+                            for line in lines:
+                                line = line.strip()
+                                if line:
+                                    try:
+                                        messages.append(json.loads(line))
+                                    except json.JSONDecodeError:
+                                        continue
+                            if messages:
+                                backup_data["chat_sessions"].append({
+                                    "project_id": chat_file.stem,
+                                    "messages": messages
+                                })
+                    except (IOError, OSError):
+                        pass
+
+            # Add settings (secret key excluded for security)
+            if include_settings:
+                settings = {}
+                settings["data_dir"] = str(DATA_DIR)
+                settings["exported_at"] = datetime.now().isoformat()
+                backup_data["settings"] = settings
+
+            # Write metadata JSON
+            metadata_json = json.dumps(backup_data, indent=2)
+            if format_type == "zip":
+                archive.writestr("metadata.json", metadata_json)
+            else:
+                data_bytes = metadata_json.encode('utf-8')
+                info = tarfile.TarInfo(name="metadata.json")
+                info.size = len(data_bytes)
+                archive.addfile(info, io.BytesIO(data_bytes))
+
+            # Add workspace files if requested
+            for workspace_path in include_workspaces:
+                ws_path = Path(workspace_path)
+                if ws_path.exists() and ws_path.is_dir():
+                    # Recursively add files
+                    for file_path in ws_path.rglob("*"):
+                        if file_path.is_file():
+                            arcname = f"workspaces/{ws_path.name}/{file_path.relative_to(ws_path)}"
+                            if format_type == "zip":
+                                archive.write(file_path, arcname)
+                            else:
+                                archive.add(file_path, arcname)
+
         temp_file.close()
         
         return send_file(
@@ -437,66 +437,65 @@ def create_auto_backup():
     
     try:
         if format_type == "zip":
-            archive = zipfile.ZipFile(backup_path, 'w', zipfile.ZIP_DEFLATED)
+            archive_cm = zipfile.ZipFile(backup_path, 'w', zipfile.ZIP_DEFLATED)
         else:
-            archive = tarfile.open(backup_path, 'w:gz')
-        
-        backup_data = {
-            "version": "1.0",
-            "exported_at": datetime.now().isoformat(),
-            "projects": [],
-            "chat_sessions": [],
-            "settings": {}
-        }
-        
-        # Add projects
-        if include_projects and PROJECTS_FILE.exists():
-            registry = get_registry()
-            projects_data = registry.list_projects_with_active()
-            backup_data["projects"] = projects_data.get("projects", [])
-            backup_data["active_project_id"] = projects_data.get("activeProjectId")
-        
-        # Add chat history
-        if include_chat and CHAT_HISTORY_DIR.exists():
-            for chat_file in CHAT_HISTORY_DIR.glob("*.jsonl"):
-                try:
-                    with open(chat_file, encoding="utf-8") as f:
-                        lines = f.readlines()
-                        messages = []
-                        for line in lines:
-                            line = line.strip()
-                            if line:
-                                try:
-                                    messages.append(json.loads(line))
-                                except json.JSONDecodeError:
-                                    continue
-                        if messages:
-                            backup_data["chat_sessions"].append({
-                                "project_id": chat_file.stem,
-                                "messages": messages
-                            })
-                except (IOError, OSError):
-                    pass
-        
-        # Add settings
-        if include_settings:
-            settings = {
-                "data_dir": str(DATA_DIR),
-                "exported_at": datetime.now().isoformat()
+            archive_cm = tarfile.open(backup_path, 'w:gz')
+
+        with archive_cm as archive:
+            backup_data = {
+                "version": "1.0",
+                "exported_at": datetime.now().isoformat(),
+                "projects": [],
+                "chat_sessions": [],
+                "settings": {}
             }
-            backup_data["settings"] = settings
-        
-        # Write metadata JSON
-        metadata_json = json.dumps(backup_data, indent=2)
-        if format_type == "zip":
-            archive.writestr("metadata.json", metadata_json)
-        else:
-            data_bytes = metadata_json.encode('utf-8')
-            info = tarfile.TarInfo(name="metadata.json")
-            info.size = len(data_bytes)
-            archive.addfile(info, io.BytesIO(data_bytes))
-        
-        archive.close()
+
+            # Add projects
+            if include_projects and PROJECTS_FILE.exists():
+                registry = get_registry()
+                projects_data = registry.list_projects_with_active()
+                backup_data["projects"] = projects_data.get("projects", [])
+                backup_data["active_project_id"] = projects_data.get("activeProjectId")
+
+            # Add chat history
+            if include_chat and CHAT_HISTORY_DIR.exists():
+                for chat_file in CHAT_HISTORY_DIR.glob("*.jsonl"):
+                    try:
+                        with open(chat_file, encoding="utf-8") as f:
+                            lines = f.readlines()
+                            messages = []
+                            for line in lines:
+                                line = line.strip()
+                                if line:
+                                    try:
+                                        messages.append(json.loads(line))
+                                    except json.JSONDecodeError:
+                                        continue
+                            if messages:
+                                backup_data["chat_sessions"].append({
+                                    "project_id": chat_file.stem,
+                                    "messages": messages
+                                })
+                    except (IOError, OSError):
+                        pass
+
+            # Add settings
+            if include_settings:
+                settings = {
+                    "data_dir": str(DATA_DIR),
+                    "exported_at": datetime.now().isoformat()
+                }
+                backup_data["settings"] = settings
+
+            # Write metadata JSON
+            metadata_json = json.dumps(backup_data, indent=2)
+            if format_type == "zip":
+                archive.writestr("metadata.json", metadata_json)
+            else:
+                data_bytes = metadata_json.encode('utf-8')
+                info = tarfile.TarInfo(name="metadata.json")
+                info.size = len(data_bytes)
+                archive.addfile(info, io.BytesIO(data_bytes))
         
         # Clean up old backups
         _cleanup_old_backups(backup_dir, keep_count)

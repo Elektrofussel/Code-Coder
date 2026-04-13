@@ -51,6 +51,13 @@ def registered_project(tmp_path):
     except Exception:
         pass
 
+    # Clear boss_chat module globals to prevent test leakage
+    from coder.webui.routes import boss_chat as bc
+    bc._chat_sessions.clear()
+    bc._sessions_last_access.clear()
+    bc._active_jobs.clear()
+    bc._cancelled_jobs.clear()
+
 
 # =============================================================================
 # BASIC API TESTS
@@ -513,7 +520,11 @@ class TestAsyncJobMode:
 
         # Wait for job to complete
         job_id = data['data']['jobId']
-        time.sleep(0.5)
+        for _ in range(50):
+            time.sleep(0.1)
+            status = client.get(f"/api/boss-chat/jobs/{job_id}?project={registered_project}").get_json()
+            if status.get("data", {}).get("status") in ("completed", "failed", "error"):
+                break
 
         # Cleanup
         with boss_chat_routes._jobs_lock:

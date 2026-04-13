@@ -82,6 +82,7 @@ class ChatSession:
     _last_generation_duration_ms: int | None = None
     _last_error: str | None = None
     _current_job_id: str | None = None  # Track current async job
+    _stream_thread: threading.Thread | None = None
 
     def try_begin_generation(self, job_id: str | None = None) -> bool:
         """Mark this session as generating unless another request is active."""
@@ -422,8 +423,10 @@ Antworte direkt, konkret und hilfreich. Wenn du mehrere Punkte hast, nutze eine 
 """
 
     # Check for cancellation before making the call
-    if job_id and job_id in _cancelled_jobs:
-        raise RuntimeError("Job was cancelled")
+    if job_id:
+        with _jobs_lock:
+            if job_id in _cancelled_jobs:
+                raise RuntimeError("Job was cancelled")
 
     if boss.name == "codex":
         response_text = run_codex_chat(boss, prompt, project_root, timeout=180).strip()
@@ -431,8 +434,10 @@ Antworte direkt, konkret und hilfreich. Wenn du mehrere Punkte hast, nutze eine 
         response_text = run_agent(boss, prompt, project_root, timeout=180).strip()
 
     # Check for cancellation after the call
-    if job_id and job_id in _cancelled_jobs:
-        raise RuntimeError("Job was cancelled")
+    if job_id:
+        with _jobs_lock:
+            if job_id in _cancelled_jobs:
+                raise RuntimeError("Job was cancelled")
 
     if not response_text:
         raise RuntimeError("Boss agent returned an empty response")
@@ -680,7 +685,9 @@ def stream_chat() -> Response:
             except Exception as exc:
                 response_queue.put(("error", str(exc)))
 
-        threading.Thread(target=worker, daemon=True).start()
+        t = threading.Thread(target=worker, daemon=True)
+        session._stream_thread = t
+        t.start()
         yield f"data: {json.dumps({'type': 'started'})}\n\n"
 
         try:
