@@ -846,10 +846,19 @@ def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None
     """
     Find the inner PTY fd path for a tmux+sudo use_pty session.
 
-    sudo's use_pty wraps the command in a new PTY (e.g. pts/4).  tmux send-keys
+    sudo's use_pty wraps the command in a new PTY (e.g. pts/4). tmux send-keys
     only reaches pts/3 (the outer tmux PTY), but the actual command (claude)
-    reads from pts/4.  Writing directly to the inner PTY bypasses the
-    broken sudo relay.
+    reads from the inner PTY. Writing directly to the inner PTY slave bypasses
+    the broken sudo relay.
+
+    Algorithm:
+      1. Determine outer PID (tmux pane) and its TTY.
+      2. Collect descendant PIDs via BFS.
+      3. Lab1-style: look for a descendant that holds BOTH the outer PTY and
+         a different pts. Prefer the pts with the smallest number distance.
+      4. Lab2-style: if no descendant holds both, look for any descendant
+         that holds a pts != outer_dev.
+      5. Fallback: repeat steps 3+4 across all system PIDs.
 
     Returns (path_to_fd, error_string).
     """
@@ -871,44 +880,71 @@ def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None
     outer_tty = outer_tty_result.stdout.strip()
     outer_dev = f"/dev/{outer_tty}" if outer_tty else ""
 
-    # Prefer descendants of the pane PID; fallback to all PIDs if that yields nothing.
-    candidate_pids = _get_descendant_pids(outer_pid)
-    if not candidate_pids:
-        try:
-            candidate_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
-        except OSError:
-            return None, "cannot list /proc"
-
-    for pid in candidate_pids:
-        fd_dir = f"/proc/{pid}/fd"
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        targets: dict[str, str] = {}
-        for fd in fds:
-            t = _safe_readlink(f"{fd_dir}/{fd}")
-            if t:
-                targets[fd] = t
-
-        # Must have the outer PTY open to belong to our tmux/sudo chain
-        if outer_dev and outer_dev not in targets.values():
-            continue
-
-        # If multiple inner PTY candidates exist, prefer the one numerically
-        # closest to the outer PTY (common sudo use_pty layout: pts/3 -> pts/4).
-        inner_candidates: list[tuple[int, str, str]] = []
-        for fd, target in targets.items():
-            if not target.startswith("/dev/pts/"):
+    def _scan(pids: list[int], require_outer_dev: bool) -> str | None:
+        """Return the best fd path for the given PID list."""
+        for pid in pids:
+            fd_dir = f"/proc/{pid}/fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except (OSError, PermissionError):
                 continue
-            if target == outer_dev:
-                continue
-            inner_candidates.append((abs(_pts_number(target) - _pts_number(outer_dev)), fd, target))
+            targets: dict[str, str] = {}
+            for fd in fds:
+                t = _safe_readlink(f"{fd_dir}/{fd}")
+                if t:
+                    targets[fd] = t
 
-        if inner_candidates:
-            inner_candidates.sort()
-            _, fd, _target = inner_candidates[0]
-            return f"{fd_dir}/{fd}", None
+            if require_outer_dev and outer_dev and outer_dev not in targets.values():
+                continue
+
+            inner_candidates: list[tuple[int, str]] = []
+            for fd, target in targets.items():
+                if not target.startswith("/dev/pts/"):
+                    continue
+                if target == outer_dev:
+                    continue
+                inner_candidates.append((
+                    abs(_pts_number(target) - _pts_number(outer_dev)),
+                    f"{fd_dir}/{fd}",
+                ))
+
+            if inner_candidates:
+                inner_candidates.sort()
+                _, path = inner_candidates[0]
+                mode = "Lab1" if require_outer_dev else "Lab2"
+                current_app.logger.info(
+                    "OAuth PTY: %s-style match pid=%s path=%s outer_dev=%s",
+                    mode, pid, path, outer_dev,
+                )
+                return path
+        return None
+
+    all_pids: list[int] = []
+    try:
+        all_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+    except OSError as exc:
+        current_app.logger.warning("OAuth PTY: cannot list /proc: %s", exc)
+
+    descendant_pids = _get_descendant_pids(outer_pid)
+
+    if descendant_pids:
+        path = _scan(descendant_pids, require_outer_dev=True)
+        if path:
+            return path, None
+
+        path = _scan(descendant_pids, require_outer_dev=False)
+        if path:
+            return path, None
+
+    path = _scan(all_pids, require_outer_dev=True)
+    if path:
+        current_app.logger.warning("OAuth PTY: global Lab1-style fallback matched")
+        return path, None
+
+    path = _scan(all_pids, require_outer_dev=False)
+    if path:
+        current_app.logger.warning("OAuth PTY: global Lab2-style fallback matched")
+        return path, None
 
     return None, "inner PTY not found"
 
