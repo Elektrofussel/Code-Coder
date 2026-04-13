@@ -202,6 +202,8 @@ class TestWebuiRegressionFixes:
         import coder.webui.routes.agents as agents_routes
 
         agents_routes._health_check_cache.clear()
+        agents_routes._last_health_check_time = 0.0
+        monkeypatch.setattr(agents_routes, "_HEALTH_STAGGER_INTERVAL_MS", 0)
 
         seen_cmds = []
 

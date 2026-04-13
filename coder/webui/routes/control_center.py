@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import pty
 import re
@@ -441,10 +442,11 @@ def _terminate_oauth_process(session: dict[str, Any]) -> None:
             os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=5)
         except Exception:
+            logger.debug("SIGTERM failed for OAuth process %s, trying SIGKILL", process.pid)
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except Exception:
-                pass
+                logger.debug("SIGKILL also failed for OAuth process %s", process.pid, exc_info=True)
     try:
         os.close(session["master_fd"])
     except (KeyError, OSError, TypeError):
@@ -669,7 +671,6 @@ def _start_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
         _oauth_sessions[session_id] = session
     for stale in stale_sessions:
         _terminate_oauth_process(stale)
-        _oauth_sessions[session_id] = session
     session_plan, error = _build_oauth_session(provider_id)
     if error:
         with _oauth_sessions_lock:
@@ -822,7 +823,8 @@ def _tmux_auto_verify_monitor(session_id: str, session_name: str, provider_id: s
             time.sleep(3.0 * attempt)
         try:
             ok, detail = probe_oauth_login(provider_id)
-        except Exception:
+        except Exception as exc:
+            _oauth_logger().debug("Auto-verify probe attempt %d failed: %s", attempt + 1, exc)
             continue
         with _oauth_sessions_lock:
             live = _oauth_sessions.get(session_id)
@@ -870,7 +872,8 @@ def _tmux_post_submit_monitor(session_id: str, session_name: str) -> None:
             with _oauth_sessions_lock:
                 provider_id = (_oauth_sessions.get(session_id) or {}).get("provider_id", "")
             ok, detail = probe_oauth_login(provider_id)
-        except Exception:
+        except Exception as exc:
+            _oauth_logger().debug("Post-submit probe attempt %d failed: %s", attempt + 1, exc)
             continue
         with _oauth_sessions_lock:
             live = _oauth_sessions.get(session_id)
@@ -1228,6 +1231,9 @@ def _delete_provider_cascade(provider_id: str) -> tuple[bool, str | None]:
     return True, None
 
 
+logger = logging.getLogger(__name__)
+
+
 def _reset_control_center_state() -> dict[str, Any]:
     for session_id in list(_oauth_sessions.keys()):
         _terminate_oauth_session(session_id)
@@ -1238,13 +1244,13 @@ def _reset_control_center_state() -> dict[str, Any]:
         try:
             path.unlink(missing_ok=True)
         except Exception:
-            pass
+            logger.warning("Failed to unlink %s during CC reset", path, exc_info=True)
 
     credentials_mod._credential_store = None
     try:
         CC_BASE.mkdir(parents=True, exist_ok=True)
     except Exception:
-        pass
+        logger.warning("Failed to recreate CC_BASE during reset", exc_info=True)
     set_control_center_initialized(False)
     return get_setup_status()
 

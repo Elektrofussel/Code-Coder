@@ -127,9 +127,6 @@ def sync_cc_to_config() -> dict:
             provider.supported_roles = default.supported_roles
     cc_subscriptions = {s.id: s for s in sr.list_all()}
 
-    if not cc_agents:
-        return cfg
-
     existing_agents = cfg.get("agents", {})
     # Start with existing roles/fallbacks to preserve manually-set values
     roles: dict[str, str] = dict(cfg.get("roles", {}))
@@ -301,6 +298,7 @@ def sync_cc_to_config() -> dict:
             cfg["parallel"] = existing_parallel
     except Exception as exc:
         logger.debug("CC parallel config sync failed: %s", exc)
+        logger.warning("CC parallel config sync failed, parallel settings may be stale")
 
     cfg["_cc_synced"] = True
 

@@ -1,6 +1,7 @@
 """Agents API routes for Code-Coder WebUI."""
 
 import time
+import threading
 from typing import Any
 
 from flask import Blueprint, jsonify, request
@@ -26,10 +27,11 @@ bp = Blueprint("agents", __name__, url_prefix="/api/agents")
 # In-memory cache for health check results
 # Structure: {f"{agent_name}:{cmd}": {"result": dict, "timestamp": float}}
 _health_check_cache: dict[str, dict] = {}
+_health_check_cache_lock = threading.Lock()
 _HEALTH_CACHE_TTL_SECONDS = 60
 # Staggered health check: minimum interval between checks for different agents
 _HEALTH_STAGGER_INTERVAL_MS = 100
-_last_health_check_time: float = 0
+_last_health_check_time: float = 0.0
 
 
 def _health_cache_key(agent_name: str, cmd: str) -> str:
@@ -39,9 +41,10 @@ def _health_cache_key(agent_name: str, cmd: str) -> str:
 
 def _invalidate_health_cache(agent_name: str) -> None:
     """Drop all cached health entries for an agent after config changes."""
-    stale_keys = [key for key in _health_check_cache if key.startswith(f"{agent_name}:")]
-    for key in stale_keys:
-        _health_check_cache.pop(key, None)
+    with _health_check_cache_lock:
+        stale_keys = [key for key in _health_check_cache if key.startswith(f"{agent_name}:")]
+        for key in stale_keys:
+            _health_check_cache.pop(key, None)
 
 
 def _get_cached_health(agent_name: str, cmd: str, force_fresh: bool = False) -> dict:
@@ -62,7 +65,8 @@ def _get_cached_health(agent_name: str, cmd: str, force_fresh: bool = False) -> 
     
     # Check cache first (unless force_fresh)
     if not force_fresh:
-        cached = _health_check_cache.get(cache_key)
+        with _health_check_cache_lock:
+            cached = _health_check_cache.get(cache_key)
         if cached and (now - cached["timestamp"]) < _HEALTH_CACHE_TTL_SECONDS:
             # Return cached result with cached_at timestamp
             result = cached["result"].copy()
@@ -92,10 +96,11 @@ def _get_cached_health(agent_name: str, cmd: str, force_fresh: bool = False) -> 
     health["checked_at"] = now
     
     # Cache the result
-    _health_check_cache[cache_key] = {
-        "result": health.copy(),
-        "timestamp": now
-    }
+    with _health_check_cache_lock:
+        _health_check_cache[cache_key] = {
+            "result": health.copy(),
+            "timestamp": now
+        }
     
     return health
 
@@ -956,8 +961,9 @@ def clear_health_cache() -> Any:
         JSON response confirming cache clear.
     """
     global _health_check_cache
-    count = len(_health_check_cache)
-    _health_check_cache.clear()
+    with _health_check_cache_lock:
+        count = len(_health_check_cache)
+        _health_check_cache.clear()
     
     return jsonify({
         "success": True,

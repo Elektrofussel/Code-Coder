@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+import logging
 import os
 import signal
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import time
 import hashlib
 import tempfile
+import threading
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +24,8 @@ from .orchestration.cli import (
     bash_completion_script,
     build_parser,
 )
+
+logger = logging.getLogger(__name__)
 from .orchestration.context import (
     _allowed_change_roots,
     _api_coder_timeout,
@@ -3376,6 +3380,7 @@ def boss_chat(project_root: Path | None = None) -> None:
     chat_cmds = coder_dir / BOSS_CMDS_FILE
     chat_history = coder_dir / BOSS_CHAT_HISTORY_FILE
     shutdown_file = coder_dir / 'boss_chat_shutdown'
+
     pid_file = coder_dir / 'boss_chat.pid'
 
     if pid_file.exists():
@@ -3385,10 +3390,11 @@ def boss_chat(project_root: Path | None = None) -> None:
             print(f'BOSS-CHAT laeuft bereits (PID {existing_pid}) fuer {project_root}')
             return
         except Exception:
+            logger.debug("Stale boss-chat PID file detected, removing %s", pid_file)
             try:
                 pid_file.unlink()
             except Exception:
-                pass
+                logger.debug("Failed to remove stale boss-chat PID file %s", pid_file, exc_info=True)
 
     if not chat_in.exists():
         chat_in.write_text('', encoding='utf-8')
@@ -3518,7 +3524,7 @@ Ich stelle dann Rückfragen, bis alles klar ist. 🚀"""
             try:
                 pid_file.unlink()
             except Exception:
-                pass
+                logger.debug("Failed to remove boss-chat PID file during shutdown", exc_info=True)
 
 
 def open_boss_chat_session(cfg: dict, project_root: Path, roles: dict, system_prompt: str, chat_in: Path, chat_out: Path) -> None:
@@ -3761,7 +3767,7 @@ def _run_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
             try:
                 return json.loads(state_file.read_text(encoding='utf-8'))
             except Exception:
-                pass
+                logger.warning("Failed to load chat state from %s, using defaults", state_file, exc_info=True)
         return {
             'phase': 'initial',  # initial, requirements, structure, planning, ready, executing
             'collected_requirements': {},
@@ -3920,12 +3926,10 @@ OHNE KLARE ZUSTIMMUNG: Kein /run Kommando schreiben!
 
 Deine Antwort:"""
 
-    global _boss_chat_agent_running
-
     # Load existing state
     chat_state = load_chat_state()
 
-    while _boss_chat_agent_running:
+    while _boss_chat_agent_active.is_set():
         try:
             # Check for new input
             if chat_in.exists():
@@ -4037,29 +4041,27 @@ Deine Antwort:"""
             time_module.sleep(5)
 
 
-# Global flag to control the chat agent thread
-_boss_chat_agent_running = False
+# Global event to control the chat agent thread (set = running)
+_boss_chat_agent_active = threading.Event()
 _boss_chat_agent_thread = None
 _boss_chat_agent_project_root = None  # Store project_root for shutdown
 
 
 def _start_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
     """Start the background Boss chat polling agent."""
-    global _boss_chat_agent_running, _boss_chat_agent_thread, _boss_chat_agent_project_root
-    import threading
+    global _boss_chat_agent_thread, _boss_chat_agent_project_root
 
-    if _boss_chat_agent_running:
+    if _boss_chat_agent_active.is_set():
         return  # Already running
 
-    _boss_chat_agent_running = True
+    _boss_chat_agent_active.set()
     _boss_chat_agent_project_root = project_root  # Store for shutdown
 
     def run():
         try:
             _run_boss_chat_agent(project_root, cfg, roles)
         finally:
-            global _boss_chat_agent_running
-            _boss_chat_agent_running = False
+            _boss_chat_agent_active.clear()
 
     _boss_chat_agent_thread = threading.Thread(target=run, daemon=True)
     _boss_chat_agent_thread.start()
@@ -4067,8 +4069,8 @@ def _start_boss_chat_agent(project_root: Path, cfg: dict, roles: dict) -> None:
 
 def _stop_boss_chat_agent() -> None:
     """Stop the background Boss chat polling agent."""
-    global _boss_chat_agent_running, _boss_chat_agent_thread, _boss_chat_agent_project_root
-    _boss_chat_agent_running = False
+    global _boss_chat_agent_thread, _boss_chat_agent_project_root
+    _boss_chat_agent_active.clear()
     # Write shutdown signal so boss_chat() loop can exit
     # Use stored project_root to ensure we write to the same location
     if _boss_chat_agent_project_root:
