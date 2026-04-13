@@ -782,6 +782,79 @@ def _tmux_post_submit_monitor(session_id: str, session_name: str) -> None:
                 return
 
 
+def _find_inner_pty_master_fd(tmux_session: str) -> tuple[str | None, str | None]:
+    """
+    Find the inner PTY master fd path for a tmux+sudo use_pty session.
+
+    sudo's use_pty wraps the command in a new PTY (e.g. pts/4).  The relay
+    sudo process holds the master side of that PTY as fd 10.  tmux send-keys
+    only reaches pts/3 (the outer tmux PTY), but the actual command (claude)
+    reads from pts/4.  Writing directly to the inner master bypasses the
+    broken sudo relay.
+
+    Returns (path_to_master_fd, error_string).
+    """
+    # Get the pane PID (outer sudo relay, on the tmux PTY)
+    pane_result = subprocess.run(
+        ["tmux", "display-message", "-t", tmux_session, "-p", "#{pane_pid}"],
+        capture_output=True, text=True, check=False,
+    )
+    if pane_result.returncode != 0:
+        return None, "tmux display-message failed"
+    outer_pid = pane_result.stdout.strip()
+    if not outer_pid.isdigit():
+        return None, f"unexpected pane_pid: {outer_pid!r}"
+
+    # Walk all sudo-lineage processes looking for one that holds the inner
+    # PTY master (a /dev/pts/N fd that is NOT the outer PTY).
+    outer_tty_result = subprocess.run(
+        ["ps", "-p", outer_pid, "-o", "tty="],
+        capture_output=True, text=True, check=False,
+    )
+    outer_tty = outer_tty_result.stdout.strip()  # e.g. "pts/3"
+
+    try:
+        all_pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None, "cannot list /proc"
+
+    outer_dev = f"/dev/{outer_tty}" if outer_tty else ""
+
+    for pid in all_pids:
+        fd_dir = f"/proc/{pid}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        # Build a set of resolved targets for this process's open fds
+        targets: dict[str, str] = {}
+        for fd in fds:
+            t = _safe_readlink(f"{fd_dir}/{fd}")
+            if t:
+                targets[fd] = t
+
+        # Must have the outer PTY open (proves it belongs to our sudo chain)
+        if outer_dev and outer_dev not in targets.values():
+            continue
+
+        # Look for a pts fd that is NOT the outer PTY (= inner PTY master)
+        for fd, target in targets.items():
+            if not target.startswith("/dev/pts/"):
+                continue
+            if target == outer_dev:
+                continue
+            return f"{fd_dir}/{fd}", None
+
+    return None, "inner PTY master not found"
+
+
+def _safe_readlink(path: str) -> str:
+    try:
+        return os.readlink(path)
+    except OSError:
+        return ""
+
+
 def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | None]:
     with _oauth_sessions_lock:
         session = _oauth_sessions.get(session_id)
@@ -794,10 +867,18 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
             if not session_name or not _tmux_session_alive(str(session_name)):
                 return False, "OAuth session is no longer running"
             try:
-                payload = text.rstrip("\n")
-                if payload:
-                    subprocess.run(["tmux", "send-keys", "-t", str(session_name), "-l", payload], check=False)
-                subprocess.run(["tmux", "send-keys", "-t", str(session_name), "Enter"], check=False)
+                payload = (text.rstrip("\n") + "\r").encode("utf-8")
+                # Try direct write to the inner PTY master (bypasses sudo relay)
+                master_path, _err = _find_inner_pty_master_fd(str(session_name))
+                if master_path:
+                    with open(master_path, "wb") as _mf:
+                        _mf.write(payload)
+                else:
+                    # Fallback: tmux send-keys (may not work under sudo use_pty)
+                    text_only = text.rstrip("\n")
+                    if text_only:
+                        subprocess.run(["tmux", "send-keys", "-t", str(session_name), "-l", text_only], check=False)
+                    subprocess.run(["tmux", "send-keys", "-t", str(session_name), "Enter"], check=False)
                 live = _oauth_sessions.get(session_id)
                 if live:
                     live["output"] = _capture_tmux_output(str(session_name))
