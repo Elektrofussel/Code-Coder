@@ -471,7 +471,7 @@ def _build_oauth_session(provider_id: str) -> tuple[dict[str, Any] | None, str |
 
 
 def _oauth_uses_tmux(provider_id: str) -> bool:
-    return False
+    return provider_id in ("anthropic",)
 
 
 def _tmux_shell_command(session_plan: dict[str, Any]) -> str:
@@ -740,7 +740,7 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
             try:
                 payload = text.rstrip("\n")
                 if payload:
-                    subprocess.run(["tmux", "send-keys", "-t", str(session_name), payload], check=False)
+                    subprocess.run(["tmux", "send-keys", "-t", str(session_name), "-l", payload], check=False)
                 subprocess.run(["tmux", "send-keys", "-t", str(session_name), "Enter"], check=False)
                 live = _oauth_sessions.get(session_id)
                 if live:
