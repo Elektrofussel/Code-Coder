@@ -954,7 +954,7 @@ class APIClient {
      * @param {string} token - One-time token from Claude
      */
     async submitControlCenterOAuthToken(sessionId, token) {
-        return this.fetch(`/control-center/oauth/${sessionId}/input`, {
+        return this.fetch(`/control-center/oauth/${sessionId}/token`, {
             method: 'POST',
             body: { text: token },
         });

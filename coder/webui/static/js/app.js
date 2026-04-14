@@ -1133,7 +1133,8 @@ class Router {
         // For Anthropic/Claude, always show token field during OAuth (not for API key auth)
         if (tokenSection) {
             const isAnthropicOAuth = providerId === 'anthropic' && session?.running && !session?.verified;
-            const showTokenSection = isAnthropicOAuth || (session?.ui?.input_required && session?.running && !session?.verified);
+            const hasOAuthUrl = Boolean(session?.ui?.browser_url);
+            const showTokenSection = (isAnthropicOAuth && hasOAuthUrl) || (session?.ui?.input_required && session?.running && !session?.verified);
             tokenSection.style.display = showTokenSection ? 'block' : 'none';
             // Update label if provided by backend
             const label = tokenSection.querySelector('label');
@@ -1143,6 +1144,13 @@ class Router {
             const input = tokenSection.querySelector('input');
             if (input && session?.ui?.input_placeholder) {
                 input.placeholder = session.ui.input_placeholder;
+            }
+            // When callback relay is available, update label and placeholder
+            if (providerId === 'anthropic' && session?.ui?.callback_port) {
+                const tokenLabel = tokenSection.querySelector('label');
+                if (tokenLabel) tokenLabel.textContent = 'Browser URL or Auth Code';
+                const tokenInput = tokenSection.querySelector('input');
+                if (tokenInput) tokenInput.placeholder = 'Paste the URL from your browser after login (connection refused page)';
             }
         }
         
@@ -1346,7 +1354,7 @@ class Router {
             Toasts?.warning(t('settings.controlCenter.enterToken', 'Please enter your one-time token'));
             return;
         }
-        if (token.length < 50) {
+        if (token.length < 4) {
             Toasts?.warning(t('settings.controlCenter.invalidToken', 'Token seems too short. Please check and try again.'));
             return;
         }

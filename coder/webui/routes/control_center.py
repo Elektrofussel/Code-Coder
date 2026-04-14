@@ -14,6 +14,8 @@ import subprocess
 import threading
 import time
 import uuid
+import urllib.parse
+import urllib.request
 from typing import Any
 
 from flask import Blueprint, current_app, jsonify, request
@@ -54,6 +56,9 @@ _OAUTH_MAX_INPUT_BYTES = 1024
 _URL_RE = re.compile(r"https?://[^\s<>'\"\\]+")
 _MENU_OPTION_RE = re.compile(r"^\s*(?:[>❯●*]+\s*)?(\d+)\.\s+(.+?)\s*$")
 _ARROW_MENU_RE = re.compile(r"^\s*([>❯●*])\s+(.+?)\s*$")
+_REDIRECT_URI_RE = re.compile(
+    r"redirect_uri=(http(?:s)?(?:%3A|:)(?:%2F%2F|//)(?:127\.0\.0\.1|localhost)[^\s&]*)"
+)
 _CODE_RE = re.compile(r"\b[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})+\b")
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1B(?:"
@@ -307,6 +312,20 @@ def _extract_oauth_ui_state(provider_id: str, output: str, raw_output: str = "")
         if url not in urls:
             urls.append(url)
 
+    callback_port = 0
+    callback_base_url = ""
+    for url in urls:
+        m = _REDIRECT_URI_RE.search(url)
+        if m:
+            raw = urllib.parse.unquote(m.group(1))
+            callback_base_url = raw
+            try:
+                parsed = urllib.parse.urlparse(raw)
+                callback_port = parsed.port or 0
+            except Exception:
+                pass
+            break
+
     choices: list[dict[str, str]] = []
     seen_choice_values: set[str] = set()
     in_choice_block = False
@@ -369,6 +388,11 @@ def _extract_oauth_ui_state(provider_id: str, output: str, raw_output: str = "")
             input_required = True
             input_label = "Claude code"
             input_placeholder = "Paste code here"
+        if callback_port:
+            instructions.clear()
+            add_instruction("Open the displayed Claude URL in your browser and log in.")
+            add_instruction("After login, your browser may show 'connection refused' - this is expected on remote servers.")
+            add_instruction("Copy the ENTIRE URL from your browser's address bar and paste it below.")
     elif provider_id == "openai":
         add_instruction("Choose the device-auth login option if Codex asks.")
         add_instruction("Open the displayed device URL in your browser and enter the one-time code there.")
@@ -414,6 +438,8 @@ def _extract_oauth_ui_state(provider_id: str, output: str, raw_output: str = "")
         "input_label": input_label,
         "input_placeholder": input_placeholder,
         "instructions": instructions,
+        "callback_port": callback_port,
+        "callback_base_url": callback_base_url,
     }
 
 
@@ -768,6 +794,18 @@ def _serialize_oauth_session(session: dict[str, Any]) -> dict[str, Any]:
     output = session.get("output", "")
     raw_output = session.get("raw_output", "")
     ui = _extract_oauth_ui_state(str(session.get("provider_id") or ""), output, raw_output)
+    # Persist callback_port to session once discovered
+    if ui.get("callback_port") and not session.get("callback_port"):
+        with _oauth_sessions_lock:
+            live = _oauth_sessions.get(session.get("id", ""))
+            if live:
+                live["callback_port"] = ui["callback_port"]
+                live["callback_base_url"] = ui.get("callback_base_url", "")
+        session["callback_port"] = ui["callback_port"]
+        session["callback_base_url"] = ui.get("callback_base_url", "")
+    elif session.get("callback_port") and not ui.get("callback_port"):
+        ui["callback_port"] = session["callback_port"]
+        ui["callback_base_url"] = session.get("callback_base_url", "")
     return {
         "id": session["id"],
         "provider_id": session["provider_id"],
@@ -1105,11 +1143,95 @@ def _send_oauth_session_input(session_id: str, text: str) -> tuple[bool, str | N
         return False, str(exc)
 
 
-def _verify_oauth_session(session_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    session = _get_oauth_session(session_id)
-    if not session:
-        return None, "OAuth session not found"
-    ok, detail = probe_oauth_login(session["provider_id"])
+def _extract_oauth_code_from_input(text: str) -> str | None:
+    """Extract an OAuth authorization code from user input.
+
+    The user might paste a full callback URL, a partial URL, or just the raw code.
+    """
+    text = text.strip()
+    if not text:
+        return None
+
+    # Try to parse as URL with code parameter
+    if text.startswith("http://") or text.startswith("https://"):
+        try:
+            parsed = urllib.parse.urlparse(text)
+            params = urllib.parse.parse_qs(parsed.query)
+            if "code" in params:
+                return params["code"][0]
+        except Exception:
+            pass
+
+    # Check if it contains code= (e.g. query string fragment)
+    if "code=" in text:
+        try:
+            fake_url = "http://x/?" + text if not text.startswith("http") else text
+            parsed = urllib.parse.urlparse(fake_url)
+            params = urllib.parse.parse_qs(parsed.query)
+            if "code" in params:
+                return params["code"][0]
+        except Exception:
+            pass
+
+    # Otherwise treat entire input as the code
+    return text
+
+
+def _relay_oauth_callback(session_id: str, code: str) -> tuple[bool, str | None]:
+    """Relay an OAuth authorization code to the CLI's local callback server.
+
+    When the browser redirect fails (remote server scenario), this makes the
+    HTTP callback request locally on behalf of the user.
+    """
+    with _oauth_sessions_lock:
+        session = _oauth_sessions.get(session_id)
+        if not session:
+            return False, "OAuth session not found"
+        if not session.get("running"):
+            return False, "OAuth session is no longer running"
+        callback_port = session.get("callback_port", 0)
+        callback_base_url = session.get("callback_base_url", "")
+        tmux_session = session.get("tmux_session")
+
+    if not callback_port:
+        return False, "No callback port detected in OAuth URL"
+
+    # Build callback URL from the stored redirect_uri base
+    if callback_base_url:
+        sep = "&" if "?" in callback_base_url else "?"
+        callback_url = f"{callback_base_url}{sep}code={urllib.parse.quote(code, safe='')}"
+    else:
+        callback_url = f"http://127.0.0.1:{callback_port}/callback?code={urllib.parse.quote(code, safe='')}"
+
+    try:
+        req = urllib.request.Request(callback_url, method="GET")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            _oauth_logger().info(
+                "OAuth callback relay to port %d returned status=%d", callback_port, resp.status
+            )
+    except Exception as exc:
+        _oauth_logger().warning("OAuth callback relay failed: %s", exc)
+        return False, f"Callback relay failed: {exc}"
+
+    with _oauth_sessions_lock:
+        live = _oauth_sessions.get(session_id)
+        if live:
+            live["updated_at"] = time.time()
+
+    # Start post-submit monitor
+    if tmux_session:
+        threading.Thread(
+            target=_tmux_post_submit_monitor,
+            args=(session_id, str(tmux_session)),
+            daemon=True,
+        ).start()
+
+    return True, None
+
+
+@bp.route("/oauth/<session_id>/verify", methods=["POST"])
+def oauth_session_verify(session_id: str) -> Any:
+    session, error = _verify_oauth_session(session_id)
     with _oauth_sessions_lock:
         live = _oauth_sessions.get(session_id)
         if not live:
@@ -1453,6 +1575,43 @@ def oauth_session_input(session_id: str) -> Any:
         return jsonify({"success": False, "error": error}), status
     session = _get_oauth_session(session_id)
     return jsonify({"success": True, "data": _serialize_oauth_session(session)})
+
+
+@bp.route("/oauth/<session_id>/token", methods=["POST"])
+def oauth_session_token(session_id: str) -> Any:
+    """Submit an OAuth code/token - tries local callback relay first, falls back to stdin."""
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Content-Type must be application/json"}), 400
+    text = str((request.get_json() or {}).get("text") or "").strip()
+    if not text:
+        return jsonify({"success": False, "error": "Missing required field: text"}), 400
+    if len(text.encode("utf-8")) > 2048:
+        return jsonify({"success": False, "error": "Input too long"}), 400
+
+    code = _extract_oauth_code_from_input(text)
+    if not code:
+        return jsonify({"success": False, "error": "Could not extract OAuth code from input"}), 400
+
+    # Strategy 1: Try local callback relay
+    relay_ok, relay_error = _relay_oauth_callback(session_id, code)
+    if relay_ok:
+        session = _get_oauth_session(session_id)
+        if session:
+            return jsonify({"success": True, "data": _serialize_oauth_session(session), "method": "callback_relay"})
+        return jsonify({"success": True, "method": "callback_relay"})
+
+    _oauth_logger().info("OAuth callback relay failed (%s), falling back to stdin", relay_error)
+
+    # Strategy 2: Fall back to stdin/tmux forwarding
+    ok, error = _send_oauth_session_input(session_id, code)
+    if not ok:
+        status = 404 if error == "OAuth session not found" else 400
+        return jsonify({"success": False, "error": error, "relay_error": relay_error}), status
+
+    session = _get_oauth_session(session_id)
+    if session:
+        return jsonify({"success": True, "data": _serialize_oauth_session(session), "method": "stdin_fallback"})
+    return jsonify({"success": True, "method": "stdin_fallback"})
 
 
 @bp.route("/oauth/<session_id>/verify", methods=["POST"])
