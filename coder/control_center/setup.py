@@ -524,8 +524,8 @@ def _normalize_claude_runtime_settings(settings: dict | None = None) -> dict:
     return {
         "dangerousAutonomy": dangerous,
         "runnerUser": runner_user,
-        "permissionMode": str(data.get("permissionMode") or CLAUDE_DANGEROUS_PERMISSION_MODE),
-        "yoloFlags": str(data.get("yoloFlags") or CLAUDE_DANGEROUS_YOLO_FLAGS),
+        "permissionMode": str(data.get("permissionMode") or "ask"),
+        "yoloFlags": str(data.get("yoloFlags") or ""),
         "allowDangerouslySkipPermissions": bool(data.get("allowDangerouslySkipPermissions", dangerous)),
         "allowedTools": str(data.get("allowedTools") or CLAUDE_RUNTIME_ALLOWED_TOOLS),
         "settingSources": str(data.get("settingSources") or CLAUDE_RUNTIME_SETTING_SOURCES),

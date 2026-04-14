@@ -572,6 +572,7 @@ def _start_tmux_oauth_session(session_id: str, session_plan: dict[str, Any]) -> 
 
 
 def _oauth_reader(session_id: str) -> None:
+    master_fd = None
     try:
         while True:
             with _oauth_sessions_lock:
@@ -602,10 +603,11 @@ def _oauth_reader(session_id: str) -> None:
                     time.sleep(0.05)
                 return
     finally:
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
+        if master_fd is not None:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
 
 
 def _drain_oauth_output(session_id: str, master_fd: int) -> bool:

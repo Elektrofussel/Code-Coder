@@ -131,9 +131,11 @@ def cached(timeout=60):
                 # Check if cached result is still valid
                 if cache_key in _cache and _cache_ttl.get(cache_key, 0) > now:
                     return _cache[cache_key]
-                
-                # Execute and cache
-                result = f(*args, **kwargs)
+            
+            # Execute outside the lock to avoid serializing uncached requests
+            result = f(*args, **kwargs)
+            
+            with _server_lock:
                 _cache[cache_key] = result
                 _cache_ttl[cache_key] = now + timeout
                 return result

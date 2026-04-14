@@ -5,6 +5,7 @@ Uses subprocess to execute git commands safely.
 """
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -248,7 +249,9 @@ def _setup_git_auth(
         # Use provided SSH key or find one
         ssh_key = ssh_key_path or _find_ssh_key()
         if ssh_key:
-            env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+            if not Path(ssh_key).is_file():
+                raise ValueError(f"SSH key not found or not a file: {ssh_key}")
+            env["GIT_SSH_COMMAND"] = f"ssh -i {shlex.quote(ssh_key)} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
     
     # Check if HTTPS URL
     elif repo_url.startswith("https://"):

@@ -1,6 +1,7 @@
 """Projects API routes for Code-Coder WebUI."""
 
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -587,7 +588,12 @@ def clone_project() -> Any:
         if url.startswith("git@"):
             # Use provided SSH key or find one
             if ssh_key:
-                env["GIT_SSH_COMMAND"] = f"ssh -i {ssh_key} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+                if not Path(ssh_key).is_file():
+                    return jsonify({
+                        "success": False,
+                        "error": f"SSH key not found or not a file: {ssh_key}"
+                    }), 400
+                env["GIT_SSH_COMMAND"] = f"ssh -i {shlex.quote(ssh_key)} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
             else:
                 # Try to find SSH key
                 ssh_dir = Path.home() / ".ssh"
