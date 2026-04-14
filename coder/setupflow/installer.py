@@ -69,7 +69,10 @@ def ensure_cli(
     elif agent == 'kimi':
         # kimi-cli requires Python >= 3.12
         py_cmd = next((p for p in ('python3.12', 'python3.13') if shutil.which(p)), None) or 'python3'
-        rc = subprocess.call([py_cmd, '-m', 'pip', 'install', '--quiet', '--break-system-packages', 'kimi-cli'])
+        pip_cmd = [py_cmd, '-m', 'pip', 'install', '--quiet', 'kimi-cli']
+        if os.environ.get('CODER_ALLOW_BREAK_SYSTEM_PACKAGES') == '1':
+            pip_cmd.append('--break-system-packages')
+        rc = subprocess.call(pip_cmd)
     elif agent == 'gemini':
         rc = subprocess.call(['npm', 'install', '-g', '--silent', '@google/gemini-cli'])
     else:

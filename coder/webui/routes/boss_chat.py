@@ -684,6 +684,8 @@ def stream_chat() -> Response:
                 response_queue.put(("complete", "".join(chunks)))
             except Exception as exc:
                 response_queue.put(("error", str(exc)))
+            finally:
+                session._stream_thread = None
 
         t = threading.Thread(target=worker, daemon=True)
         session._stream_thread = t

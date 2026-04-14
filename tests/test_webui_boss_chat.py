@@ -525,6 +525,7 @@ class TestAsyncJobMode:
             status = client.get(f"/api/boss-chat/jobs/{job_id}?project={registered_project}").get_json()
             if status.get("data", {}).get("status") in ("completed", "failed", "error"):
                 break
+        assert status["data"]["status"] == "completed"
 
         # Cleanup
         with boss_chat_routes._jobs_lock:

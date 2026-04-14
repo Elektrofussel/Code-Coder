@@ -78,7 +78,7 @@ class TestDashboardAPI:
         )
 
         monkeypatch.setattr(
-            'coder.metrics.load_cfg',
+            'coder.metrics._get_cfg_cached',
             lambda: {
                 'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'},
                 'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]},

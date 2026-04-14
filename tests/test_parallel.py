@@ -1189,7 +1189,7 @@ class MetricsParallelStatusTest(unittest.TestCase):
                 },
             )
 
-            with patch('coder.metrics.load_cfg', return_value={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]}}), \
+            with patch('coder.metrics._get_cfg_cached', return_value={'roles': {'boss': 'claude', 'coder': 'codex', 'verifier': 'minimax'}, 'parallel': {'enabled': True, 'maxWorkers': 2, 'workers': [{'agent': 'codex', 'count': 2}]}}), \
                 patch('coder.metrics.get_state', return_value={'status': 'running', 'projectRoot': str(root), 'runId': 'run-1', 'loop': 2}):
                 metrics = collect_metrics(root)
 

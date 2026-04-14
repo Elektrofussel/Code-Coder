@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 from datetime import datetime
-from .config import load_cfg, get_state, LOG
+from .config import _get_cfg_cached, get_state, LOG
 
 METRICS_FILE = Path.home() / '.coder' / 'metrics.json'
 METRICS_PROM = Path.home() / '.coder' / 'metrics.prom'
@@ -35,7 +35,7 @@ def _task_queue_status_counts(tasks: list[dict]) -> dict[str, int]:
 
 def collect_metrics(project_root: Path | None = None) -> dict:
     """Collect current runtime metrics."""
-    cfg = load_cfg()
+    cfg = _get_cfg_cached()
     state = get_state()
 
     metrics = {

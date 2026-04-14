@@ -71,12 +71,12 @@ def trigger_migration():
 def get_db_config():
     """Get database configuration (safe values only)."""
     # Mask sensitive parts of the URL
-    display_url = DATABASE_URL
-    if "@" in display_url:
-        # For URLs like postgresql://user:pass@host/db
-        parts = display_url.split("@")
-        if len(parts) == 2:
-            display_url = parts[0].split(":")[0] + "://***@" + parts[1]
+    from urllib.parse import urlparse, urlunparse
+    parsed = urlparse(DATABASE_URL)
+    if parsed.password is not None:
+        display_url = urlunparse(parsed._replace(netloc=f"{parsed.username}:***@{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")))
+    else:
+        display_url = DATABASE_URL
     
     return jsonify({
         "success": True,

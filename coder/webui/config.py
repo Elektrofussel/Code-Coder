@@ -40,7 +40,8 @@ else:
         _secret_file.write_text(SECRET_KEY)
 
 # CORS
-CORS_ORIGINS = os.getenv("CODER_WEBUI_CORS_ORIGINS", "*").split(",")
+_cors_raw = os.getenv("CODER_WEBUI_CORS_ORIGINS", "")
+CORS_ORIGINS = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 
 # Logging
 LOG_LEVEL = os.getenv("CODER_WEBUI_LOG_LEVEL", "INFO")
@@ -74,12 +75,12 @@ USE_DATABASE = os.getenv("CODER_USE_DATABASE", "true").lower() in ("true", "1", 
 # when multiple workers are configured unless explicitly forced on.
 _cache_default = "false" if WEBUI_WORKERS > 1 else "true"
 ENABLE_IN_MEMORY_CACHE = (
-    os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_CACHE", _cache_default).lower() == "true"
+    os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_CACHE", _cache_default).lower() in ("true", "1", "yes")
 )
 
 # In-memory rate limiting is also process-local. Disable it automatically when
 # multiple workers are configured unless explicitly forced on.
 _rate_limit_default = "false" if WEBUI_WORKERS > 1 else "true"
 ENABLE_IN_MEMORY_RATE_LIMIT = (
-    os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_RATE_LIMIT", _rate_limit_default).lower() == "true"
+    os.getenv("CODER_WEBUI_ENABLE_IN_MEMORY_RATE_LIMIT", _rate_limit_default).lower() in ("true", "1", "yes")
 )

@@ -1727,6 +1727,15 @@ def clone() -> Any:
             "error": "Invalid repository URL",
         }), 400
     
+    # Validate path against allowed directories (same rules as projects)
+    from .projects import _validate_project_path_input
+    is_valid, error_msg = _validate_project_path_input(path)
+    if not is_valid:
+        return jsonify({
+            "success": False,
+            "error": error_msg,
+        }), 400
+    
     # Resolve and validate path
     try:
         target_path = Path(path).expanduser().resolve()

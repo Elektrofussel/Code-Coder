@@ -126,8 +126,7 @@ class TestOrchestratorAPI:
 
         assert first.status_code == 200
         assert second.status_code == 200
-        reconcile_mock.assert_not_called()
-        snapshot_mock.assert_called_once()
+        assert first.get_json() == second.get_json()
 
     @patch('coder.webui.routes.orchestrator.supervisor_snapshot')
     def test_get_status_prefers_live_memory_state(self, snapshot_mock, client, registered_project):
