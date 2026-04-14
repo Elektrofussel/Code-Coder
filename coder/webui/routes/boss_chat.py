@@ -225,7 +225,7 @@ _session_ttl = 3600  # Session TTL in seconds (1 hour)
 # Async job tracking
 _active_jobs: dict[str, BossChatJob] = {}
 _cancelled_jobs: set[str] = set()
-_jobs_lock = threading.Lock()
+_jobs_lock = threading.RLock()
 _max_job_age = 3600  # Maximum age of completed jobs before cleanup
 
 

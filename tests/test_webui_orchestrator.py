@@ -91,9 +91,10 @@ class TestOrchestratorAPI:
         data = response.get_json()
         assert data['success'] is False
 
+    @patch('coder.webui.routes.orchestrator._pid_alive', return_value=True)
     @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
     @patch('coder.webui.routes.orchestrator.supervisor_snapshot')
-    def test_get_status_uses_supervisor_state(self, snapshot_mock, reconcile_mock, client, registered_project):
+    def test_get_status_uses_supervisor_state(self, snapshot_mock, reconcile_mock, pid_alive_mock, client, registered_project):
         """Status should reflect persisted supervisor/runtime state."""
         snapshot_mock.return_value = {
             'state': {'status': 'running', 'runPid': 1234, 'runId': 'run-1'},
@@ -282,10 +283,11 @@ class TestOrchestratorAPI:
         assert data['success'] is False
         assert 'AI Control Center' in data['error']
 
+    @patch('coder.webui.routes.orchestrator._pid_alive', return_value=True)
     @patch('coder.webui.routes.orchestrator.request_pause_run')
     @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
     @patch('coder.webui.routes.orchestrator.supervisor_snapshot')
-    def test_pause_run_uses_persisted_runtime(self, snapshot_mock, reconcile_mock, pause_mock, client, registered_project):
+    def test_pause_run_uses_persisted_runtime(self, snapshot_mock, reconcile_mock, pause_mock, pid_alive_mock, client, registered_project):
         """Pause should use persisted runtime state instead of only in-memory state."""
         snapshot_mock.return_value = {
             'state': {'status': 'running', 'runPid': 2222},
@@ -359,6 +361,7 @@ class TestOrchestratorAPI:
             'state': {'status': 'resumeable', 'runPid': 0},
             'run': {'runId': 'run-3'},
             'pause': {'requested': False},
+            'resume': {'resumeable': True},
         }
         load_current_mock.return_value = {'maxLoops': 2}
         process = Mock()
@@ -374,10 +377,11 @@ class TestOrchestratorAPI:
         assert payload['message'] == 'Orchestrator recovery started'
         run_process_mock.assert_called_once_with(registered_project['path'], ['recover', '--no-live', '--max-loops', '2'])
 
+    @patch('coder.webui.routes.orchestrator._pid_alive', return_value=True)
     @patch('coder.webui.routes.orchestrator.stop_active_run')
     @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
     @patch('coder.webui.routes.orchestrator.supervisor_snapshot')
-    def test_stop_run_uses_runtime_cleanup_when_no_local_process(self, snapshot_mock, reconcile_mock, stop_mock, client, registered_project):
+    def test_stop_run_uses_runtime_cleanup_when_no_local_process(self, snapshot_mock, reconcile_mock, stop_mock, pid_alive_mock, client, registered_project):
         """Stop should terminate active runtime even if Flask did not start it."""
         snapshot_mock.return_value = {
             'state': {'status': 'running', 'runPid': 9999},
@@ -458,10 +462,11 @@ class TestOrchestratorAPI:
         assert _run_state.process is None
         thread_mock.assert_not_called()
 
+    @patch('coder.webui.routes.orchestrator._pid_alive', return_value=True)
     @patch('coder.webui.routes.orchestrator.time.sleep', return_value=None)
     @patch('coder.webui.routes.orchestrator.reconcile_runtime_state')
     @patch('coder.webui.routes.orchestrator.supervisor_snapshot')
-    def test_stream_logs_uses_runtime_fallback(self, snapshot_mock, reconcile_mock, sleep_mock, client, registered_project):
+    def test_stream_logs_uses_runtime_fallback(self, snapshot_mock, reconcile_mock, sleep_mock, pid_alive_mock, client, registered_project):
         """SSE log stream should fall back to persisted runtime logs for non-local runs."""
         root = Path(registered_project["path"])
         coder_dir = root / ".coder"
