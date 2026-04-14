@@ -1229,9 +1229,11 @@ def _relay_oauth_callback(session_id: str, code: str) -> tuple[bool, str | None]
     return True, None
 
 
-@bp.route("/oauth/<session_id>/verify", methods=["POST"])
-def oauth_session_verify(session_id: str) -> Any:
-    session, error = _verify_oauth_session(session_id)
+def _verify_oauth_session(session_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    session = _get_oauth_session(session_id)
+    if not session:
+        return None, "OAuth session not found"
+    ok, detail = probe_oauth_login(session["provider_id"])
     with _oauth_sessions_lock:
         live = _oauth_sessions.get(session_id)
         if not live:
